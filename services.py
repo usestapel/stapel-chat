@@ -50,10 +50,12 @@ from .models import (
     ConversationKind,
     ConversationParticipant,
     Message,
+    Membership,
     MessageKind,
     ParticipantRole,
     SupportStatus,
     _direct_key,
+    _room_key,
 )
 
 logger = logging.getLogger(__name__)
@@ -230,6 +232,11 @@ class IncompleteSubject(ChatError):
     """Half a subject — a type without a key, or a key without a type."""
 
 
+class NotScopeMember(ChatError):
+    """The caller is not a member of the room's scope (403, the module's one
+    membership key — the same answer a non-participant gets)."""
+
+
 class SendRefused(ChatError):
     """This party may not do that here — the module's ONE refusal.
 
@@ -397,6 +404,164 @@ def create_support(*, customer, scope_key: str = "") -> Conversation:
         ConversationParticipant.objects.create(conversation=conv, user=customer)
         _emit_created(emit, conv, creator=customer)
     return conv
+
+
+# ── Rooms (membership=scope) ───────────────────────────────────────────
+
+
+def _checked_subject(subject_type: str, subject_key: str) -> tuple[str, str]:
+    subject_type = (subject_type or "").strip()
+    subject_key = (subject_key or "").strip()
+    if subject_type or subject_key:
+        if not (subject_type and subject_key):
+            raise IncompleteSubject(
+                "a subject needs both subject_type and subject_key"
+            )
+        resolve_subject_type(subject_type)
+    return subject_type, subject_key
+
+
+def create_room(
+    *,
+    scope_key: str,
+    title: str = "",
+    creator=None,
+    subject_type: str = "",
+    subject_key: str = "",
+) -> Conversation:
+    """Create a ROOM: a group thread every member of ``scope_key`` reads and
+    writes (``membership=scope``).
+
+    Authority to create one is the caller's business (the view asks
+    ``ScopeProvider.can_manage_rooms``; a sibling service calling
+    :func:`open_subject_room` has its own rule). Rooms with a subject are
+    created through :func:`open_subject_room`, which is idempotent; this one
+    always creates. The creator, when given, gets the first participant row.
+    """
+    subject_type, subject_key = _checked_subject(subject_type, subject_key)
+    with mutate_and_emit() as emit:
+        conv = Conversation.objects.create(
+            kind=ConversationKind.GROUP,
+            membership=Membership.SCOPE,
+            scope_key=scope_key,
+            title=(title or "").strip()[:200],
+            subject_type=subject_type,
+            subject_key=subject_key,
+        )
+        if creator is not None:
+            ConversationParticipant.objects.create(conversation=conv, user=creator)
+        _emit_created(emit, conv, creator=creator)
+    return conv
+
+
+def open_subject_room(
+    *,
+    scope_key: str,
+    subject_type: str,
+    subject_key: str,
+    title: str = "",
+    creator=None,
+) -> tuple[Conversation, bool]:
+    """Get-or-create THE room about ``(subject_type, subject_key)`` in
+    ``scope_key``. Returns ``(room, created)``.
+
+    One room per subject per scope (``room_key``, uniquely constrained among
+    rooms), so a discussion under a post is found again by asking for it,
+    and the subject's owner never has to store the room id. The create race
+    is resolved by the constraint: the loser returns the winner's row.
+    """
+    subject_type, subject_key = _checked_subject(subject_type, subject_key)
+    if not subject_type:
+        raise IncompleteSubject("a subject room needs a subject")
+    key = _room_key(scope_key, subject_type, subject_key)
+    existing = Conversation.objects.filter(
+        membership=Membership.SCOPE, room_key=key
+    ).first()
+    if existing is not None:
+        return existing, False
+    try:
+        with mutate_and_emit() as emit:
+            conv = Conversation.objects.create(
+                kind=ConversationKind.GROUP,
+                membership=Membership.SCOPE,
+                scope_key=scope_key,
+                room_key=key,
+                title=(title or "").strip()[:200],
+                subject_type=subject_type,
+                subject_key=subject_key,
+            )
+            if creator is not None:
+                ConversationParticipant.objects.create(
+                    conversation=conv, user=creator
+                )
+            _emit_created(emit, conv, creator=creator)
+        return conv, True
+    except IntegrityError:
+        winner = Conversation.objects.filter(
+            membership=Membership.SCOPE, room_key=key
+        ).first()
+        if winner is not None:
+            return winner, False
+        raise
+
+
+def is_room(conv: Conversation) -> bool:
+    return conv.membership == Membership.SCOPE
+
+
+def room_participant(conv: Conversation, user) -> ConversationParticipant:
+    """The caller's participant row in a ROOM, created on first contact.
+
+    The scope provider is asked EVERY time, before the row is read: the row
+    holds markers (read, delivered, left, cleared), never the right to enter,
+    so somebody removed from the scope is refused at once even though their
+    row stays. Raises :class:`NotScopeMember`; a provider that cannot answer
+    raises its own 503.
+    """
+    from .scope import get_scope_provider
+
+    if not get_scope_provider().is_scope_member(user, conv.scope_key):
+        raise NotScopeMember()
+    row, _ = ConversationParticipant.objects.get_or_create(
+        conversation=conv, user=user
+    )
+    return row
+
+
+def _join_scope_rooms(qs, *, viewer, scope_key: str) -> None:
+    """Give ``viewer`` a participant row in every room of ``scope_key`` among
+    ``qs`` they have none in yet, so rooms show on their inbox (and get its
+    fan-out) before they ever opened one. A no-op for a non-member.
+    """
+    from .scope import get_scope_provider
+
+    rooms = qs.filter(membership=Membership.SCOPE, scope_key=scope_key).exclude(
+        participants__user=viewer
+    )
+    ids = list(rooms.values_list("pk", flat=True)[:500])
+    if not ids:
+        return
+    if not get_scope_provider().is_scope_member(viewer, scope_key):
+        return
+    ConversationParticipant.objects.bulk_create(
+        [ConversationParticipant(conversation_id=pk, user=viewer) for pk in ids],
+        ignore_conflicts=True,
+    )
+
+
+def _exclude_foreign_rooms(qs, *, viewer):
+    """Drop the rooms whose scope ``viewer`` is no longer a member of. Their
+    participant rows stay (history and markers), the rooms leave the list."""
+    from .scope import get_scope_provider
+
+    provider = get_scope_provider()
+    scopes = set(
+        qs.filter(membership=Membership.SCOPE).values_list("scope_key", flat=True)
+    )
+    gone = [key for key in scopes if not provider.is_scope_member(viewer, key)]
+    if not gone:
+        return qs
+    return qs.exclude(membership=Membership.SCOPE, scope_key__in=gone)
 
 
 def _emit_created(emit, conv: Conversation, creator=None) -> None:

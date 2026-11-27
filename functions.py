@@ -31,6 +31,10 @@ Functions (see schemas/functions/):
   general ``chat.post_message`` on the bus would be a way to put words in a
   user's mouth, in a product where the thread is the record of a deal.
 
+- ``chat.open_subject_room`` — get-or-create the ONE room (membership=scope)
+  about a subject in a scope: a discussion under a post, found again by
+  asking for it rather than by an id stored on the post.
+
 Consumes (see schemas/consumes/):
 - ``user.deleted`` — erase the deleted user's messages and participations
   (see actions.py / gdpr.py).
@@ -136,3 +140,32 @@ def conversation_participants(payload):
             payload.get("conversation_ids") or []
         )
     }
+
+
+@function("chat.open_subject_room", schema=_schema("chat.open_subject_room"))
+def open_subject_room(payload):
+    """Get-or-create the room about a subject in a scope.
+
+    Input: ``{"scope_key", "subject_type", "subject_key", "title"?,
+    "creator_id"?}``. Output: ``{"conversation_id", "created"}``.
+
+    The caller has already answered "may this person open a discussion of
+    that subject"; chat answers "is this person in the scope" on every read
+    and write after it. An unregistered subject type raises
+    ``UnknownSubjectType``.
+    """
+    from django.contrib.auth import get_user_model
+
+    from . import services
+
+    creator = None
+    if payload.get("creator_id"):
+        creator = get_user_model().objects.filter(pk=payload["creator_id"]).first()
+    room, created = services.open_subject_room(
+        scope_key=payload["scope_key"],
+        subject_type=payload["subject_type"],
+        subject_key=payload["subject_key"],
+        title=payload.get("title") or "",
+        creator=creator,
+    )
+    return {"conversation_id": str(room.pk), "created": created}

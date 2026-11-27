@@ -159,6 +159,7 @@
               "error.400.chat_incomplete_subject",
               "error.400.chat_invalid_direct",
               "error.400.chat_invalid_kind",
+              "error.400.chat_invalid_membership",
               "error.400.chat_kind_disabled",
               "error.400.chat_unknown_subject_type"
             ]
@@ -173,6 +174,7 @@
             },
             "description": "Forbidden",
             "x-stapel-errors": [
+              "error.403.chat_rooms_forbidden",
               "error.403.chat_send_refused"
             ]
           },
@@ -1696,6 +1698,14 @@
             "format": "date-time",
             "nullable": true,
             "description": "Where the REQUESTING user's history of this thread starts"
+          },
+          "membership": {
+            "type": "string",
+            "description": "``explicit`` (the participants are the membership) or"
+          },
+          "title": {
+            "type": "string",
+            "description": "The room's topic, blank when the header is the counterpart or"
           }
         },
         "required": [
@@ -1735,6 +1745,14 @@
           "scope_key": {
             "type": "string",
             "description": "Ignored — the scope is resolved server-side from the"
+          },
+          "membership": {
+            "type": "string",
+            "description": "``explicit`` (default — the participants are the"
+          },
+          "title": {
+            "type": "string",
+            "description": "The room's topic (optional, ≤200 chars)"
           }
         }
       },

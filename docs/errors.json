@@ -80,6 +80,14 @@
     "owner": "stapel_chat"
   },
   {
+    "code": "error.400.chat_invalid_membership",
+    "status": 400,
+    "params": [],
+    "remediation": "fix_input",
+    "en": "A room is a group conversation with no participant list",
+    "owner": "stapel_chat"
+  },
+  {
     "code": "error.400.chat_invalid_reply",
     "status": 400,
     "params": [],
@@ -360,6 +368,14 @@
     "params": [],
     "remediation": "retry",
     "en": "You are not a participant of this conversation",
+    "owner": "stapel_chat"
+  },
+  {
+    "code": "error.403.chat_rooms_forbidden",
+    "status": 403,
+    "params": [],
+    "remediation": "retry",
+    "en": "You may not create a room in this space",
     "owner": "stapel_chat"
   },
   {

@@ -49,6 +49,8 @@ from .errors import (
     ERR_400_INVALID_ATTACHMENT,
     ERR_403_ATTACHMENT_NOT_OWNED,
     ERR_400_INVALID_DIRECT,
+    ERR_400_INVALID_MEMBERSHIP,
+    ERR_403_ROOMS_FORBIDDEN,
     ERR_400_INCOMPLETE_SUBJECT,
     ERR_400_INVALID_KIND,
     ERR_400_INVALID_REPLY,
@@ -72,6 +74,7 @@ from .errors import (
 from .models import (
     Conversation,
     ConversationKind,
+    Membership,
     Message,
     ParticipantRole,
 )
@@ -355,6 +358,8 @@ def conversation_to_dto(
             str(conv.assigned_operator_id) if conv.assigned_operator_id else None
         ),
         subject=subject_to_dto(conv, subject_resolution),
+        membership=conv.membership,
+        title=conv.title,
         last_message=last_message_to_dto(conv, viewer_participant),
         participants=[
             ParticipantResponse(
@@ -415,6 +420,22 @@ def _my_participant(conv, user):
         if str(p.user_id) == str(user.id):
             return p
     return None
+
+
+def _member(conv, user):
+    """The caller's participant row where they may act in ``conv``, else None.
+
+    The one gate every per-conversation view goes through. In a ROOM the row
+    is created on first contact and the scope provider is asked first, every
+    time (a provider that cannot answer raises its own 503); elsewhere the
+    participant row is the membership.
+    """
+    if services.is_room(conv):
+        try:
+            return services.room_participant(conv, user)
+        except services.NotScopeMember:
+            return None
+    return _my_participant(conv, user)
 
 
 #: Query-string spellings of "yes". A flag is on when it says so; anything else
@@ -527,11 +548,21 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
         # (`services.left_of`), which is the only listing a left thread is on.
         left_only = _flag(request, "left")
         base = _scoped(request)
+        # Rooms of the caller's scope reach the inbox before they were ever
+        # opened, and rooms of a scope the caller left drop off it.
+        services._join_scope_rooms(
+            base,
+            viewer=request.user,
+            scope_key=get_scope_provider().resolve(request),
+        )
         qs = (
             services.left_of(base, viewer=request.user)
             if left_only
             else services.inbox_of(base, viewer=request.user)
-        ).prefetch_related("participants")
+        )
+        qs = services._exclude_foreign_rooms(qs, viewer=request.user).prefetch_related(
+            "participants"
+        )
         # The unread count for the WHOLE page in two subqueries, which is also
         # what `unread=true` filters on — one rule, so the filter and the badge
         # can never disagree.
@@ -592,6 +623,11 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
 
         subject_type = (data.subject_type or "").strip()
         subject_key = (data.subject_key or "").strip()
+        membership = (data.membership or Membership.EXPLICIT).strip()
+        if membership not in Membership.values or (
+            membership == Membership.SCOPE and kind != ConversationKind.GROUP
+        ):
+            return StapelErrorResponse(400, ERR_400_INVALID_MEMBERSHIP)
 
         try:
             if kind == ConversationKind.DIRECT:
@@ -604,6 +640,18 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
                     owner=request.user,
                     other_user_id=others[0],
                     scope_key=scope_key,
+                    subject_type=subject_type,
+                    subject_key=subject_key,
+                )
+            elif kind == ConversationKind.GROUP and membership == Membership.SCOPE:
+                if participant_ids:
+                    return StapelErrorResponse(400, ERR_400_INVALID_MEMBERSHIP)
+                if not get_scope_provider().can_manage_rooms(request, scope_key):
+                    return StapelErrorResponse(403, ERR_403_ROOMS_FORBIDDEN)
+                conv = services.create_room(
+                    scope_key=scope_key,
+                    title=data.title or "",
+                    creator=request.user,
                     subject_type=subject_type,
                     subject_key=subject_key,
                 )
@@ -688,7 +736,7 @@ class ConversationDetailView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        participant = _my_participant(conv, request.user)
+        participant = _member(conv, request.user)
         if participant is None:
             return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
         cards = services.subject_cards_for([conv])
@@ -719,7 +767,7 @@ class ConversationDetailView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        if _my_participant(conv, request.user) is None:
+        if _member(conv, request.user) is None:
             return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
         services.leave_conversation(conversation=conv, user=request.user)
         return StapelResponse(status=status.HTTP_204_NO_CONTENT)
@@ -756,7 +804,7 @@ class RejoinConversationView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        if _my_participant(conv, request.user) is None:
+        if _member(conv, request.user) is None:
             return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
         services.rejoin_conversation(conversation=conv, user=request.user)
         return StapelResponse(status=status.HTTP_204_NO_CONTENT)
@@ -805,7 +853,7 @@ class ClearConversationView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        if _my_participant(conv, request.user) is None:
+        if _member(conv, request.user) is None:
             return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
         services.clear_conversation(conversation=conv, user=request.user)
         return StapelResponse(status=status.HTTP_204_NO_CONTENT)
@@ -825,7 +873,7 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        participant = _my_participant(conv, request.user)
+        participant = _member(conv, request.user)
         if participant is None:
             return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
         # History starts where this reader's own `cleared_at` says it does —
@@ -855,7 +903,7 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        if _my_participant(conv, request.user) is None:
+        if _member(conv, request.user) is None:
             return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
         ser = self.get_request_serializer_class()(data=request.data)
         ser.is_valid(raise_exception=True)
@@ -934,7 +982,7 @@ class MessageDetailView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return None, None, StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        participant = _my_participant(conv, request.user)
+        participant = _member(conv, request.user)
         if participant is None:
             return None, None, StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
         # A message this caller cleared is not in their thread, so it is not
@@ -1029,7 +1077,7 @@ class MessageAttachmentView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        participant = _my_participant(conv, request.user)
+        participant = _member(conv, request.user)
         if participant is None:
             return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
         msg = services.visible_messages(
@@ -1074,7 +1122,7 @@ class MarkReadView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        if _my_participant(conv, request.user) is None:
+        if _member(conv, request.user) is None:
             return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
         ser = self.get_request_serializer_class()(data=request.data)
         ser.is_valid(raise_exception=True)
@@ -1112,7 +1160,7 @@ class ActivityView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        if _my_participant(conv, request.user) is None:
+        if _member(conv, request.user) is None:
             return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
         ser = self.get_request_serializer_class()(data=request.data)
         ser.is_valid(raise_exception=True)

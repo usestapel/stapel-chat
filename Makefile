@@ -126,7 +126,10 @@ PYTHON ?= python3
 # list, and rows deleted before tombstones emptied it are in live databases, so
 # a withdrawn message announces "and it had three photos" on the one surface
 # the sender was trying to take it off. Trim before raising it again.
-LLMS_BUDGET ?= 8000
+# Raised again in 0.13.0, from 8000, by 200: rooms (membership=scope) add three
+# surface entries, and the one rule that cannot be cut is that a room's
+# participant row is NOT access — the scope provider is asked every time.
+LLMS_BUDGET ?= 8200
 
 .PHONY: contract contract-check
 

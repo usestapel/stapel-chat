@@ -22,6 +22,8 @@ ERR_400_MESSAGE_DELETED = "error.400.chat_message_deleted"
 ERR_400_NOT_EDITABLE = "error.400.chat_not_editable"
 ERR_403_NOT_PARTICIPANT = "error.403.chat_not_participant"
 ERR_403_NOT_OPERATOR = "error.403.chat_not_operator"
+ERR_403_ROOMS_FORBIDDEN = "error.403.chat_rooms_forbidden"
+ERR_400_INVALID_MEMBERSHIP = "error.400.chat_invalid_membership"
 ERR_403_NOT_AUTHOR = "error.403.chat_not_author"
 ERR_404_CONVERSATION_NOT_FOUND = "error.404.chat_conversation_not_found"
 ERR_404_MESSAGE_NOT_FOUND = "error.404.chat_message_not_found"
@@ -60,6 +62,8 @@ STAPEL_CHAT_ERRORS = {
     ERR_400_NOT_EDITABLE: "This message can no longer be edited",
     ERR_403_NOT_PARTICIPANT: "You are not a participant of this conversation",
     ERR_403_NOT_OPERATOR: "Only a support operator may perform this action",
+    ERR_403_ROOMS_FORBIDDEN: "You may not create a room in this space",
+    ERR_400_INVALID_MEMBERSHIP: "A room is a group conversation with no participant list",
     ERR_403_NOT_AUTHOR: "Only the author may edit or delete this message",
     ERR_404_CONVERSATION_NOT_FOUND: "Conversation not found",
     ERR_404_MESSAGE_NOT_FOUND: "Message not found in this conversation",
@@ -95,6 +99,8 @@ __all__ = [
     "ERR_400_NOT_EDITABLE",
     "ERR_403_NOT_PARTICIPANT",
     "ERR_403_NOT_OPERATOR",
+    "ERR_403_ROOMS_FORBIDDEN",
+    "ERR_400_INVALID_MEMBERSHIP",
     "ERR_403_NOT_AUTHOR",
     "ERR_404_CONVERSATION_NOT_FOUND",
     "ERR_404_MESSAGE_NOT_FOUND",

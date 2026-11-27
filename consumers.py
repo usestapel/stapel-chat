@@ -144,11 +144,27 @@ def _attachment_list(payload: dict) -> list:
 
 
 def _is_participant(conversation_id, user_id) -> bool:
+    """Participant of an explicit thread, or scope member of a ROOM (whose
+    participant row is then created). A provider that cannot answer refuses."""
+    from django.contrib.auth import get_user_model
     from django.core.exceptions import ValidationError
 
-    from .models import ConversationParticipant
+    from . import services
+    from .models import Conversation, ConversationParticipant
 
     try:
+        conv = Conversation.objects.filter(pk=conversation_id).first()
+        if conv is None:
+            return False
+        if services.is_room(conv):
+            user = get_user_model().objects.filter(pk=user_id).first()
+            if user is None:
+                return False
+            try:
+                services.room_participant(conv, user)
+            except Exception:  # NotScopeMember, or the provider could not answer
+                return False
+            return True
         return ConversationParticipant.objects.filter(
             conversation_id=conversation_id, user_id=user_id
         ).exists()

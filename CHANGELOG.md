@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.13.0] — 2026-11-28
+
+Minor. Migration `0009_rooms` (additive: three columns with defaults, one
+index, one partial unique constraint).
+
+- **Rooms:** `Conversation.membership` (`explicit` | `scope`) and `title`. A
+  room is a `group` every member of its scope reads and writes; participant
+  rows are created on first contact and carry markers only. Every REST gate
+  and the conversation socket ask `ScopeProvider.is_scope_member` on each
+  access, so leaving the scope closes the room at once. The inbox seeds rows
+  for unopened rooms of the caller's scope and drops rooms of scopes the
+  caller left.
+- `POST conversations` takes `membership` and `title`; a room needs
+  `ScopeProvider.can_manage_rooms` (`error.403.chat_rooms_forbidden`) and no
+  participant list (`error.400.chat_invalid_membership`). Conversations on
+  the wire carry `membership` and `title`.
+- `services.create_room`, `services.open_subject_room` (one room per scope and
+  subject, `room_key`) and the comm Function `chat.open_subject_room`.
+- `ScopeProvider.is_scope_member` / `can_manage_rooms`: closed on the base
+  class; a custom provider must implement them before it serves rooms.
+
 ## [0.12.1] — 2026-11-20
 
 Patch. No migration. Requires stapel-core 0.99.3.

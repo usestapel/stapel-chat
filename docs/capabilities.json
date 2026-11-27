@@ -1,6 +1,6 @@
 {
   "module": "stapel-chat",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "provides": "Conversations and messaging over WebSocket: direct (1:1, idempotent by participant pair), group and support threads on one model; realtime send/edit/delete with a monotonic per-conversation seq for order and a separate revision sequence for resume, so an edit or a deletion made while a client was offline reaches it on reconnect; deletion is a tombstone the id keeps arriving under, so client caches and offline databases learn what to purge; attachments carry the render metadata a bubble needs on first paint (aspect, byte size, a 16px base64 thumbnail, voice duration and waveform, document mime and extension) behind an OPEN type registry; typing and activity states, read and delivery receipts as ephemeral signals; a live inbox stream so the conversation list does not poll either; anchor-paginated history and lists; leaving a thread, which hides it for the person who left and takes nothing away from anybody else (their messages, the other party's copy and their own history by id all stay), un-hides on the next message written there, and is undoable (the left threads are listed by ?left=true and put back by POST /conversations/{id}/rejoin, which clears the departure and nothing else); and a support layer (queue, first-come assignment, open/pending/resolved with reopen).",
   "axes": [
     {
@@ -336,6 +336,12 @@
       ]
     },
     {
+      "name": "create_room",
+      "kind": "factory",
+      "path": "stapel_chat.services.create_room",
+      "intent": "Create a room: a titled group the whole scope reads and writes (membership=scope)."
+    },
+    {
       "name": "create_support",
       "kind": "factory",
       "path": "stapel_chat.services.create_support",
@@ -397,6 +403,12 @@
       "instead_of": [
         "stapel_chat.models.Conversation.objects.filter"
       ]
+    },
+    {
+      "name": "is_room",
+      "kind": "predicate",
+      "path": "stapel_chat.services.is_room",
+      "intent": "Whether a conversation is a room (membership=scope)."
     },
     {
       "name": "journal_rows",
@@ -477,6 +489,12 @@
       ]
     },
     {
+      "name": "open_subject_room",
+      "kind": "factory",
+      "path": "stapel_chat.services.open_subject_room",
+      "intent": "Get-or-create THE room about a subject in a scope; ask again instead of storing its id."
+    },
+    {
       "name": "post_message",
       "kind": "factory",
       "path": "stapel_chat.services.post_message",
@@ -529,6 +547,12 @@
       "kind": "gate_function",
       "path": "stapel_chat.services.resolve_support",
       "intent": "Close a support thread — status resolved plus its system line — so \"resolved\" reads the same way in every deployment's transcript and no thread closes without a marker in its history."
+    },
+    {
+      "name": "room_participant",
+      "kind": "gate_function",
+      "path": "stapel_chat.services.room_participant",
+      "intent": "Room access: asks the scope provider every time, then creates the marker row."
     },
     {
       "name": "set_support_status",

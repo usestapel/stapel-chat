@@ -305,6 +305,11 @@ class ConversationResponse:
     Attributes:
         id: Conversation id (UUID).
         kind: ``direct`` / ``group`` / ``support``.
+        membership: ``explicit`` (the participants are the membership) or
+            ``scope`` (a ROOM: every member of ``scope_key`` reads and writes;
+            ``participants`` lists only those who have opened it).
+        title: The room's topic, blank when the header is the counterpart or
+            the subject card.
         scope_key: Opaque host scope (workspace/org/tenant).
         support_status: ``open`` / ``pending`` / ``resolved`` (empty for
             direct/group).
@@ -373,6 +378,8 @@ class ConversationResponse:
     participants: List[ParticipantResponse] = field(default_factory=list)
     left_at: Optional[datetime] = None
     cleared_at: Optional[datetime] = None
+    membership: str = "explicit"
+    title: str = ""
 
 
 # ── Request DTOs ────────────────────────────────────────────────────────
@@ -396,6 +403,12 @@ class CreateConversationRequest:
         subject_key: The opaque key within that type. Never parsed here.
         scope_key: Ignored — the scope is resolved server-side from the
             SCOPE_PROVIDER seam; present for symmetry only.
+        membership: ``explicit`` (default — the participants are the
+            membership) or ``scope``: a ROOM every member of the caller's
+            scope reads and writes. A room is ``kind=group`` with no
+            ``participant_ids``, and creating one needs the scope provider's
+            ``can_manage_rooms``.
+        title: The room's topic (optional, ≤200 chars).
     """
 
     kind: str = "direct"
@@ -403,6 +416,8 @@ class CreateConversationRequest:
     subject_type: str = ""
     subject_key: str = ""
     scope_key: str = ""
+    membership: str = "explicit"
+    title: str = ""
 
 
 @dataclass

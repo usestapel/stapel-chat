@@ -319,6 +319,22 @@
       "instead_of": [
         "stapel_chat.services.post_message"
       ]
+    },
+    "create_room": {
+      "kind": "factory",
+      "intent": "Create a room: a titled group the whole scope reads and writes (membership=scope)."
+    },
+    "open_subject_room": {
+      "kind": "factory",
+      "intent": "Get-or-create THE room about a subject in a scope; ask again instead of storing its id."
+    },
+    "room_participant": {
+      "kind": "gate_function",
+      "intent": "Room access: asks the scope provider every time, then creates the marker row."
+    },
+    "is_room": {
+      "kind": "predicate",
+      "intent": "Whether a conversation is a room (membership=scope)."
     }
   },
   "axes": {

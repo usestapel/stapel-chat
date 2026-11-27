@@ -1051,6 +1051,14 @@
             "format": "date-time",
             "nullable": true,
             "description": "Where the REQUESTING user's history of this thread starts"
+          },
+          "membership": {
+            "type": "string",
+            "description": "``explicit`` (the participants are the membership) or"
+          },
+          "title": {
+            "type": "string",
+            "description": "The room's topic, blank when the header is the counterpart or"
           }
         },
         "required": [
@@ -1090,6 +1098,14 @@
           "scope_key": {
             "type": "string",
             "description": "Ignored — the scope is resolved server-side from the"
+          },
+          "membership": {
+            "type": "string",
+            "description": "``explicit`` (default — the participants are the"
+          },
+          "title": {
+            "type": "string",
+            "description": "The room's topic (optional, ≤200 chars)"
           }
         }
       },

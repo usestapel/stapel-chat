@@ -73,6 +73,23 @@ class ParticipantRole(models.TextChoices):
     OPERATOR = "operator", "Operator"
 
 
+class Membership(models.TextChoices):
+    """Who may read and write a conversation.
+
+    Members:
+        EXPLICIT: The participant rows are the membership (every direct and
+            support thread, and a group created with a participant list).
+        SCOPE: A ROOM — every account the scope provider answers "member of
+            this scope" for may read and post. Participant rows are created
+            lazily on first contact and carry only the per-person markers
+            (read, delivered, left, cleared); they never grant access on their
+            own, so a person who leaves the scope loses the room at once.
+    """
+
+    EXPLICIT = "explicit", "Explicit"
+    SCOPE = "scope", "Scope"
+
+
 class MessageKind(models.TextChoices):
     """A message's kind.
 
@@ -84,6 +101,11 @@ class MessageKind(models.TextChoices):
 
     TEXT = "text", "Text"
     SYSTEM = "system", "System"
+
+
+def _room_key(scope_key: str, subject_type: str, subject_key: str) -> str:
+    """Dedup key of the ONE scope room about a subject in a scope."""
+    return f"{scope_key}\x1f{subject_type}\x1f{subject_key}"
 
 
 def _direct_key(
@@ -158,6 +180,17 @@ class Conversation(models.Model):
     subject_type = models.CharField(max_length=32, blank=True, default="")
     subject_key = models.CharField(max_length=255, blank=True, default="")
 
+    # Who may read and write: the participant rows, or the whole scope (a
+    # room). See Membership.
+    membership = models.CharField(
+        max_length=16, choices=Membership.choices, default=Membership.EXPLICIT
+    )
+    # Optional display title (a room's topic). Blank on a thread whose header
+    # is its counterpart or its subject card.
+    title = models.CharField(max_length=200, blank=True, default="")
+    # Idempotency key of a subject room (scope + subject), blank elsewhere.
+    room_key = models.CharField(max_length=600, blank=True, default="")
+
     # High-water mark of Message.seq in this thread (see class docstring).
     last_seq = models.PositiveBigIntegerField(default=0)
 
@@ -188,6 +221,9 @@ class Conversation(models.Model):
             models.Index(
                 fields=["subject_type", "subject_key"], name="chat_conv_subject"
             ),
+            models.Index(
+                fields=["scope_key", "membership"], name="chat_conv_scope_rooms"
+            ),
         ]
         constraints = [
             # At most one direct thread per (scope, participant-pair). Partial
@@ -196,6 +232,12 @@ class Conversation(models.Model):
                 fields=["direct_key"],
                 condition=models.Q(kind="direct"),
                 name="chat_conv_uniq_direct",
+            ),
+            # At most one scope room per (scope, subject).
+            models.UniqueConstraint(
+                fields=["room_key"],
+                condition=models.Q(membership="scope") & ~models.Q(room_key=""),
+                name="chat_conv_uniq_room",
             ),
         ]
 

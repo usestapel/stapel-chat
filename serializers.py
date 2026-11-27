@@ -112,9 +112,11 @@ class CreateConversationRequestSerializer(StapelDataclassSerializer):
         # nothing in particular is the normal case, and "both or neither" is a
         # domain rule the view answers with the localized error envelope.
         fields = super().get_fields()
-        for name in ("subject_type", "subject_key"):
+        for name in ("subject_type", "subject_key", "title"):
             fields[name].required = False
             fields[name].allow_blank = True
+        fields["title"].max_length = 200
+        fields["membership"].required = False
         return fields
 
 

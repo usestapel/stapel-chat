@@ -14,6 +14,15 @@ refreshes on a timer — see *Why there is no realtime switch* below.
 
 - **Conversation / Participant / Message** — the generic messaging core. One
   `Conversation` model, three `kind`s: `direct` (1:1), `group`, `support`.
+- **Rooms** (0.13.0) — a `group` with `membership=scope`: every member of
+  its `scope_key` (as `ScopeProvider.is_scope_member` answers) reads and
+  writes; optional `title`. Participant rows are created on first contact
+  and hold only markers. **A room's row is not access**: every REST gate
+  (`views._member`) and the socket ask the provider each time, so a person
+  removed from the scope is refused at once and the room leaves their
+  inbox. The inbox seeds rows for unopened rooms of the caller's scope.
+  `open_subject_room` gives ONE room per `(scope, subject)` (`room_key`,
+  partial unique) — a discussion under a post, found again by asking.
   `ConversationParticipant` holds a `role` (`member` / `operator`) and two
   markers, `last_read_seq` and `last_delivered_seq`. `Message` carries two
   sequences (below), a `kind` (`text` / `system`), a `body`, an optional
@@ -151,6 +160,13 @@ principal state (`stapel_core.django.scope`), so a registered account holding
 no mandate in any workspace is not an operator. The customer half is
 deliberately untouched — a person opening a support ticket typically holds no
 mandate at all. A lookup that cannot be answered raises 503, never a 403.
+
+Two room questions (0.13.0), both closed (`False`) on the base class so a
+provider written before rooms admits nobody: `is_scope_member(user,
+scope_key)` — takes a user, not a request, because the socket asks it too —
+and `can_manage_rooms(request, scope_key)` for `POST conversations` with
+`membership=scope`. The default provider answers "every active account" and
+the mandate respectively.
 
 Guarded by system checks `E001`/`E002` (importable, correctly typed) and
 `E005`/`W001` — running the shipped single-scope provider is an ERROR where
@@ -567,6 +583,7 @@ Three rules that do not bend:
 | Function | `chat.moderation_content` | in `{message_id}` → out `{text, title, language, media[], author_id, url, kind, conversation_id, conversation_kind, scope_key, seq, edited, created_at}` | `schemas/functions/chat.moderation_content.json` |
 | Function | `chat.conversation_participants` | in `{conversation_ids[]}` → out `{conversations: {id: {exists, kind, scope_key, subject_type, subject_key, participants[{user_id, role}]}}}` — every id asked about is answered, `exists: false` included | `schemas/functions/chat.conversation_participants.json` |
 | Function | `chat.post_system_message` | in `{conversation_id, body, client_msg_id?}` → out `{message_id, seq, conversation_id}` — appends ONE system line (`sender=null`, `kind=system`) on behalf of no user. The only WRITE on this surface, and narrow on purpose: there is no way for a caller to name an author, because a bus-reachable "post as this person" is a forgery tool in a product where the thread is the record of a deal. `body` is a marker key the reader renders (`video.call.ended:188`), never a rendered sentence. An unknown conversation raises `ConversationNotFound` (a `LookupError`) rather than answering a quiet success | `schemas/functions/chat.post_system_message.json` |
+| Function | `chat.open_subject_room` | in `{scope_key, subject_type, subject_key, title?, creator_id?}` → out `{conversation_id, created}` — get-or-create THE room about a subject in a scope. The caller answers "may this person open that discussion"; chat answers scope membership on every later read and write | `schemas/functions/chat.open_subject_room.json` |
 | Call | `profiles.relationships` | out `{pairs: [[a, b], …]}` → in `{blocked: [[a, b], …]}` — consulted on every send into a direct thread and before a NEW direct thread is opened (never when an existing one is returned), **by name, never imported** | owned by stapel-profiles |
 | Call | *(a subject type's `card_function`)* | out `{keys: [...]}` → in `{cards: {key: card}}` — batched, one call per subject type per page | owned by the provider, e.g. `classified.subject_cards` |
 | Signal | `chat.read` | `{conversation_id, user_id, last_read_seq}` | ephemeral — no schema, no outbox |
