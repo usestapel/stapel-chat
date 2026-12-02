@@ -693,7 +693,7 @@ def room_states(conversations, *, viewer) -> dict:
             bool(
                 access is not None
                 and conv.state != RoomState.CLOSED
-                and checker.can_write(viewer, conv, access)
+                and checker.postable(viewer, conv, access)
             ),
         )
     return out
@@ -797,7 +797,7 @@ def _join_scope_rooms(qs, *, viewer, scope_key: str) -> None:
     found = list(Conversation.objects.filter(pk__in=ids))
     resolved = resolve_access(found)
     checker = AccessChecker()
-    ids = [c.pk for c in found if checker.can_read(viewer, c, resolved.get(c.pk))]
+    ids = [c.pk for c in found if checker.listable(viewer, c, resolved.get(c.pk))]
     if not ids:
         return
     ConversationParticipant.objects.bulk_create(
@@ -838,7 +838,7 @@ def _exclude_foreign_rooms(qs, *, viewer):
     resolved = resolve_access(candidates)
     checker = AccessChecker(provider)
     hidden = [
-        c.pk for c in candidates if not checker.can_read(viewer, c, resolved.get(c.pk))
+        c.pk for c in candidates if not checker.listable(viewer, c, resolved.get(c.pk))
     ]
     return qs.exclude(pk__in=hidden) if hidden else qs
 
@@ -1102,6 +1102,26 @@ def _fanout_recipients(conv: Conversation) -> list:
     ]
 
 
+def _lock_conversation(conversation_pk) -> Conversation:
+    """Lock and re-read one conversation row (inside the caller's atomic).
+
+    The lock order of every write in this module is conversation(s) first —
+    by pk when there are two — then the message row. One order is what keeps
+    a hide racing an edit, or two opposite moves, from deadlocking.
+    """
+    return Conversation.objects.select_for_update().get(pk=conversation_pk)
+
+
+def _lock_message(message_pk) -> Message:
+    """Re-read a message under its row lock; call after its conversation's."""
+    return Message.objects.select_for_update().get(pk=message_pk)
+
+
+def _refuse_if_closed(conv: Conversation) -> None:
+    if is_room(conv) and conv.state == RoomState.CLOSED:
+        raise RoomClosed()
+
+
 def _allocate_seq(conversation_pk) -> tuple[Conversation, int]:
     """Lock the conversation row and take the next journal sequence.
 
@@ -1110,7 +1130,7 @@ def _allocate_seq(conversation_pk) -> tuple[Conversation, int]:
     changes. That is what keeps ``rev_seq`` monotonic across creates, edits
     and deletes without a second counter to keep in step.
     """
-    conv = Conversation.objects.select_for_update().get(pk=conversation_pk)
+    conv = _lock_conversation(conversation_pk)
     seq = conv.last_seq + 1
     conv.last_seq = seq
     conv.save(update_fields=["last_seq", "updated_at"])
@@ -1125,6 +1145,10 @@ def _post_once(
         # allocation (the unique constraint + retry is the backstop for
         # backends that don't honor the lock).
         conv, seq = _allocate_seq(conversation.pk)
+        # Decided on the locked row, not the caller's instance: a close that
+        # committed first is final, so no authored line follows its marker.
+        if sender is not None:
+            _refuse_if_closed(conv)
         msg = Message.objects.create(
             conversation=conv,
             sender=sender,
@@ -1509,6 +1533,14 @@ def edit_message(*, message: Message, editor, body: str) -> Message:
             raise NotEditable("the edit window for this message has closed")
 
     with mutate_and_emit() as emit:
+        # The checks above ran on the caller's instance; a hide, a delete or
+        # a close may have committed since. Decide again on the locked rows.
+        _refuse_if_closed(_lock_conversation(message.conversation_id))
+        message = _lock_message(message.pk)
+        if message.deleted_at is not None:
+            raise MessageGone("this message has been deleted")
+        if message.hidden_at is not None:
+            raise MessageHidden()
         conv, rev = _allocate_seq(message.conversation_id)
         message.body = body
         message.edited_at = timezone.now()
@@ -1544,6 +1576,12 @@ def delete_message(*, message: Message, actor, hard: bool = False) -> Message:
         raise RoomClosed()
 
     with mutate_and_emit() as emit:
+        # Re-decided on the locked rows (see edit_message): a close that
+        # committed first refuses, a delete that committed first is this one.
+        _refuse_if_closed(_lock_conversation(message.conversation_id))
+        message = _lock_message(message.pk)
+        if message.deleted_at is not None:
+            return message
         conv, rev = _allocate_seq(message.conversation_id)
         # Read the claim before the tombstone empties the list.
         released = _message_cdn_refs(message.attachments)
@@ -2450,15 +2488,23 @@ def can_report_message(*, reporter_id, message_key) -> bool:
     return True
 
 
-def apply_verdict(*, target_key: str, decision: str, reason_code: str = "") -> str:
+def apply_verdict(
+    *, target_key: str, decision: str, reason_code: str = "",
+    decided_at: str = "", scope_key: str = "",
+) -> str:
     """Act on a stapel-moderation verdict about a chat message.
 
     ``rejected`` hides the message (source ``verdict``, the reason code as
     the reason); ``approved`` / ``dismissed`` lift a hide only a verdict put
     there — a moderator's own hide is theirs to lift. ``needs_review`` does
-    nothing. Returns what happened: ``hidden`` / ``unhidden`` / ``noop`` /
-    ``missing``.
+    nothing. Delivery is at-least-once, so a ``rejected`` decided at or
+    before the message's last lift (``hide_lifted_at``) is a redelivery of an
+    overridden decision and changes nothing. A ``scope_key``, when the event
+    carries one, must be the message's own. Returns what happened:
+    ``hidden`` / ``unhidden`` / ``noop`` / ``missing`` / ``foreign``.
     """
+    from django.utils.dateparse import parse_datetime
+
     _conversation_id, key = _split_message_key(target_key)
     try:
         message = Message.objects.select_related("conversation").filter(pk=key).first()
@@ -2466,9 +2512,18 @@ def apply_verdict(*, target_key: str, decision: str, reason_code: str = "") -> s
         message = None
     if message is None:
         return "missing"
+    if scope_key and scope_key != message.conversation.scope_key:
+        return "foreign"
     if decision == "rejected":
         if message.hidden_at is not None or message.deleted_at is not None:
             return "noop"
+        if message.hide_lifted_at is not None:
+            try:
+                decided = parse_datetime(decided_at or "")
+            except ValueError:
+                decided = None
+            if decided is None or decided <= message.hide_lifted_at:
+                return "noop"
         hide_message(message=message, reason=reason_code, source=HIDE_SOURCE_VERDICT)
         return "hidden"
     if decision in ("approved", "dismissed"):
@@ -2669,7 +2724,8 @@ def hide_message(
     with mutate_and_emit() as emit:
         # The caller's instance may be stale (a verdict and a moderator can
         # race); decide on the row as it is under the lock.
-        message = Message.objects.select_for_update().get(pk=message.pk)
+        _lock_conversation(message.conversation_id)
+        message = _lock_message(message.pk)
         if message.deleted_at is not None or message.hidden_at is not None:
             return message
         message.hidden_at = timezone.now()
@@ -2696,7 +2752,8 @@ def unhide_message(*, message: Message, actor=None, source: str = HIDE_SOURCE_MO
     ``rev_seq``. Emits ``chat.message.unhidden``. A verdict lifts only what a
     verdict hid (``source="verdict"``); a moderator lifts either."""
     with mutate_and_emit() as emit:
-        message = Message.objects.select_for_update().get(pk=message.pk)
+        _lock_conversation(message.conversation_id)
+        message = _lock_message(message.pk)
         if message.hidden_at is None:
             return message
         if source == HIDE_SOURCE_VERDICT and message.hide_source != HIDE_SOURCE_VERDICT:
@@ -2705,9 +2762,10 @@ def unhide_message(*, message: Message, actor=None, source: str = HIDE_SOURCE_MO
         message.hidden_by = None
         message.hide_reason = ""
         message.hide_source = ""
+        message.hide_lifted_at = timezone.now()
         _rejournal(
             message,
-            ["hidden_at", "hidden_by", "hide_reason", "hide_source"],
+            ["hidden_at", "hidden_by", "hide_reason", "hide_source", "hide_lifted_at"],
             emit,
             "chat.message.unhidden",
             {
@@ -2730,13 +2788,17 @@ def move_message(*, message: Message, target: Conversation, actor) -> Message:
 
     - ``reply_to`` is not carried (the quoted message is in another
       thread); replies TO the original keep pointing at its tombstone.
-    - the attachments' CDN claims move with them (no release, no orphan).
+    - the attachments' CDN claims move with them: claimed for the copy,
+      then released for the original, both after commit.
     - no notification is sent and the copy is not idempotency-keyed.
 
     Refused (:class:`MoveRefused`): another scope, a non-room on either
     side, the same room, a system line, a tombstone, a hidden message, a
-    closed target. Emits ``chat.message`` for the copy and
-    ``chat.message.moved`` for the original.
+    closed target. An ``actor`` must also be able to post in ``target``
+    under its access policy (:func:`require_can_post`: ``NotScopeMember`` /
+    ``WriteForbidden`` / ``AccessUnavailable``) — a move is a write there.
+    Emits ``chat.message`` for the copy and ``chat.message.moved`` for the
+    original.
     """
     source = message.conversation
     if (
@@ -2749,8 +2811,12 @@ def move_message(*, message: Message, target: Conversation, actor) -> Message:
         or target.state == RoomState.CLOSED
     ):
         raise MoveRefused()
+    if actor is not None:
+        require_can_post(target, actor)
     with mutate_and_emit() as emit:
-        message = Message.objects.select_for_update().get(pk=message.pk)
+        for pk in sorted((source.pk, target.pk), key=str):
+            _lock_conversation(pk)
+        message = _lock_message(message.pk)
         if message.deleted_at is not None or message.hidden_at is not None:
             raise MoveRefused()
         tconv, tseq = _allocate_seq(target.pk)
@@ -2772,6 +2838,11 @@ def move_message(*, message: Message, target: Conversation, actor) -> Message:
         copy.created_at, copy.edited_at = message.created_at, message.edited_at
         emit("chat.message", _message_payload(copy, tconv), key=str(tconv.pk))
         _schedule_fanout(copy, tconv)
+        # The claim follows the media: the copy claims before the original
+        # releases, so the sweeper never sees it unclaimed in between.
+        refs = _message_cdn_refs(message.attachments)
+        _schedule_message_cdn_ref_sync(copy.id, set(), refs)
+        _schedule_message_cdn_ref_sync(message.id, refs, set())
 
         message.body = ""
         message.attachments = []

@@ -343,6 +343,12 @@ def handle_moderation_completed(event):
     outcome = services.apply_verdict(
         target_key=key, decision=decision,
         reason_code=str(payload.get("reason_code") or ""),
+        decided_at=str(payload.get("decided_at") or ""),
+        scope_key=str(payload.get("scope_key") or ""),
     )
     if outcome == "missing":
         logger.info("moderation.completed for unknown chat message %s", key)
+    elif outcome == "foreign":
+        logger.warning(
+            "moderation.completed for chat message %s names another scope; ignored", key
+        )

@@ -38,12 +38,34 @@ def notification_type(kind: str) -> str:
     return str((chat_settings.NOTIFICATION_TYPES or {}).get(kind) or "").strip()
 
 
+def _user_ids(values) -> set:
+    """``values`` that are well-formed user pks, as str; the rest dropped.
+
+    Mention ids and a host's audience are caller-supplied: one malformed id
+    must not fail the query that resolves the valid ones (nor, after commit,
+    the request that sent the message).
+    """
+    from django.contrib.auth import get_user_model
+    from django.core.exceptions import ValidationError
+
+    pk = get_user_model()._meta.pk
+    out = set()
+    for value in values or ():
+        if value in (None, ""):
+            continue
+        try:
+            out.add(str(pk.to_python(value)))
+        except (ValidationError, ValueError, TypeError):
+            continue
+    return out
+
+
 def _readers(conv, user_ids) -> set:
     """The subset of ``user_ids`` that read ``conv`` right now."""
     from .models import ConversationParticipant
     from .services import is_room
 
-    ids = {str(u) for u in user_ids if u}
+    ids = _user_ids(user_ids)
     if not ids:
         return set()
     if is_room(conv):
@@ -87,8 +109,8 @@ def message_recipients(msg, conv, mention_ids=()) -> dict:
         if parent is not None and parent.sender_id and parent.deleted_at is None:
             wanted[str(parent.sender_id)] = KIND_REPLY
     if notification_type(KIND_MENTION):
-        for uid in list(mention_ids or ())[:MAX_MENTIONS]:
-            wanted[str(uid)] = KIND_MENTION
+        for uid in _user_ids(list(mention_ids or ())[:MAX_MENTIONS]):
+            wanted[uid] = KIND_MENTION
     wanted.pop(sender, None)
     if not wanted:
         return {}
@@ -114,7 +136,22 @@ def schedule_message_notifications(msg, conv, mention_ids=()) -> None:
                 "preview": (msg.body or "")[:PREVIEW_CHARS],
             })
 
-    transaction.on_commit(_go)
+    transaction.on_commit(_guarded(_go, msg.pk))
+
+
+def _guarded(callback, subject):
+    """An on-commit notification runs after the write committed: whatever it
+    raises must cost a log line, never the caller's response."""
+
+    def run():
+        try:
+            callback()
+        except Exception:  # noqa: BLE001 — a notification is never worth a 500
+            logger.warning(
+                "stapel_chat: notifications for %s failed", subject, exc_info=True
+            )
+
+    return run
 
 
 def schedule_topic_notifications(conv, creator) -> None:
@@ -129,7 +166,7 @@ def schedule_topic_notifications(conv, creator) -> None:
         except Exception:  # noqa: BLE001 — a notification is never worth a 500
             logger.warning("stapel_chat: topic audience for %s unavailable", conv.pk)
             return
-        ids = {str(u) for u in (audience or ())} - {str(getattr(creator, "pk", ""))}
+        ids = _user_ids(audience) - {str(getattr(creator, "pk", ""))}
         for user_id in sorted(_readers(conv, ids)):
             _send(KIND_NEW_TOPIC, user_id, dedup=str(conv.pk), variables={
                 "conversation_id": str(conv.pk),
@@ -138,7 +175,7 @@ def schedule_topic_notifications(conv, creator) -> None:
                 "creator_id": str(creator.pk) if creator is not None else None,
             })
 
-    transaction.on_commit(_go)
+    transaction.on_commit(_guarded(_go, conv.pk))
 
 
 __all__ = [

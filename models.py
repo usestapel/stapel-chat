@@ -492,6 +492,9 @@ class Message(models.Model):
     # "moderator" (a person, REST) or "verdict" (a stapel-moderation case):
     # an approving verdict lifts only what a verdict hid.
     hide_source = models.CharField(max_length=16, blank=True, default="")
+    # When a hide was last lifted. A verdict decided before it is a
+    # redelivery of a decision somebody already overrode, not a new one.
+    hide_lifted_at = models.DateTimeField(null=True, blank=True, default=None)
     # A message moved to another room leaves a tombstone here pointing at its
     # copy there (services.move_message); the copy points back.
     moved_to = models.ForeignKey(

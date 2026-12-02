@@ -657,7 +657,9 @@ managing one are different capabilities. The caller must also read the room
 
 - **closed** is read-only for everyone, managers included: send, edit and
   delete answer `403 error.403.chat_room_closed` (socket `room_closed`), from
-  every door, because the check is in `require_can_post` / `delete_message`.
+  every door, because the check is in `require_can_post` / `delete_message`
+  and is taken again on the locked conversation row: no authored line lands
+  after the close marker, whatever raced it.
   History stays readable. Close and reopen post a system line
   `chat.room.closed:<actor id>` / `chat.room.reopened:<actor id>` (give them
   words in `SYSTEM_LINE_LABELS`).
@@ -685,9 +687,11 @@ mandate on the default provider) names the scope's moderators.
   Idempotent. The author may not edit a hidden message (`403
   chat_message_hidden`, socket `hidden`); deleting it is still theirs.
 - `POST …/messages/{id}/move` `{conversation_id}` (moderators of the scope,
-  reading both rooms): a COPY in the target room (same sender, body,
-  attachments, `created_at`; `moved_from`; no `reply_to`; CDN claims move
-  with it) and a tombstone here with `moved_to`. Not a re-parent: a thread's
+  reading the source and able to post in the target — its
+  `write_capability` included, `403 chat_write_forbidden`): a COPY in the
+  target room (same sender, body, attachments, `created_at`; `moved_from`; no
+  `reply_to`; the CDN claim is taken for the copy, then released for the
+  original) and a tombstone here with `moved_to`. Not a re-parent: a thread's
   order is its `seq`. Refused (`400 chat_move_refused`) across scopes, to
   or from a non-room, into a closed room, for a system line, a tombstone or
   a hidden message.
@@ -695,9 +699,18 @@ mandate on the default provider) names the scope's moderators.
   moderation.completed` — `rejected` hides (source `verdict`, reason code as
   the reason), `approved`/`dismissed` lift a verdict's hide only — and
   `can_report: chat.can_report_message` (a reader of the thread, about a
-  live message somebody else wrote). A report's `scope_key` is still the
-  reporting client's to send (stapel-moderation does not derive it): pass
-  the conversation's `scope_key` for a per-scope queue.
+  live message somebody else wrote). A `rejected` decided at or before the
+  message's last lift (`hide_lifted_at`, migration `0012`) is a redelivery
+  and changes nothing; a verdict whose event names a `scope_key` other than
+  the message's is ignored. A report's `scope_key` is still the reporting
+  client's to send (stapel-moderation does not derive it from the target,
+  and `moderation.completed` does not carry it yet): pass the
+  conversation's `scope_key` for a per-scope queue.
+- Lock order, every write: the conversation row(s) first (by pk for a move),
+  then the message row, and every decision (hidden, deleted, closed) is
+  taken again under those locks — so a hide racing an edit, a close racing a
+  send and two opposite moves neither deadlock nor let a stale instance win.
+  PostgreSQL tests: `tests/test_concurrency_postgres.py` (marker `postgres`).
 
 Where a message body leaves the server, and what a hidden one does there:
 
@@ -707,7 +720,7 @@ Where a message body leaves the server, and what a hidden one does there:
 | `GET …/attachments/{i}` | 404 unless author or moderator |
 | socket `live` / `replay` frames, inbox `chat.inbox` signal | always redacted, `hidden: true` — a frame goes to every reader |
 | inbox `last_message`, `?search=`, `unread_count` / `?unread=` | drawn as `preview_reason: "hidden"`, never matched, never counted — for every viewer |
-| events `chat.message*` | `chat.message.hidden/unhidden/moved` carry no body; a hidden message cannot be edited, so no `chat.message.edited` carries it |
+| events `chat.message*` | `chat.message.hidden/unhidden/moved` carry no body; a hidden message cannot be edited (decided under the row lock, so a racing edit cannot land after the hide), so no `chat.message.edited` carries it. A consumer that indexed the body from the original `chat.message` drops it on `chat.message.hidden` |
 | `chat.moderation_content` | whole, with `hidden: true` — the moderation module's reader is who must see it |
 | GDPR export | whole — the author's own data |
 | notifications (§13) | never for a hidden message |
@@ -725,7 +738,9 @@ type per kind (all `""` = off by default), chat calls core's
 | `new_topic` | a manager creates a subjectless room over REST | `ScopeProvider.topic_audience(scope_key, room)` (base: nobody) ∩ readers |
 
 Never the sender, never for a system line or an idempotent retry, never for
-a message hidden or deleted by the time the commit lands. Variables:
+a message hidden or deleted by the time the commit lands. An id that is not a
+well-formed user pk is dropped, and a failure after commit is a log line,
+never the sender's response. Variables:
 `conversation_id`, `message_id`, `sender_id`, `title`, `preview` (140
 chars; `description`, `creator_id` for a topic); dedup key
 `chat.<kind>.<message or room id>.<user id>`.

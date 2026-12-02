@@ -265,6 +265,27 @@ class AccessChecker:
             return self.holds(user, conv.scope_key, access.write_capability)
         return True
 
+    def listable(self, user, conv, access: Optional[RoomAccess]) -> bool:
+        """:meth:`can_read` for a LIST: a provider that cannot answer for
+        this room leaves this room out (closed) instead of failing the whole
+        list — the other rooms on it were answered."""
+        try:
+            return self.can_read(user, conv, access)
+        except Exception:  # noqa: BLE001 — closed for this row, never a 5xx
+            logger.warning(
+                "stapel_chat: could not decide whether %s reads room %s; left out",
+                getattr(user, "pk", None), conv.pk, exc_info=True,
+            )
+            return False
+
+    def postable(self, user, conv, access: Optional[RoomAccess]) -> bool:
+        """:meth:`can_write` for a list row's ``can_post``: unanswerable is
+        False, never a failed list."""
+        try:
+            return self.can_write(user, conv, access)
+        except Exception:  # noqa: BLE001 — closed for this row, never a 5xx
+            return False
+
     def readers(self, conv, access: Optional[RoomAccess], user_ids) -> set:
         """The subset of ``user_ids`` (str) that may read ``conv`` — batched."""
         ids = {str(u) for u in user_ids}

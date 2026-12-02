@@ -1350,6 +1350,15 @@ class MoveMessageView(_ModerationView):
             copy = services.move_message(message=msg, target=target, actor=request.user)
         except services.MoveRefused:
             return StapelErrorResponse(400, ERR_400_MOVE_REFUSED)
+        except services.WriteForbidden:
+            return StapelErrorResponse(403, ERR_403_WRITE_FORBIDDEN)
+        except services.NotScopeMember as exc:
+            return StapelErrorResponse(
+                *((404, ERR_404_CONVERSATION_NOT_FOUND) if exc.restricted
+                  else (403, ERR_403_NOT_PARTICIPANT))
+            )
+        except AccessUnavailable:
+            return StapelErrorResponse(503, ERR_503_ACCESS_UNAVAILABLE)
         response_cls = self.get_response_serializer_class()
         return StapelResponse(
             response_cls(message_to_dto(copy, viewer=request.user, moderator=True)),

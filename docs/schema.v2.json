@@ -1434,7 +1434,8 @@
             "description": "Forbidden",
             "x-stapel-errors": [
               "error.403.chat_not_moderator",
-              "error.403.chat_not_participant"
+              "error.403.chat_not_participant",
+              "error.403.chat_write_forbidden"
             ]
           },
           "404": {

@@ -5,6 +5,15 @@
 Minor. Existing consumers are unchanged by default: a subject type that
 declares no access policy keeps the 0.13 room, read by the whole scope.
 
+Upgrade notes: migrations `0010`–`0012` only add columns (nullable or with a
+constant default: no table rewrite on PostgreSQL 11+) and are reversible;
+`0011` also builds three foreign-key indexes on the message table
+(`hidden_by`, `moved_to`, `moved_from`), which holds writes to that table
+while they build — on a large table, apply it in a quiet window. A room's
+inbox fan-out now asks the scope provider who is still a member: a provider
+that does not override `scope_members` pays one `is_scope_member` per
+participant row per message (see MODULE.md §3).
+
 - **Access-restricted subject rooms** (`stapel_chat.access`). A subject type
   may declare `access` (a static policy) or `access_function` (a batched comm
   Function resolving it per room): `mode` `scope` | `restricted`
@@ -71,6 +80,20 @@ declares no access policy keeps the 0.13 room, read by the whole scope.
   `send` frame; replies notify the parent's author; a manager's new topic
   notifies `ScopeProvider.topic_audience(scope_key, room)` (new, base empty).
   Readers only, never the sender, never a hidden message.
+- Every write locks the conversation row(s) first (by pk for a move), then
+  the message, and re-decides hidden/deleted/closed under those locks: an
+  edit racing a hide can no longer land after it (and re-deliver a body), a
+  send racing a close no longer lands after the close marker, opposite moves
+  no longer deadlock. A move needs the mover to be able to post in the
+  target (`403 error.403.chat_write_forbidden`) and hands the attachments'
+  CDN claim to the copy. A redelivered `rejected` verdict decided before the
+  last lift no longer re-hides (`Message.hide_lifted_at`, migration
+  `0012_message_hide_lifted_at`, additive); a verdict naming another
+  `scope_key` is ignored. A provider that cannot answer a capability
+  question leaves that room off the list instead of failing the list. A
+  malformed `mention_ids` entry is dropped instead of failing the send.
+- PostgreSQL concurrency tests (marker `postgres`,
+  `STAPEL_CHAT_TEST_DATABASE=postgres`; CI job `postgres`).
 - **Fixed:** a room's inbox fan-out went to every participant row, including
   people who had left the scope since their row was created; it now goes to
   current scope members only.
