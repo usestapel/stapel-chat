@@ -615,6 +615,12 @@
       ]
     },
     {
+      "name": "update_room",
+      "kind": "factory",
+      "path": "stapel_chat.services.update_room",
+      "intent": "Rename, describe, close/reopen, hide or pin a room; emits, announces live, and posts a system line on close/reopen."
+    },
+    {
       "name": "visible_messages",
       "kind": "factory",
       "path": "stapel_chat.services.visible_messages",
@@ -651,7 +657,7 @@
       ]
     }
   ],
-  "operations_total": 17,
+  "operations_total": 18,
   "requires": [
     {
       "module": "stapel-core",

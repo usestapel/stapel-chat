@@ -19,6 +19,7 @@ from .dto import (
     ParticipantResponse,
     SendMessageRequest,
     SubjectResponse,
+    UpdateRoomRequest,
 )
 
 
@@ -112,11 +113,30 @@ class CreateConversationRequestSerializer(StapelDataclassSerializer):
         # nothing in particular is the normal case, and "both or neither" is a
         # domain rule the view answers with the localized error envelope.
         fields = super().get_fields()
-        for name in ("subject_type", "subject_key", "title"):
+        for name in ("subject_type", "subject_key", "title", "description"):
             fields[name].required = False
             fields[name].allow_blank = True
         fields["title"].max_length = 200
+        fields["description"].max_length = 2000
         fields["membership"].required = False
+        return fields
+
+
+class UpdateRoomRequestSerializer(StapelDataclassSerializer):
+    class Meta:
+        dataclass = UpdateRoomRequest
+
+    def get_fields(self):
+        fields = super().get_fields()
+        for name in ("title", "description"):
+            fields[name].required = False
+            fields[name].allow_blank = True
+            fields[name].allow_null = True
+        fields["title"].max_length = 200
+        fields["description"].max_length = 2000
+        for name in ("state", "hidden", "pinned"):
+            fields[name].required = False
+            fields[name].allow_null = True
         return fields
 
 

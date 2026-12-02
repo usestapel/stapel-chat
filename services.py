@@ -54,6 +54,7 @@ from .models import (
     Membership,
     MessageKind,
     ParticipantRole,
+    RoomState,
     SupportStatus,
     _direct_key,
     _room_key,
@@ -245,6 +246,14 @@ class NotScopeMember(ChatError):
     def __init__(self, *args, restricted: bool = False):
         super().__init__(*args)
         self.restricted = restricted
+
+
+class RoomClosed(ChatError):
+    """The room is closed: read-only for everyone, managers included."""
+
+
+class NotARoom(ChatError):
+    """A room-only operation (rename, close, hide, pin) on an explicit thread."""
 
 
 class WriteForbidden(ChatError):
@@ -443,6 +452,7 @@ def create_room(
     creator=None,
     subject_type: str = "",
     subject_key: str = "",
+    description: str = "",
 ) -> Conversation:
     """Create a ROOM: a group thread every member of ``scope_key`` reads and
     writes (``membership=scope``).
@@ -460,6 +470,7 @@ def create_room(
             membership=Membership.SCOPE,
             scope_key=scope_key,
             title=(title or "").strip()[:200],
+            description=(description or "").strip()[:ROOM_DESCRIPTION_MAX],
             subject_type=subject_type,
             subject_key=subject_key,
         )
@@ -467,6 +478,112 @@ def create_room(
             ConversationParticipant.objects.create(conversation=conv, user=creator)
         _emit_created(emit, conv, creator=creator)
     return conv
+
+
+#: Longest room description kept, in characters.
+ROOM_DESCRIPTION_MAX = 2000
+
+#: The system markers a state change posts into the room's own history, so a
+#: reader scrolling back sees when it closed and reopened. The words are the
+#: deployment's (``SYSTEM_LINE_LABELS``); the actor's id rides after the colon.
+SYSTEM_MARKER_ROOM_CLOSED = "chat.room.closed"
+SYSTEM_MARKER_ROOM_REOPENED = "chat.room.reopened"
+
+#: What :func:`update_room` may change.
+ROOM_FIELDS = ("title", "description", "state", "hidden", "pinned")
+
+
+def _room_card(conv: Conversation) -> dict:
+    return {
+        "title": conv.title,
+        "description": conv.description,
+        "state": conv.state,
+        "hidden": conv.hidden_at is not None,
+        "pinned": conv.pinned,
+    }
+
+
+def update_room(*, conversation: Conversation, actor, changes: dict) -> tuple:
+    """Rename, describe, close/reopen, hide/unhide or pin a ROOM.
+
+    Returns ``(room, changed)`` where ``changed`` is ``{field: [before,
+    after]}`` — empty when nothing moved (an idempotent PATCH writes, emits
+    and announces nothing). Authority is the caller's (the view asks
+    ``ScopeProvider.can_update_rooms``).
+
+    Written with ``update()``, not ``save()``: ``updated_at`` is the inbox's
+    activity order, and renaming a topic is not activity in it. A state
+    change posts a system line (``chat.room.closed:<actor>`` /
+    ``chat.room.reopened:<actor>``) so the history says when; the rest is
+    announced live (``chat.room.updated`` on the room's stream,
+    ``chat.inbox.room_updated`` to its readers' inboxes) and durable on the
+    conversation over REST. Emits ``chat.conversation.updated`` — the audit
+    record, with before and after.
+    """
+    if not is_room(conversation):
+        raise NotARoom()
+    unknown = set(changes) - set(ROOM_FIELDS)
+    if unknown:
+        raise ValueError(f"not a room field: {sorted(unknown)}")
+    with mutate_and_emit() as emit:
+        conv = Conversation.objects.select_for_update().get(pk=conversation.pk)
+        before = _room_card(conv)
+        values: dict = {}
+        if "title" in changes and changes["title"] is not None:
+            values["title"] = str(changes["title"]).strip()[:200]
+        if "description" in changes and changes["description"] is not None:
+            values["description"] = str(changes["description"]).strip()[
+                :ROOM_DESCRIPTION_MAX
+            ]
+        if "state" in changes and changes["state"] is not None:
+            if changes["state"] not in RoomState.values:
+                raise ValueError(f"state must be one of {RoomState.values}")
+            values["state"] = changes["state"]
+        if "pinned" in changes and changes["pinned"] is not None:
+            values["pinned"] = bool(changes["pinned"])
+        if "hidden" in changes and changes["hidden"] is not None:
+            if bool(changes["hidden"]) != (conv.hidden_at is not None):
+                values["hidden_at"] = timezone.now() if changes["hidden"] else None
+        for name, value in values.items():
+            setattr(conv, name, value)
+        after = _room_card(conv)
+        changed = {k: [before[k], after[k]] for k in ROOM_FIELDS if before[k] != after[k]}
+        if not changed:
+            return conv, {}
+        Conversation.objects.filter(pk=conv.pk).update(**values)
+        emit(
+            "chat.conversation.updated",
+            {
+                "conversation_id": str(conv.id),
+                "scope_key": conv.scope_key,
+                "subject_type": conv.subject_type,
+                "subject_key": conv.subject_key,
+                "actor_id": str(actor.pk) if actor is not None else None,
+                "changed": changed,
+                "room": after,
+                "updated_at": timezone.now().isoformat(),
+            },
+            key=str(conv.pk),
+        )
+        if "state" in changed:
+            marker = (
+                SYSTEM_MARKER_ROOM_CLOSED if conv.state == RoomState.CLOSED
+                else SYSTEM_MARKER_ROOM_REOPENED
+            )
+            post_message(
+                conversation=conv,
+                sender=None,
+                kind=MessageKind.SYSTEM,
+                body=f"{marker}:{actor.pk}" if actor is not None else marker,
+            )
+        recipients = _fanout_recipients(conv)
+        names = sorted(changed)
+        transaction.on_commit(
+            lambda: realtime.broadcast_room_updated(
+                conv, names, participant_ids=readable_recipients(conv, recipients)
+            )
+        )
+    return conv, changed
 
 
 def open_subject_room(
@@ -560,7 +677,11 @@ def room_states(conversations, *, viewer) -> dict:
         access = resolved.get(conv.pk)
         out[conv.pk] = (
             access.mode if access is not None else "",
-            bool(access is not None and checker.can_write(viewer, conv, access)),
+            bool(
+                access is not None
+                and conv.state != RoomState.CLOSED
+                and checker.can_write(viewer, conv, access)
+            ),
         )
     return out
 
@@ -607,6 +728,8 @@ def require_can_post(conv: Conversation, user, checker=None) -> None:
     checker = checker or AccessChecker()
     if not checker.can_read(user, conv, access):
         raise NotScopeMember(restricted=access.restricted)
+    if conv.state == RoomState.CLOSED:
+        raise RoomClosed()
     if not checker.can_write(user, conv, access):
         raise WriteForbidden()
 
@@ -1392,6 +1515,8 @@ def delete_message(*, message: Message, actor, hard: bool = False) -> Message:
         raise NotAuthor("only the author may delete a message")
     if message.deleted_at is not None:
         return message
+    if is_room(message.conversation) and message.conversation.state == RoomState.CLOSED:
+        raise RoomClosed()
 
     with mutate_and_emit() as emit:
         conv, rev = _allocate_seq(message.conversation_id)

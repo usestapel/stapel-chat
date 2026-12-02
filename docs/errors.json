@@ -96,6 +96,14 @@
     "owner": "stapel_chat"
   },
   {
+    "code": "error.400.chat_invalid_room_state",
+    "status": 400,
+    "params": [],
+    "remediation": "fix_input",
+    "en": "A room's state is open or closed",
+    "owner": "stapel_chat"
+  },
+  {
     "code": "error.400.chat_kind_disabled",
     "status": 400,
     "params": [],
@@ -109,6 +117,14 @@
     "params": [],
     "remediation": "fix_input",
     "en": "This message has been deleted",
+    "owner": "stapel_chat"
+  },
+  {
+    "code": "error.400.chat_not_a_room",
+    "status": 400,
+    "params": [],
+    "remediation": "fix_input",
+    "en": "Only a room can be renamed, closed, hidden or pinned",
     "owner": "stapel_chat"
   },
   {
@@ -368,6 +384,14 @@
     "params": [],
     "remediation": "retry",
     "en": "You are not a participant of this conversation",
+    "owner": "stapel_chat"
+  },
+  {
+    "code": "error.403.chat_room_closed",
+    "status": 403,
+    "params": [],
+    "remediation": "retry",
+    "en": "This room is closed for new messages",
     "owner": "stapel_chat"
   },
   {

@@ -324,6 +324,10 @@
       "kind": "factory",
       "intent": "Create a room: a titled group the whole scope reads and writes (membership=scope)."
     },
+    "update_room": {
+      "kind": "factory",
+      "intent": "Rename, describe, close/reopen, hide or pin a room; emits, announces live, and posts a system line on close/reopen."
+    },
     "open_subject_room": {
       "kind": "factory",
       "intent": "Get-or-create THE room about a subject in a scope; ask again instead of storing its id."

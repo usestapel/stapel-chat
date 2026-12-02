@@ -37,6 +37,14 @@
           },
           {
             "in": "query",
+            "name": "hidden",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "A hidden room (PATCH hidden=true) is off the default list. `true` lists ONLY hidden rooms; any other value is the default list. A hidden room is still readable by id."
+          },
+          {
+            "in": "query",
             "name": "left",
             "schema": {
               "type": "boolean"
@@ -54,11 +62,51 @@
           },
           {
             "in": "query",
+            "name": "membership",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "explicit",
+                "scope"
+              ]
+            },
+            "description": "`scope`: only rooms; `explicit`: only participant threads. Anything else: no filter."
+          },
+          {
+            "in": "query",
+            "name": "pinned",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "`true`: only pinned rooms; `false`: only unpinned. Anything else: no filter."
+          },
+          {
+            "in": "query",
             "name": "search",
             "schema": {
               "type": "string"
             },
             "description": "Case-insensitive substring over the three things an inbox row draws: the COUNTERPART'S DISPLAY NAME (the user-model fields STAPEL_CHAT['SEARCH_NAME_FIELDS'] names — username, first name and last name out of the box), the SUBJECT CARD'S TITLE where the thread carries a subject (the fields that subject type's `search_fields` policy names, `title` by default), and the LAST MESSAGE'S body — the very text that row's `last_message.body_preview` ships, one rule for both. A tombstone is never matched (it draws as deleted), and neither is a system marker, unless this deployment gave that marker words in STAPEL_CHAT['SYSTEM_LINE_LABELS'] — then the row draws the label and those words find it. Filters BEFORE paging: anchor, direction and limit walk the filtered list and mean exactly what they mean without a search. Blank or whitespace-only is no search at all. Title matching covers the newest STAPEL_CHAT['SEARCH_SUBJECT_SCAN'] subject threads (500 by default); older ones are still matched by name and last line."
+          },
+          {
+            "in": "query",
+            "name": "subject",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "any",
+                "none"
+              ]
+            },
+            "description": "`none`: only threads about no subject (general rooms); `any`: only threads about one."
+          },
+          {
+            "in": "query",
+            "name": "subject_type",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only threads about a subject of this registered type."
           },
           {
             "in": "query",
@@ -242,6 +290,117 @@
             "description": "Forbidden",
             "x-stapel-errors": [
               "error.403.chat_not_participant"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-stapel-errors": [
+              "error.404.chat_conversation_not_found"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.chat_access_unavailable"
+            ]
+          }
+        }
+      },
+      "patch": {
+        "operationId": "chat_api_v1_conversations_partial_update",
+        "description": "Change a ROOM's card: rename, describe, close/reopen, hide, pin.\n\nNeeds ``ScopeProvider.can_update_rooms`` (defaults to the room-creation\nauthority) and read access to the room. Omitted fields are left\nalone; a PATCH that changes nothing answers ``200`` with the room and\nwrites, emits and announces nothing. See\n:func:`services.update_room` for what each change does.\n\n**Permissions:** `IsAuthenticated`",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "Chat"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedUpdateRoomRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedUpdateRoomRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedUpdateRoomRequest"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "JWTCookieAuth": []
+          },
+          {
+            "JWTBearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-stapel-errors": [
+              "error.400.chat_invalid_room_state",
+              "error.400.chat_not_a_room"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-stapel-errors": [
+              "error.403.chat_not_participant",
+              "error.403.chat_rooms_forbidden"
             ]
           },
           "404": {
@@ -732,6 +891,7 @@
             "x-stapel-errors": [
               "error.403.chat_attachment_not_owned",
               "error.403.chat_not_participant",
+              "error.403.chat_room_closed",
               "error.403.chat_send_refused",
               "error.403.chat_write_forbidden"
             ]
@@ -859,6 +1019,7 @@
             "x-stapel-errors": [
               "error.403.chat_not_author",
               "error.403.chat_not_participant",
+              "error.403.chat_room_closed",
               "error.403.chat_write_forbidden"
             ]
           },
@@ -947,7 +1108,8 @@
             "description": "Forbidden",
             "x-stapel-errors": [
               "error.403.chat_not_author",
-              "error.403.chat_not_participant"
+              "error.403.chat_not_participant",
+              "error.403.chat_room_closed"
             ]
           },
           "404": {
@@ -1874,6 +2036,22 @@
           "can_post": {
             "type": "boolean",
             "description": "Whether the REQUESTING user may post here now. False when a"
+          },
+          "description": {
+            "type": "string",
+            "description": "What the room is for (rooms; blank elsewhere)"
+          },
+          "state": {
+            "type": "string",
+            "description": "``open`` or ``closed`` (read-only for everyone). Always"
+          },
+          "hidden": {
+            "type": "boolean",
+            "description": "Off the default list (``?hidden=true`` lists these)"
+          },
+          "pinned": {
+            "type": "boolean",
+            "description": "Pinned first (``?pinned=true`` lists these)"
           }
         },
         "required": [
@@ -1921,6 +2099,10 @@
           "title": {
             "type": "string",
             "description": "The room's topic (optional, ≤200 chars)"
+          },
+          "description": {
+            "type": "string",
+            "description": "What the room is for (optional, rooms only)"
           }
         }
       },
@@ -2261,6 +2443,37 @@
           "body": {
             "type": "string",
             "description": "The new text. An edit cannot empty a message — deleting is the"
+          }
+        }
+      },
+      "PatchedUpdateRoomRequest": {
+        "type": "object",
+        "description": "Change a ROOM's card. Every field optional; an omitted field is left\nalone, and a request that changes nothing changes nothing (no event, no\nsystem line, no live frame).",
+        "properties": {
+          "title": {
+            "type": "string",
+            "nullable": true,
+            "description": "New title (≤200 chars)"
+          },
+          "description": {
+            "type": "string",
+            "nullable": true,
+            "description": "New description (≤2000 chars; blank clears it)"
+          },
+          "state": {
+            "type": "string",
+            "nullable": true,
+            "description": "``open`` or ``closed``. Closed is read-only for everyone —"
+          },
+          "hidden": {
+            "type": "boolean",
+            "nullable": true,
+            "description": "Take the room off the default conversation list (``true``)"
+          },
+          "pinned": {
+            "type": "boolean",
+            "nullable": true,
+            "description": "Pin the room first (``GET /conversations?pinned=true``)"
           }
         }
       },

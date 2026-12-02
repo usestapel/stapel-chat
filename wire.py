@@ -17,6 +17,7 @@ schema tool can read it without a configured host.
 """
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -286,6 +287,43 @@ CLEARED = Payload(
     ),
 )
 
+ROOM_UPDATED = Payload(
+    name="chat.room.updated",
+    description=(
+        "A room's card changed: renamed, described, closed or reopened, "
+        "hidden from or returned to the default list, pinned or unpinned. "
+        "Carried on the room's own stream (chat.room.updated) and on each "
+        "reader's inbox (chat.inbox.room_updated). The durable answer is the "
+        "conversation over REST; a close or reopen also leaves a system line "
+        "in the history."
+    ),
+    fields=(
+        _CONVERSATION_ID,
+        Field("title", "string", "The room's title."),
+        Field("description", "string", "What the room is for; may be empty."),
+        Field(
+            "state", "string",
+            "open, or closed: read-only for everyone (send, edit and delete "
+            "are refused with room_closed).",
+            enum_source="stapel_chat.models:RoomState",
+        ),
+        Field("hidden", "boolean", "Off the default conversation list (still readable by id)."),
+        Field("pinned", "boolean", "A list pins it first (GET /conversations?pinned=true)."),
+        Field(
+            "changed", "array", "Which of the fields above this update changed.",
+            items={"type": "string", "enum": ["description", "hidden", "pinned", "state", "title"]},
+        ),
+    ),
+)
+INBOX_ROOM_UPDATED = dataclasses.replace(
+    ROOM_UPDATED,
+    name="chat.inbox.room_updated",
+    description=(
+        "The inbox copy of chat.room.updated: a room this user reads changed "
+        "its card, so the list row redraws (or, hidden, leaves the default "
+        "list) without a refetch."
+    ),
+)
 SEND_ERROR = Payload(
     name="error (answering send)",
     description=(
@@ -446,10 +484,12 @@ __all__ = [
     "DELIVERED_RECEIPT",
     "Field",
     "INBOX",
+    "INBOX_ROOM_UPDATED",
     "MESSAGE",
     "PRESENCE",
     "Payload",
     "READ_RECEIPT",
+    "ROOM_UPDATED",
     "SEND_ERROR",
     "SEQUENCES",
 ]

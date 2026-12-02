@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "chat.conversation.updated",
+  "description": "A ROOM's card changed — renamed, described, closed or reopened, hidden from or returned to the default list, pinned or unpinned — through services.update_room (PATCH /conversations/{id}). Written into the outbox in the same transaction as the change; emitted only when something actually changed. `changed` maps each changed field to [before, after]: the audit record of who changed a topic and how. `room` is the whole card after the change.",
+  "type": "object",
+  "required": ["conversation_id", "scope_key", "actor_id", "changed", "room", "updated_at"],
+  "properties": {
+    "conversation_id": { "type": "string", "format": "uuid" },
+    "scope_key":       { "type": "string" },
+    "subject_type":    { "type": "string" },
+    "subject_key":     { "type": "string" },
+    "actor_id":        { "type": ["string", "null"], "description": "Who changed it; null for a host-driven change." },
+    "changed": {
+      "type": "object",
+      "propertyNames": { "enum": ["title", "description", "state", "hidden", "pinned"] },
+      "additionalProperties": { "type": "array", "minItems": 2, "maxItems": 2 }
+    },
+    "room": {
+      "type": "object",
+      "required": ["title", "description", "state", "hidden", "pinned"],
+      "properties": {
+        "title":       { "type": "string" },
+        "description": { "type": "string" },
+        "state":       { "type": "string", "enum": ["open", "closed"] },
+        "hidden":      { "type": "boolean" },
+        "pinned":      { "type": "boolean" }
+      }
+    },
+    "updated_at": { "type": "string" }
+  },
+  "additionalProperties": true
+}

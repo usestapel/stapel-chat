@@ -68,6 +68,12 @@ SIGNAL_CLEARED = "chat.conversation.cleared"
 #: back on every participant in the conversation body, so a subscriber that
 #: missed the flip learns it on its next read rather than being owed a replay.
 SIGNAL_PRESENCE = "chat.presence.changed"
+#: A room's card changed: renamed, described, closed/reopened, hidden, pinned.
+#: On the room's own stream for the open thread, and as
+#: :data:`SIGNAL_INBOX_ROOM_UPDATED` on each reader's inbox for the list row.
+#: Ephemeral: the durable answer is the conversation over REST.
+SIGNAL_ROOM_UPDATED = "chat.room.updated"
+SIGNAL_INBOX_ROOM_UPDATED = "chat.inbox.room_updated"
 
 #: Stream families, as ``docs/wire.json`` names them.
 CONVERSATION = "conversation"
@@ -83,6 +89,8 @@ SIGNALS: dict[str, tuple[str, wire.Payload]] = {
     SIGNAL_PRESENCE: (CONVERSATION, wire.PRESENCE),
     SIGNAL_INBOX: (INBOX, wire.INBOX),
     SIGNAL_CLEARED: (INBOX, wire.CLEARED),
+    SIGNAL_ROOM_UPDATED: (CONVERSATION, wire.ROOM_UPDATED),
+    SIGNAL_INBOX_ROOM_UPDATED: (INBOX, wire.INBOX_ROOM_UPDATED),
 }
 
 # ── kick reasons (the ``reason`` of the substrate's ``kick`` frame) ───────
@@ -296,6 +304,25 @@ def broadcast_presence(
     )
 
 
+def broadcast_room_updated(conv, changed, participant_ids=()) -> None:
+    """A room's card changed — tell the open thread and every reader's list.
+
+    ``participant_ids`` is already filtered to the room's readers
+    (:func:`stapel_chat.services.readable_recipients`)."""
+    values = dict(
+        conversation_id=str(conv.id),
+        title=conv.title,
+        description=conv.description,
+        state=conv.state,
+        hidden=conv.hidden_at is not None,
+        pinned=bool(conv.pinned),
+        changed=list(changed),
+    )
+    _emit(conversation_stream(conv.id), SIGNAL_ROOM_UPDATED, **values)
+    for user_id in participant_ids:
+        _emit(user_stream(user_id), SIGNAL_INBOX_ROOM_UPDATED, **values)
+
+
 def revoke_participant(conversation_id, user_id, reason: str = KICK_LEFT) -> None:
     """End an open subscription now, when membership ends mid-socket."""
     try:
@@ -319,13 +346,16 @@ __all__ = [
     "SIGNAL_DELIVERED",
     "SIGNAL_INBOX",
     "SIGNAL_PRESENCE",
+    "SIGNAL_INBOX_ROOM_UPDATED",
     "SIGNAL_READ",
+    "SIGNAL_ROOM_UPDATED",
     "STREAM_MODULE",
     "broadcast_activity",
     "broadcast_cleared",
     "broadcast_delivered",
     "broadcast_message",
     "broadcast_read",
+    "broadcast_room_updated",
     "conversation_stream",
     "message_payload",
     "revoke_participant",

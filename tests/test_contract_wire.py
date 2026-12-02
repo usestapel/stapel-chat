@@ -528,6 +528,31 @@ def _send_bare(call):
     )
 
 
+@recipe("PATCH", "/conversations/{conversation_id}")
+def _update_room(call):
+    """A room renamed and closed: the card the list and the header redraw."""
+    from stapel_chat import services
+
+    owner = make_user()
+    room = services.create_room(scope_key="", title="Roads", creator=owner)
+    return call(
+        client_for(owner),
+        params={"conversation_id": room.id},
+        data={"title": "Roads and lighting", "description": "Repairs", "state": "closed"},
+    )
+
+
+@empty_state("PATCH", "/conversations/{conversation_id}")
+def _update_room_bare(call):
+    """A PATCH that changes nothing on a room nobody has written in: no
+    subject, no last message, blank description."""
+    from stapel_chat import services
+
+    owner = make_user()
+    room = services.create_room(scope_key="", creator=owner)
+    return call(client_for(owner), params={"conversation_id": room.id}, data={})
+
+
 @recipe("PATCH", "/conversations/{conversation_id}/messages/{message_id}")
 def _edit(call):
     owner, _other, conv = direct()

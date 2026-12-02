@@ -90,6 +90,19 @@ class Membership(models.TextChoices):
     SCOPE = "scope", "Scope"
 
 
+class RoomState(models.TextChoices):
+    """Whether a ROOM takes new messages.
+
+    Members:
+        OPEN: Readers post as their access allows (every room before 0.15).
+        CLOSED: Read-only for everyone, managers included: no send, edit or
+            delete from any door. History stays; system lines still land.
+    """
+
+    OPEN = "open", "Open"
+    CLOSED = "closed", "Closed"
+
+
 class MessageKind(models.TextChoices):
     """A message's kind.
 
@@ -191,6 +204,15 @@ class Conversation(models.Model):
     title = models.CharField(max_length=200, blank=True, default="")
     # Idempotency key of a subject room (scope + subject), blank elsewhere.
     room_key = models.CharField(max_length=600, blank=True, default="")
+    # A room's topic card (0.15): what it is for, whether it takes messages,
+    # whether it is off the default list, and whether a list pins it first.
+    # Changed only through services.update_room, which emits and announces.
+    description = models.TextField(blank=True, default="")
+    state = models.CharField(
+        max_length=16, choices=RoomState.choices, default=RoomState.OPEN
+    )
+    hidden_at = models.DateTimeField(null=True, blank=True, default=None)
+    pinned = models.BooleanField(default=False)
 
     # High-water mark of Message.seq in this thread (see class docstring).
     last_seq = models.PositiveBigIntegerField(default=0)

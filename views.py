@@ -68,6 +68,9 @@ from .errors import (
     ERR_404_MESSAGE_NOT_FOUND,
     ERR_403_SEND_REFUSED,
     ERR_403_WRITE_FORBIDDEN,
+    ERR_403_ROOM_CLOSED,
+    ERR_400_NOT_A_ROOM,
+    ERR_400_INVALID_ROOM_STATE,
     ERR_409_ALREADY_ASSIGNED,
     ERR_503_ACCESS_UNAVAILABLE,
     ERR_503_BLOCKS_UNAVAILABLE,
@@ -93,6 +96,7 @@ from .serializers import (
     MarkReadResponseSerializer,
     MessageResponseSerializer,
     SendMessageRequestSerializer,
+    UpdateRoomRequestSerializer,
 )
 
 _VALID_KINDS = {c.value for c in ConversationKind}
@@ -399,6 +403,10 @@ def conversation_to_dto(
         ),
         access_mode=access_mode,
         can_post=can_post,
+        description=conv.description,
+        state=conv.state,
+        hidden=conv.hidden_at is not None,
+        pinned=bool(conv.pinned),
     )
 
 
@@ -491,6 +499,36 @@ def _may_operate(request, conv=None) -> bool:
     return get_scope_provider().can_operate(request, conv)
 
 
+def _list_filters(qs, request):
+    """The room-shaped filters of the conversation list, before paging.
+
+    ``hidden``: a hidden room is off the default list; ``?hidden=true`` lists
+    only hidden ones. ``pinned=true|false``, ``membership=scope|explicit``,
+    ``subject=none|any`` and ``subject_type=<name>`` narrow; an unknown value
+    of any of them is no filter (a list endpoint never 400s on a parameter
+    a newer client sends).
+    """
+    params = request.query_params
+    qs = qs.filter(hidden_at__isnull=not _flag(request, "hidden"))
+    pinned = str(params.get("pinned", "")).strip().lower()
+    if pinned in _TRUTHY:
+        qs = qs.filter(pinned=True)
+    elif pinned in {"false", "0", "no", "off"}:
+        qs = qs.filter(pinned=False)
+    membership = str(params.get("membership", "")).strip()
+    if membership in Membership.values:
+        qs = qs.filter(membership=membership)
+    subject = str(params.get("subject", "")).strip().lower()
+    if subject == "none":
+        qs = qs.filter(subject_type="")
+    elif subject == "any":
+        qs = qs.exclude(subject_type="")
+    subject_type = str(params.get("subject_type", "")).strip()
+    if subject_type:
+        qs = qs.filter(subject_type=subject_type)
+    return qs
+
+
 # ── Conversation views ─────────────────────────────────────────────────────
 
 
@@ -532,6 +570,32 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
                 ),
             ),
             OpenApiParameter(
+                name="hidden", type=bool, location=OpenApiParameter.QUERY,
+                description=(
+                    "A hidden room (PATCH hidden=true) is off the default list. "
+                    "`true` lists ONLY hidden rooms; any other value is the "
+                    "default list. A hidden room is still readable by id."
+                ),
+            ),
+            OpenApiParameter(
+                name="pinned", type=bool, location=OpenApiParameter.QUERY,
+                description="`true`: only pinned rooms; `false`: only unpinned. Anything else: no filter.",
+            ),
+            OpenApiParameter(
+                name="membership", type=str, location=OpenApiParameter.QUERY,
+                enum=["explicit", "scope"],
+                description="`scope`: only rooms; `explicit`: only participant threads. Anything else: no filter.",
+            ),
+            OpenApiParameter(
+                name="subject", type=str, location=OpenApiParameter.QUERY,
+                enum=["none", "any"],
+                description="`none`: only threads about no subject (general rooms); `any`: only threads about one.",
+            ),
+            OpenApiParameter(
+                name="subject_type", type=str, location=OpenApiParameter.QUERY,
+                description="Only threads about a subject of this registered type.",
+            ),
+            OpenApiParameter(
                 name="unread",
                 type=bool,
                 location=OpenApiParameter.QUERY,
@@ -567,6 +631,8 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
         responses={200: ConversationResponseSerializer(many=True)},
     )
     def get(self, request):  # noqa: R007
+        # Room filters (`hidden`, `pinned`, `membership`, `subject`,
+        # `subject_type`) are applied by `_list_filters`, before paging.
         # Whose list this is — a party to the thread who has not left it. The
         # rule lives in the service (`services.inbox_of`) because the badge,
         # the `unread=true` chip and this list must never disagree about which
@@ -589,6 +655,7 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
         qs = services._exclude_foreign_rooms(qs, viewer=request.user).prefetch_related(
             "participants"
         )
+        qs = _list_filters(qs, request)
         # The unread count for the WHOLE page in two subqueries, which is also
         # what `unread=true` filters on — one rule, so the filter and the badge
         # can never disagree.
@@ -682,6 +749,7 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
                     creator=request.user,
                     subject_type=subject_type,
                     subject_key=subject_key,
+                    description=data.description or "",
                 )
             elif kind == ConversationKind.GROUP:
                 conv = services.create_group(
@@ -776,6 +844,59 @@ class ConversationDetailView(SerializerSeamMixin, APIView):
                     conv,
                     participant,
                     cards.get(str(conv.id)),
+                    services.presence_for([conv], viewer=request.user),
+                    services.room_states([conv], viewer=request.user).get(conv.pk),
+                )
+            )
+        )
+
+    @extend_schema(
+        request=UpdateRoomRequestSerializer,
+        responses={200: ConversationResponseSerializer},
+    )
+    def patch(self, request, conversation_id):  # noqa: R007
+        """Change a ROOM's card: rename, describe, close/reopen, hide, pin.
+
+        Needs ``ScopeProvider.can_update_rooms`` (defaults to the room-creation
+        authority) and read access to the room. Omitted fields are left
+        alone; a PATCH that changes nothing answers ``200`` with the room and
+        writes, emits and announces nothing. See
+        :func:`services.update_room` for what each change does.
+        """
+        conv = _get_conversation(request, conversation_id)
+        if conv is None:
+            return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
+        participant, denied = _gate(conv, request.user)
+        if denied is not None:
+            return denied
+        if not services.is_room(conv):
+            return StapelErrorResponse(400, ERR_400_NOT_A_ROOM)
+        if not get_scope_provider().can_update_rooms(request, conv.scope_key):
+            return StapelErrorResponse(403, ERR_403_ROOMS_FORBIDDEN)
+        ser = UpdateRoomRequestSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        data = ser.validated_data
+        try:
+            services.update_room(
+                conversation=conv,
+                actor=request.user,
+                changes={
+                    name: getattr(data, name)
+                    for name in services.ROOM_FIELDS
+                    if getattr(data, name, None) is not None
+                },
+            )
+        except ValueError:
+            return StapelErrorResponse(400, ERR_400_INVALID_ROOM_STATE)
+        conv = _get_conversation(request, conversation_id)
+        participant = _my_participant(conv, request.user)
+        response_cls = self.get_response_serializer_class()
+        return StapelResponse(
+            response_cls(
+                conversation_to_dto(
+                    conv,
+                    participant,
+                    services.subject_cards_for([conv]).get(str(conv.id)),
                     services.presence_for([conv], viewer=request.user),
                     services.room_states([conv], viewer=request.user).get(conv.pk),
                 )
@@ -975,6 +1096,8 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
             )
         except services.WriteForbidden:
             return StapelErrorResponse(403, ERR_403_WRITE_FORBIDDEN)
+        except services.RoomClosed:
+            return StapelErrorResponse(403, ERR_403_ROOM_CLOSED)
         except AccessUnavailable:
             return StapelErrorResponse(503, ERR_503_ACCESS_UNAVAILABLE)
         except services.SendRefused:
@@ -1061,6 +1184,8 @@ class MessageDetailView(SerializerSeamMixin, APIView):
             return StapelErrorResponse(403, ERR_403_NOT_AUTHOR)
         except services.WriteForbidden:
             return StapelErrorResponse(403, ERR_403_WRITE_FORBIDDEN)
+        except services.RoomClosed:
+            return StapelErrorResponse(403, ERR_403_ROOM_CLOSED)
         except services.MessageGone:
             return StapelErrorResponse(400, ERR_400_MESSAGE_DELETED)
         except services.NotEditable:
@@ -1077,6 +1202,8 @@ class MessageDetailView(SerializerSeamMixin, APIView):
             msg = services.delete_message(message=msg, actor=request.user)
         except services.NotAuthor:
             return StapelErrorResponse(403, ERR_403_NOT_AUTHOR)
+        except services.RoomClosed:
+            return StapelErrorResponse(403, ERR_403_ROOM_CLOSED)
         response_cls = self.get_response_serializer_class()
         return StapelResponse(response_cls(message_to_dto(msg)))
 

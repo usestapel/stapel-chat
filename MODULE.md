@@ -644,6 +644,36 @@ Each room on a list and detail carries `access_mode` and `can_post` for the
 requesting user. Guarded by `E022` (invalid static policy, or both keys) and
 `W007` (unreachable `access_function`).
 
+### 11. Room topics — description, open/closed, hidden, pinned
+
+A room (`membership=scope`) carries a topic card: `title`, `description`,
+`state` (`open` | `closed`), `hidden`, `pinned`. `POST /conversations` takes
+`description`; `PATCH /conversations/{id}` changes any of them (omitted fields
+are left alone; a PATCH that changes nothing writes, emits and announces
+nothing). Authority: `ScopeProvider.can_update_rooms(request, scope_key)`,
+which defaults to `can_manage_rooms` — override it where creating a topic and
+managing one are different capabilities. The caller must also read the room
+(§10). Only rooms: an explicit thread answers `400 chat_not_a_room`.
+
+- **closed** is read-only for everyone, managers included: send, edit and
+  delete answer `403 error.403.chat_room_closed` (socket `room_closed`), from
+  every door, because the check is in `require_can_post` / `delete_message`.
+  History stays readable. Close and reopen post a system line
+  `chat.room.closed:<actor id>` / `chat.room.reopened:<actor id>` (give them
+  words in `SYSTEM_LINE_LABELS`).
+- **hidden** takes a room off the default list (`?hidden=true` lists only
+  hidden ones); it stays readable by id. Archive = hide (+ close).
+- **pinned**: `?pinned=true` lists pinned rooms — a "general chat on top,
+  topics below" screen is two calls (`?pinned=true` and `?membership=scope&
+  pinned=false`). Other list filters: `membership=scope|explicit`,
+  `subject=none|any`, `subject_type=<name>`.
+- A change is written with `update()` so renaming is not inbox activity.
+- Live: `chat.room.updated` on the room's stream and `chat.inbox.room_updated`
+  on each reader's inbox (§10 filtering), both carrying the whole card and
+  `changed`. Durable: the conversation over REST, and the event
+  `chat.conversation.updated` (`changed: {field: [before, after]}`, `actor_id`,
+  `room`).
+
 ### Events (comm surface)
 
 | Kind | Name | Payload | Schema |

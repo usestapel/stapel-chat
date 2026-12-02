@@ -69,6 +69,16 @@ class ScopeProvider:
         ``MandateUnavailable`` for "could not find out"."""
         return False
 
+    def can_update_rooms(self, request, scope_key: str) -> bool:
+        """May ``request``'s user rename, describe, close/reopen, hide or pin
+        a ROOM of ``scope_key`` (``PATCH /conversations/{id}``)?
+
+        Defaults to :meth:`can_manage_rooms` — the 0.13 authority — so a
+        provider written before topics answers exactly as it did. Override
+        when creating a topic and managing one are different capabilities.
+        """
+        return self.can_manage_rooms(request, scope_key)
+
     def holds_capability(self, user, scope_key: str, capability: str) -> bool:
         """Does ``user`` hold ``capability`` in ``scope_key``?
 

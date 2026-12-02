@@ -367,7 +367,13 @@ class ConversationResponse:
             room and at every read (``stapel_chat.access``).
         can_post: Whether the REQUESTING user may post here now. False when a
             room's ``write_capability`` is not theirs; a client hides the
-            compose box rather than learning it from a refused send.
+            compose box rather than learning it from a refused send. False
+            in a closed room.
+        description: What the room is for (rooms; blank elsewhere).
+        state: ``open`` or ``closed`` (read-only for everyone). Always
+            ``open`` on an explicit thread.
+        hidden: Off the default list (``?hidden=true`` lists these).
+        pinned: Pinned first (``?pinned=true`` lists these).
     """
 
     id: str
@@ -390,6 +396,10 @@ class ConversationResponse:
     title: str = ""
     access_mode: str = ""
     can_post: bool = True
+    description: str = ""
+    state: str = "open"
+    hidden: bool = False
+    pinned: bool = False
 
 
 # ── Request DTOs ────────────────────────────────────────────────────────
@@ -419,6 +429,7 @@ class CreateConversationRequest:
             ``participant_ids``, and creating one needs the scope provider's
             ``can_manage_rooms``.
         title: The room's topic (optional, ≤200 chars).
+        description: What the room is for (optional, rooms only).
     """
 
     kind: str = "direct"
@@ -428,6 +439,34 @@ class CreateConversationRequest:
     scope_key: str = ""
     membership: str = "explicit"
     title: str = ""
+    description: str = ""
+
+
+@dataclass
+class UpdateRoomRequest:
+    """Change a ROOM's card. Every field optional; an omitted field is left
+    alone, and a request that changes nothing changes nothing (no event, no
+    system line, no live frame).
+
+    Attributes:
+        title: New title (≤200 chars).
+        description: New description (≤2000 chars; blank clears it).
+        state: ``open`` or ``closed``. Closed is read-only for everyone —
+            send, edit and delete are refused with
+            ``error.403.chat_room_closed`` — and posts a system line
+            ``chat.room.closed:<actor id>`` (``chat.room.reopened:<actor id>``
+            on the way back).
+        hidden: Take the room off the default conversation list (``true``)
+            or put it back. A hidden room stays readable by id and is listed
+            by ``GET /conversations?hidden=true``.
+        pinned: Pin the room first (``GET /conversations?pinned=true``).
+    """
+
+    title: Optional[str] = None
+    description: Optional[str] = None
+    state: Optional[str] = None
+    hidden: Optional[bool] = None
+    pinned: Optional[bool] = None
 
 
 @dataclass

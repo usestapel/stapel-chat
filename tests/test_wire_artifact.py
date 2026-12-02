@@ -314,6 +314,23 @@ async def _drive():
             await beat.send(rt.PONG, {})
             await beat.close()
 
+    # A room closed by its manager: the card on both sockets, and a send
+    # into it refused.
+    room = await database_sync_to_async(services.create_room)(
+        scope_key="", title="Roads", creator=a
+    )
+    a_room = await _open(ChatConsumer, a, room.id)
+    await _hello(a_room, 0)
+    await database_sync_to_async(services.update_room)(
+        conversation=room, actor=a, changes={"state": "closed"}
+    )
+    await _until(a_room, realtime.SIGNAL_ROOM_UPDATED)
+    await _until(a_inbox, realtime.SIGNAL_INBOX_ROOM_UPDATED)
+    await a_room.send("send", {"body": "too late", "client_msg_id": "c-closed"})
+    assert (await _until(a_room, rt.ERROR)).payload["code"] == "room_closed"
+    await a_room.drain(timeout=0.3)
+    await a_room.close()
+
     # b goes away (presence offline), comes back, then leaves: a system line
     # (sender null), and a kick followed by close 4410 for b.
     await b_conv.close()

@@ -31,6 +31,21 @@ declares no access policy keeps the 0.13 room, read by the whole scope.
   `STAPEL_REALTIME['AUTHORIZE_CACHE_S']`.
 - `ConversationResponse.access_mode` (`scope` | `restricted` | `staff`, blank
   on explicit threads) and `can_post` (for the requesting user).
+- **Room topics.** A room carries `description`, `state` (`open` |
+  `closed`), `hidden` and `pinned` (migration `0010_room_topics`, additive:
+  every existing room is open, listed, unpinned). `POST /conversations`
+  takes `description`; `PATCH /conversations/{id}` renames, describes,
+  closes/reopens, hides and pins, under the new
+  `ScopeProvider.can_update_rooms` (defaults to `can_manage_rooms`). A closed
+  room is read-only for everyone: `403 error.403.chat_room_closed`, socket
+  error `room_closed`; close and reopen leave system lines
+  `chat.room.closed:<actor>` / `chat.room.reopened:<actor>`. New errors
+  `error.400.chat_not_a_room`, `error.400.chat_invalid_room_state`.
+- List filters `hidden`, `pinned`, `membership`, `subject` (`none` | `any`),
+  `subject_type`. A hidden room is off the default list.
+- Event `chat.conversation.updated` (`changed: {field: [before, after]}`);
+  socket signals `chat.room.updated` (room stream) and
+  `chat.inbox.room_updated` (inbox), in `docs/wire.json`.
 - **Fixed:** a room's inbox fan-out went to every participant row, including
   people who had left the scope since their row was created; it now goes to
   current scope members only.

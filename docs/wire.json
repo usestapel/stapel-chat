@@ -68,7 +68,8 @@
         "pong",
         "welcome",
         "chat.conversation.cleared",
-        "chat.inbox"
+        "chat.inbox",
+        "chat.inbox.room_updated"
       ]
     },
     "conversation": {
@@ -100,7 +101,8 @@
         "chat.activity",
         "chat.delivered",
         "chat.presence.changed",
-        "chat.read"
+        "chat.read",
+        "chat.room.updated"
       ]
     }
   },
@@ -137,6 +139,7 @@
         "bad_envelope",
         "not_author",
         "not_found",
+        "room_closed",
         "unauthorized"
       ]
     },
@@ -175,6 +178,7 @@
         "not_author",
         "not_editable",
         "not_found",
+        "room_closed",
         "too_long",
         "unauthorized",
         "write_forbidden"
@@ -269,6 +273,7 @@
         "invalid_attachment",
         "invalid_reply",
         "not_found",
+        "room_closed",
         "send_refused",
         "too_long",
         "unauthorized",
@@ -327,6 +332,18 @@
       },
       "description": "Something was written in a conversation this user takes part in: a new message, an edit or a delete. Recoverable by re-listing conversations over REST."
     },
+    "chat.inbox.room_updated": {
+      "kind": "signal",
+      "durable": false,
+      "seq": false,
+      "sockets": [
+        "inbox"
+      ],
+      "payload": {
+        "$ref": "#/$defs/chat.inbox.room_updated"
+      },
+      "description": "The inbox copy of chat.room.updated: a room this user reads changed its card, so the list row redraws (or, hidden, leaves the default list) without a refetch."
+    },
     "chat.presence.changed": {
       "kind": "signal",
       "durable": false,
@@ -350,6 +367,18 @@
         "$ref": "#/$defs/chat.read"
       },
       "description": "A participant's read marker moved forward. The durable answer is last_read_seq on the participant row over REST."
+    },
+    "chat.room.updated": {
+      "kind": "signal",
+      "durable": false,
+      "seq": false,
+      "sockets": [
+        "conversation"
+      ],
+      "payload": {
+        "$ref": "#/$defs/chat.room.updated"
+      },
+      "description": "A room's card changed: renamed, described, closed or reopened, hidden from or returned to the default list, pinned or unpinned. Carried on the room's own stream (chat.room.updated) and on each reader's inbox (chat.inbox.room_updated). The durable answer is the conversation over REST; a close or reopen also leaves a system line in the history."
     },
     "error": {
       "kind": "protocol",
@@ -564,6 +593,14 @@
         "delivered",
         "edit",
         "read",
+        "send"
+      ]
+    },
+    "room_closed": {
+      "origin": "chat",
+      "answers": [
+        "delete",
+        "edit",
         "send"
       ]
     },
@@ -927,6 +964,66 @@
       ],
       "additionalProperties": false
     },
+    "chat.inbox.room_updated": {
+      "title": "chat.inbox.room_updated",
+      "description": "The inbox copy of chat.room.updated: a room this user reads changed its card, so the list row redraws (or, hidden, leaves the default list) without a refetch.",
+      "type": "object",
+      "properties": {
+        "conversation_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "The conversation."
+        },
+        "title": {
+          "type": "string",
+          "description": "The room's title."
+        },
+        "description": {
+          "type": "string",
+          "description": "What the room is for; may be empty."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "open",
+            "closed"
+          ],
+          "description": "open, or closed: read-only for everyone (send, edit and delete are refused with room_closed)."
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "Off the default conversation list (still readable by id)."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "A list pins it first (GET /conversations?pinned=true)."
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "description",
+              "hidden",
+              "pinned",
+              "state",
+              "title"
+            ]
+          },
+          "description": "Which of the fields above this update changed."
+        }
+      },
+      "required": [
+        "conversation_id",
+        "title",
+        "description",
+        "state",
+        "hidden",
+        "pinned",
+        "changed"
+      ],
+      "additionalProperties": false
+    },
     "chat.presence.changed": {
       "title": "chat.presence.changed",
       "description": "A participant's own sockets came up or all went away. Only flips travel. The durable answer is online/last_seen_at on every participant in the conversation body over REST.",
@@ -997,6 +1094,66 @@
         "conversation_id",
         "user_id",
         "last_read_seq"
+      ],
+      "additionalProperties": false
+    },
+    "chat.room.updated": {
+      "title": "chat.room.updated",
+      "description": "A room's card changed: renamed, described, closed or reopened, hidden from or returned to the default list, pinned or unpinned. Carried on the room's own stream (chat.room.updated) and on each reader's inbox (chat.inbox.room_updated). The durable answer is the conversation over REST; a close or reopen also leaves a system line in the history.",
+      "type": "object",
+      "properties": {
+        "conversation_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "The conversation."
+        },
+        "title": {
+          "type": "string",
+          "description": "The room's title."
+        },
+        "description": {
+          "type": "string",
+          "description": "What the room is for; may be empty."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "open",
+            "closed"
+          ],
+          "description": "open, or closed: read-only for everyone (send, edit and delete are refused with room_closed)."
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "Off the default conversation list (still readable by id)."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "A list pins it first (GET /conversations?pinned=true)."
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "description",
+              "hidden",
+              "pinned",
+              "state",
+              "title"
+            ]
+          },
+          "description": "Which of the fields above this update changed."
+        }
+      },
+      "required": [
+        "conversation_id",
+        "title",
+        "description",
+        "state",
+        "hidden",
+        "pinned",
+        "changed"
       ],
       "additionalProperties": false
     },
@@ -1141,6 +1298,7 @@
             "invalid_attachment",
             "invalid_reply",
             "not_found",
+            "room_closed",
             "send_refused",
             "too_long",
             "unauthorized",
@@ -1187,6 +1345,7 @@
             "not_author",
             "not_editable",
             "not_found",
+            "room_closed",
             "send_refused",
             "too_long",
             "unauthorized",

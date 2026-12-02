@@ -100,6 +100,8 @@ ERROR_SEND_REFUSED = "send_refused"
 ERROR_UNAVAILABLE = "unavailable"
 # The sender reads this room but its write_capability is not theirs.
 ERROR_WRITE_FORBIDDEN = "write_forbidden"
+# The room is closed: read-only for everyone.
+ERROR_ROOM_CLOSED = "room_closed"
 
 
 # ── frame field validation ──────────────────────────────────────────────
@@ -312,6 +314,8 @@ def _do_send(conversation_id, user_id, payload: dict) -> dict | None:
         return {"code": wire.ERROR_UNAUTHORIZED, "message": "no longer authorized"}
     except services.WriteForbidden:
         return {"code": ERROR_WRITE_FORBIDDEN, "message": "you may not post here"}
+    except services.RoomClosed:
+        return {"code": ERROR_ROOM_CLOSED, "message": "this room is closed"}
     except UnknownAttachmentType as exc:
         return {
             "code": ERROR_UNKNOWN_ATTACHMENT_TYPE,
@@ -350,6 +354,8 @@ def _do_edit(conversation_id, user_id, payload: dict) -> dict | None:
         return {"code": ERROR_NOT_AUTHOR, "message": "only the author may edit"}
     except services.WriteForbidden:
         return {"code": ERROR_WRITE_FORBIDDEN, "message": "you may not post here"}
+    except services.RoomClosed:
+        return {"code": ERROR_ROOM_CLOSED, "message": "this room is closed"}
     except services.MessageGone:
         return {"code": ERROR_DELETED, "message": "this message has been deleted"}
     except services.NotEditable as exc:
@@ -372,6 +378,8 @@ def _do_delete(conversation_id, user_id, payload: dict) -> dict | None:
         services.delete_message(message=msg, actor=actor)
     except services.NotAuthor:
         return {"code": ERROR_NOT_AUTHOR, "message": "only the author may delete"}
+    except services.RoomClosed:
+        return {"code": ERROR_ROOM_CLOSED, "message": "this room is closed"}
     return None
 
 

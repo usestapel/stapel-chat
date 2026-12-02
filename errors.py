@@ -48,6 +48,11 @@ ERR_403_WRITE_FORBIDDEN = "error.403.chat_write_forbidden"
 # A room's access policy could not be resolved: 503, never the scope-wide
 # default. Raised as stapel_chat.access.AccessUnavailable (an APIException).
 ERR_503_ACCESS_UNAVAILABLE = "error.503.chat_access_unavailable"
+# A closed room is read-only for everyone: send, edit and delete refuse.
+ERR_403_ROOM_CLOSED = "error.403.chat_room_closed"
+# A room-only change (rename, close, hide, pin) on an explicit thread.
+ERR_400_NOT_A_ROOM = "error.400.chat_not_a_room"
+ERR_400_INVALID_ROOM_STATE = "error.400.chat_invalid_room_state"
 
 STAPEL_CHAT_ERRORS = {
     ERR_400_INVALID_KIND: "Unknown conversation kind",
@@ -80,6 +85,9 @@ STAPEL_CHAT_ERRORS = {
     ERR_503_ATTACHMENT_UNAVAILABLE: "This attachment is temporarily unavailable, please try again",
     ERR_403_WRITE_FORBIDDEN: "You may read this conversation but not post in it",
     ERR_503_ACCESS_UNAVAILABLE: "Access to this conversation cannot be verified right now, please try again",
+    ERR_403_ROOM_CLOSED: "This room is closed for new messages",
+    ERR_400_NOT_A_ROOM: "Only a room can be renamed, closed, hidden or pinned",
+    ERR_400_INVALID_ROOM_STATE: "A room's state is open or closed",
 }
 
 #: Retrying the same send cannot succeed; removing the attachment can.
@@ -119,4 +127,7 @@ __all__ = [
     "ERR_503_ATTACHMENT_UNAVAILABLE",
     "ERR_403_WRITE_FORBIDDEN",
     "ERR_503_ACCESS_UNAVAILABLE",
+    "ERR_403_ROOM_CLOSED",
+    "ERR_400_NOT_A_ROOM",
+    "ERR_400_INVALID_ROOM_STATE",
 ]
