@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.15.0] — unreleased
+## [0.15.0] — 2026-12-02
 
 Minor. Existing consumers are unchanged by default: a subject type that
 declares no access policy keeps the 0.13 room, read by the whole scope.
