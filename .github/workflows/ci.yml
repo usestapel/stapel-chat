@@ -150,6 +150,40 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
+  postgres:
+    # The whole suite on PostgreSQL, including the real-concurrency tests
+    # (marker `postgres`, deselected on SQLite): hide racing edit, close
+    # racing send, opposite moves, journal positions under concurrent
+    # hide/unhide. Also the migrations' PostgreSQL run.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: chat
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install with the test extra and a PostgreSQL driver
+        run: pip install -e ".[all]" -e ".[test]" "psycopg[binary]>=3.1"
+      - name: Tests on PostgreSQL
+        env:
+          STAPEL_TEST_STRICT_SIBLINGS: "1"
+          STAPEL_CHAT_TEST_DATABASE: postgres
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: postgres
+          PGPASSWORD: postgres
+          PGDATABASE: chat
+        run: pytest tests/ -m "" -v
+
   release-track:
     # Release gate — library-standard §7.4. Installs the package the way an end
     # user does: dependencies (incl. stapel-core) resolved from PyPI strictly by

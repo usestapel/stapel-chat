@@ -74,12 +74,7 @@ def settings_kwargs(
             *extra_apps,
         ],
         AUTH_USER_MODEL="users.User",
-        DATABASES={
-            "default": {
-                "ENGINE": "django.db.backends.sqlite3",
-                "NAME": ":memory:",
-            }
-        },
+        DATABASES=_databases(),
         DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
         USE_TZ=True,
         ROOT_URLCONF=root_urlconf,
@@ -110,14 +105,35 @@ def settings_kwargs(
             # an allowlist that silently never matches (realtime.E003).
             "ALLOWED_ORIGINS": ["http://testserver"],
         },
-        MIGRATION_MODULES={
-            "users": None,
-            "chat": None,
-        },
+        # Synced tables on SQLite (fast). PostgreSQL runs the migrations: it
+        # checks the foreign keys of a synced table at once, and the
+        # concurrency tests are also the migrations' PostgreSQL run.
+        MIGRATION_MODULES=(
+            {} if _databases()["default"]["ENGINE"].endswith("postgresql")
+            else {"users": None, "chat": None}
+        ),
     )
     if rest_framework is not None:
         kwargs["REST_FRAMEWORK"] = rest_framework
     return kwargs
+
+
+def _databases() -> dict:
+    """SQLite in memory; PostgreSQL from the libpq ``PG*`` variables when
+    ``STAPEL_CHAT_TEST_DATABASE=postgres`` (the ``postgres``-marked
+    concurrency tests; CI job ``postgres``)."""
+    import os
+
+    if os.environ.get("STAPEL_CHAT_TEST_DATABASE") == "postgres":  # noqa: CFG001 — test harness
+        return {"default": {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": os.environ.get("PGDATABASE", "chat"),  # noqa: CFG001 — test-harness database, not a module knob
+            "USER": os.environ.get("PGUSER", "postgres"),  # noqa: CFG001 — test-harness database, not a module knob
+            "PASSWORD": os.environ.get("PGPASSWORD", ""),  # noqa: CFG001 — test-harness database, not a module knob
+            "HOST": os.environ.get("PGHOST", "localhost"),  # noqa: CFG001 — test-harness database, not a module knob
+            "PORT": os.environ.get("PGPORT", "5432"),  # noqa: CFG001 — test-harness database, not a module knob
+        }}
+    return {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}}
 
 
 # The multi-module common path prefix drf-spectacular auto-detects in a

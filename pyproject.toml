@@ -107,7 +107,10 @@ ignore = ["E501"]
 
 [tool.pytest.ini_options]
 django_find_project = false
-addopts = "--tb=short -q --import-mode=importlib"
+addopts = "--tb=short -q --import-mode=importlib -m 'not postgres'"
+markers = [
+    "postgres: real-concurrency tests; need STAPEL_CHAT_TEST_DATABASE=postgres (CI job `postgres`)",
+]
 
 [tool.coverage.run]
 omit = [
