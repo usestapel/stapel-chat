@@ -256,6 +256,19 @@
             "x-stapel-errors": [
               "error.404.chat_conversation_not_found"
             ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.chat_access_unavailable"
+            ]
           }
         }
       },
@@ -312,6 +325,19 @@
             "description": "Not Found",
             "x-stapel-errors": [
               "error.404.chat_conversation_not_found"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.chat_access_unavailable"
             ]
           }
         }
@@ -412,6 +438,19 @@
             "x-stapel-errors": [
               "error.404.chat_conversation_not_found"
             ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.chat_access_unavailable"
+            ]
           }
         }
       }
@@ -470,6 +509,19 @@
             "description": "Not Found",
             "x-stapel-errors": [
               "error.404.chat_conversation_not_found"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.chat_access_unavailable"
             ]
           }
         }
@@ -570,6 +622,19 @@
             "x-stapel-errors": [
               "error.404.chat_conversation_not_found"
             ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.chat_access_unavailable"
+            ]
           }
         },
         "x-stapel-pagination": {
@@ -667,7 +732,8 @@
             "x-stapel-errors": [
               "error.403.chat_attachment_not_owned",
               "error.403.chat_not_participant",
-              "error.403.chat_send_refused"
+              "error.403.chat_send_refused",
+              "error.403.chat_write_forbidden"
             ]
           },
           "404": {
@@ -693,6 +759,7 @@
             },
             "description": "Service Unavailable",
             "x-stapel-errors": [
+              "error.503.chat_access_unavailable",
               "error.503.chat_blocks_unavailable"
             ]
           }
@@ -791,7 +858,8 @@
             "description": "Forbidden",
             "x-stapel-errors": [
               "error.403.chat_not_author",
-              "error.403.chat_not_participant"
+              "error.403.chat_not_participant",
+              "error.403.chat_write_forbidden"
             ]
           },
           "404": {
@@ -806,6 +874,19 @@
             "x-stapel-errors": [
               "error.404.chat_conversation_not_found",
               "error.404.chat_message_not_found"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.chat_access_unavailable"
             ]
           }
         }
@@ -881,6 +962,19 @@
             "x-stapel-errors": [
               "error.404.chat_conversation_not_found",
               "error.404.chat_message_not_found"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.chat_access_unavailable"
             ]
           }
         }
@@ -971,6 +1065,7 @@
             },
             "description": "Service Unavailable",
             "x-stapel-errors": [
+              "error.503.chat_access_unavailable",
               "error.503.chat_attachment_unavailable"
             ]
           }
@@ -1059,6 +1154,19 @@
             "x-stapel-errors": [
               "error.404.chat_conversation_not_found"
             ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.chat_access_unavailable"
+            ]
           }
         }
       }
@@ -1117,6 +1225,19 @@
             "description": "Not Found",
             "x-stapel-errors": [
               "error.404.chat_conversation_not_found"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.chat_access_unavailable"
             ]
           }
         }
@@ -1210,6 +1331,19 @@
             "x-stapel-errors": [
               "error.409.chat_already_assigned"
             ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.chat_access_unavailable"
+            ]
           }
         }
       }
@@ -1289,6 +1423,19 @@
             "x-stapel-errors": [
               "error.404.chat_conversation_not_found"
             ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.chat_access_unavailable"
+            ]
           }
         }
       }
@@ -1367,6 +1514,19 @@
             "description": "Not Found",
             "x-stapel-errors": [
               "error.404.chat_conversation_not_found"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.chat_access_unavailable"
             ]
           }
         }
@@ -1706,6 +1866,14 @@
           "title": {
             "type": "string",
             "description": "The room's topic, blank when the header is the counterpart or"
+          },
+          "access_mode": {
+            "type": "string",
+            "description": "Who reads this ROOM — ``scope`` (every scope member),"
+          },
+          "can_post": {
+            "type": "boolean",
+            "description": "Whether the REQUESTING user may post here now. False when a"
           }
         },
         "required": [

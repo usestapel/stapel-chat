@@ -330,11 +330,27 @@
     },
     "room_participant": {
       "kind": "gate_function",
-      "intent": "Room access: asks the scope provider every time, then creates the marker row."
+      "intent": "Room access: asks the scope provider and the room's access policy (subject type access/access_function) every time, then creates the marker row. Raises NotScopeMember (restricted=True means answer 404) or AccessUnavailable (503)."
     },
     "is_room": {
       "kind": "predicate",
       "intent": "Whether a conversation is a room (membership=scope)."
+    },
+    "require_can_post": {
+      "kind": "gate_function",
+      "intent": "The write half of room access: refuses an authored post or edit where the caller cannot read the room (NotScopeMember) or lacks its write_capability (WriteForbidden). post_message and edit_message call it, so every door gets it."
+    },
+    "readable_recipients": {
+      "kind": "gate_function",
+      "intent": "Filter a room's participant ids down to who may still read it (scope members the access policy admits) before an inbox fan-out — a participant row outlives the right that created it. Never raises; unresolvable sends to nobody."
+    },
+    "room_states": {
+      "kind": "predicate",
+      "intent": "Per page, (access_mode, can_post) of each room for one viewer, one policy resolution for the page — what a list row needs to label a restricted room and hide the compose box."
+    },
+    "refresh_room_access": {
+      "kind": "gate_function",
+      "intent": "Host-triggered re-check of a subject room's access policy that kicks (access_revoked) every open socket it no longer admits, at once instead of on the next periodic re-authorization."
     }
   },
   "axes": {

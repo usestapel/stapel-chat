@@ -596,6 +596,62 @@ def check_subject_types(app_configs, **kwargs):
                     id="stapel_chat.W005",
                 )
             )
+    issues.extend(_access_policy_issues(types))
+    return issues
+
+
+def _access_policy_issues(types: dict) -> list:
+    """E022 — a subject type's access policy that cannot be enforced.
+
+    An invalid static ``access`` would close every room of the type at the
+    first read (unresolvable is closed); naming both keys leaves which one
+    wins to a reader's guess. An unreachable ``access_function`` is a
+    Warning for the W005 reason: over a bus nothing here can prove a remote
+    provider is up — and until it is, those rooms answer 503, never open.
+    """
+    from stapel_core.comm import function_unreachable_reason
+
+    from .access import InvalidAccessPolicy, parse_policy
+
+    issues = []
+    for name, policy in types.items():
+        if not isinstance(policy, dict):
+            continue
+        static = policy.get("access")
+        function_name = (policy.get("access_function") or "").strip()
+        if static is not None and function_name:
+            issues.append(
+                checks.Error(
+                    f"Subject type {name!r} declares both 'access' and "
+                    "'access_function'. Declare one.",
+                    id="stapel_chat.E022",
+                )
+            )
+            continue
+        if static is not None:
+            try:
+                parse_policy(static)
+            except InvalidAccessPolicy as exc:
+                issues.append(
+                    checks.Error(
+                        f"Subject type {name!r} declares an invalid access "
+                        f"policy: {exc}. Every room of the type would refuse "
+                        "every reader.",
+                        hint="See stapel_chat.access for the policy shape.",
+                        id="stapel_chat.E022",
+                    )
+                )
+        elif function_name:
+            reason = function_unreachable_reason(function_name)
+            if reason:
+                issues.append(
+                    checks.Warning(
+                        f"Subject type {name!r} names access_function "
+                        f"{function_name!r}, which is not reachable from this "
+                        f"process: {reason}. Its rooms answer 503 until it is.",
+                        id="stapel_chat.W007",
+                    )
+                )
     return issues
 
 

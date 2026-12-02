@@ -129,7 +129,13 @@ PYTHON ?= python3
 # Raised again in 0.13.0, from 8000, by 200: rooms (membership=scope) add three
 # surface entries, and the one rule that cannot be cut is that a room's
 # participant row is NOT access — the scope provider is asked every time.
-LLMS_BUDGET ?= 8200
+# Raised again in 0.15.0, from 8200, by 400: a subject room can now be
+# access-restricted (stapel_chat.access), and the lines that cannot be cut are
+# the two an agent gets wrong on its own: that an UNRESOLVED policy is closed
+# (503 on the door, off the list, out of the fan-out — never the scope-wide
+# default), and that a participant row still grants nothing, so every fan-out
+# filters its rows through the policy before an inbox is told.
+LLMS_BUDGET ?= 8600
 
 .PHONY: contract contract-check
 

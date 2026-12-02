@@ -360,6 +360,14 @@ class ConversationResponse:
             messages exist, the counterpart's thread is untouched, and the
             next message either side writes is after the mark and shows
             normally.
+        access_mode: Who reads this ROOM — ``scope`` (every scope member),
+            ``restricted`` (participants the host named plus holders of a
+            capability) or ``staff`` (capability holders only); blank on an
+            explicit thread. The subject type's access policy decides it, per
+            room and at every read (``stapel_chat.access``).
+        can_post: Whether the REQUESTING user may post here now. False when a
+            room's ``write_capability`` is not theirs; a client hides the
+            compose box rather than learning it from a refused send.
     """
 
     id: str
@@ -380,6 +388,8 @@ class ConversationResponse:
     cleared_at: Optional[datetime] = None
     membership: str = "explicit"
     title: str = ""
+    access_mode: str = ""
+    can_post: bool = True
 
 
 # ── Request DTOs ────────────────────────────────────────────────────────

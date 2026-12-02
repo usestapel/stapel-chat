@@ -1059,6 +1059,14 @@
           "title": {
             "type": "string",
             "description": "The room's topic, blank when the header is the counterpart or"
+          },
+          "access_mode": {
+            "type": "string",
+            "description": "Who reads this ROOM — ``scope`` (every scope member),"
+          },
+          "can_post": {
+            "type": "boolean",
+            "description": "Whether the REQUESTING user may post here now. False when a"
           }
         },
         "required": [

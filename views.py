@@ -24,6 +24,7 @@ from stapel_core.django.api.pagination import (
 from stapel_core.django.api.views import SerializerSeamMixin
 
 from . import services, subjects
+from .access import AccessUnavailable
 from .activity import UnknownActivityState
 from .attachments import (
     REASON_CDN_UNAVAILABLE,
@@ -66,7 +67,9 @@ from .errors import (
     ERR_404_CONVERSATION_NOT_FOUND,
     ERR_404_MESSAGE_NOT_FOUND,
     ERR_403_SEND_REFUSED,
+    ERR_403_WRITE_FORBIDDEN,
     ERR_409_ALREADY_ASSIGNED,
+    ERR_503_ACCESS_UNAVAILABLE,
     ERR_503_BLOCKS_UNAVAILABLE,
     ERR_404_ATTACHMENT_NOT_FOUND,
     ERR_503_ATTACHMENT_UNAVAILABLE,
@@ -118,7 +121,7 @@ class MessageHistoryPagination(AnchorPagination):
     """History anchored on ``seq``, newest-first — the chat-natural default:
     open on the latest page and page ``direction=next`` to walk *older*
     messages (seq below the anchor), ``prev`` for newer, ``center`` around an
-    anchor. seq is a gapless total order, so an anchored window is unaffected by
+    anchor. seq is a total order, so an anchored window is unaffected by
     messages that arrive after it was taken."""
 
     anchor_field = "seq"
@@ -322,7 +325,11 @@ def conversation_to_dto(
     viewer_participant=None,
     subject_resolution=None,
     presence=None,
+    room_state=None,
 ) -> ConversationResponse:
+    """``room_state`` is ``(access_mode, can_post)`` for the requesting user
+    (:func:`services.room_states`); ``None`` is an explicit thread's answer."""
+    access_mode, can_post = room_state if room_state is not None else ("", True)
     # A page resolves presence once for every participant on it and passes the
     # map in; a caller that passes none simply ships the offline default,
     # which is the honest degradation (never a fabricated "online").
@@ -390,6 +397,8 @@ def conversation_to_dto(
         cleared_at=(
             viewer_participant.cleared_at if viewer_participant is not None else None
         ),
+        access_mode=access_mode,
+        can_post=can_post,
     )
 
 
@@ -422,20 +431,37 @@ def _my_participant(conv, user):
     return None
 
 
-def _member(conv, user):
-    """The caller's participant row where they may act in ``conv``, else None.
+def _gate(conv, user):
+    """``(participant, None)`` where the caller may read ``conv``, else
+    ``(None, error response)``.
 
     The one gate every per-conversation view goes through. In a ROOM the row
-    is created on first contact and the scope provider is asked first, every
-    time (a provider that cannot answer raises its own 503); elsewhere the
-    participant row is the membership.
+    is created on first contact and the scope provider and the room's access
+    policy are asked first, every time (a provider that cannot answer raises
+    its own 503, an unresolvable policy raises ``AccessUnavailable``, 503);
+    elsewhere the participant row is the membership. A room with an access
+    policy answers a reader it leaves out with 404, the answer for a room
+    that does not exist: the policy keeps the room's existence private too.
     """
     if services.is_room(conv):
         try:
-            return services.room_participant(conv, user)
-        except services.NotScopeMember:
-            return None
-    return _my_participant(conv, user)
+            return services.room_participant(conv, user), None
+        except AccessUnavailable:
+            return None, StapelErrorResponse(503, ERR_503_ACCESS_UNAVAILABLE)
+        except services.NotScopeMember as exc:
+            if exc.restricted:
+                return None, StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
+            return None, StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
+    participant = _my_participant(conv, user)
+    if participant is None:
+        return None, StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
+    return participant, None
+
+
+def _member(conv, user):
+    """The caller's participant row where they may read ``conv``, else None
+    (:func:`_gate` without the response)."""
+    return _gate(conv, user)[0]
 
 
 #: Query-string spellings of "yes". A flag is on when it says so; anything else
@@ -594,11 +620,13 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
         # Same batching rule for presence: one query for every participant on
         # the page, never one per row.
         presence = services.presence_for(page, viewer=request.user)
+        states = services.room_states(page, viewer=request.user)
         response_cls = self.get_response_serializer_class()
         items = [
             response_cls(
                 conversation_to_dto(
-                    c, _my_participant(c, request.user), cards.get(str(c.id)), presence
+                    c, _my_participant(c, request.user), cards.get(str(c.id)), presence,
+                    states.get(c.pk),
                 )
             ).data
             for c in page
@@ -703,6 +731,7 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
                     _my_participant(conv, request.user),
                     cards.get(str(conv.id)),
                     services.presence_for([conv], viewer=request.user),
+                    services.room_states([conv], viewer=request.user).get(conv.pk),
                 )
             ),
             status=status.HTTP_201_CREATED,
@@ -736,9 +765,9 @@ class ConversationDetailView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        participant = _member(conv, request.user)
-        if participant is None:
-            return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
+        participant, denied = _gate(conv, request.user)
+        if denied is not None:
+            return denied
         cards = services.subject_cards_for([conv])
         response_cls = self.get_response_serializer_class()
         return StapelResponse(
@@ -748,6 +777,7 @@ class ConversationDetailView(SerializerSeamMixin, APIView):
                     participant,
                     cards.get(str(conv.id)),
                     services.presence_for([conv], viewer=request.user),
+                    services.room_states([conv], viewer=request.user).get(conv.pk),
                 )
             )
         )
@@ -767,8 +797,9 @@ class ConversationDetailView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        if _member(conv, request.user) is None:
-            return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
+        _, denied = _gate(conv, request.user)
+        if denied is not None:
+            return denied
         services.leave_conversation(conversation=conv, user=request.user)
         return StapelResponse(status=status.HTTP_204_NO_CONTENT)
 
@@ -804,8 +835,9 @@ class RejoinConversationView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        if _member(conv, request.user) is None:
-            return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
+        _, denied = _gate(conv, request.user)
+        if denied is not None:
+            return denied
         services.rejoin_conversation(conversation=conv, user=request.user)
         return StapelResponse(status=status.HTTP_204_NO_CONTENT)
 
@@ -853,8 +885,9 @@ class ClearConversationView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        if _member(conv, request.user) is None:
-            return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
+        _, denied = _gate(conv, request.user)
+        if denied is not None:
+            return denied
         services.clear_conversation(conversation=conv, user=request.user)
         return StapelResponse(status=status.HTTP_204_NO_CONTENT)
 
@@ -873,9 +906,9 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        participant = _member(conv, request.user)
-        if participant is None:
-            return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
+        participant, denied = _gate(conv, request.user)
+        if denied is not None:
+            return denied
         # History starts where this reader's own `cleared_at` says it does —
         # the one rule (`services.visible_messages`) the single-message read
         # and the socket's replay go through too, so a message that is off
@@ -903,8 +936,9 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        if _member(conv, request.user) is None:
-            return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
+        _, denied = _gate(conv, request.user)
+        if denied is not None:
+            return denied
         ser = self.get_request_serializer_class()(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
@@ -934,6 +968,15 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
             )
         except services.InvalidReply:
             return StapelErrorResponse(400, ERR_400_INVALID_REPLY)
+        except services.NotScopeMember as exc:
+            return StapelErrorResponse(
+                *((404, ERR_404_CONVERSATION_NOT_FOUND) if exc.restricted
+                  else (403, ERR_403_NOT_PARTICIPANT))
+            )
+        except services.WriteForbidden:
+            return StapelErrorResponse(403, ERR_403_WRITE_FORBIDDEN)
+        except AccessUnavailable:
+            return StapelErrorResponse(503, ERR_503_ACCESS_UNAVAILABLE)
         except services.SendRefused:
             # 403 with a key that names no block. The blocked party is told
             # the message did not send, and nothing else — not who blocked
@@ -982,9 +1025,9 @@ class MessageDetailView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return None, None, StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        participant = _member(conv, request.user)
-        if participant is None:
-            return None, None, StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
+        participant, denied = _gate(conv, request.user)
+        if denied is not None:
+            return None, None, denied
         # A message this caller cleared is not in their thread, so it is not
         # found by its id either: 404, the same answer the history gives by
         # simply not listing it. Anything else would leave the one door open
@@ -1016,6 +1059,8 @@ class MessageDetailView(SerializerSeamMixin, APIView):
             msg = services.edit_message(message=msg, editor=request.user, body=body)
         except services.NotAuthor:
             return StapelErrorResponse(403, ERR_403_NOT_AUTHOR)
+        except services.WriteForbidden:
+            return StapelErrorResponse(403, ERR_403_WRITE_FORBIDDEN)
         except services.MessageGone:
             return StapelErrorResponse(400, ERR_400_MESSAGE_DELETED)
         except services.NotEditable:
@@ -1077,9 +1122,9 @@ class MessageAttachmentView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        participant = _member(conv, request.user)
-        if participant is None:
-            return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
+        participant, denied = _gate(conv, request.user)
+        if denied is not None:
+            return denied
         msg = services.visible_messages(
             Message.objects.filter(pk=message_id, conversation=conv),
             cleared_at=participant.cleared_at,
@@ -1122,8 +1167,9 @@ class MarkReadView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        if _member(conv, request.user) is None:
-            return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
+        _, denied = _gate(conv, request.user)
+        if denied is not None:
+            return denied
         ser = self.get_request_serializer_class()(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
@@ -1160,8 +1206,9 @@ class ActivityView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        if _member(conv, request.user) is None:
-            return StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
+        _, denied = _gate(conv, request.user)
+        if denied is not None:
+            return denied
         ser = self.get_request_serializer_class()(data=request.data)
         ser.is_valid(raise_exception=True)
         try:

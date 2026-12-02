@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "chat.refresh_room_access",
+  "description": "Re-ask the access policy of the room about a subject (STAPEL_CHAT['SUBJECT_TYPES'][type]['access'|'access_function']) and close, with kick reason access_revoked, the live subscriptions of every participant it no longer admits. {\"scope_key\", \"subject_type\", \"subject_key\"} -> {\"conversation_id\": str|null, \"revoked\": [user id]}. Not required for correctness: every REST read asks the policy and an open socket re-asks it every STAPEL_REALTIME['AUTHORIZE_CACHE_S'] seconds; this makes a change take effect on open sockets at once.",
+  "type": "object",
+  "required": [
+    "scope_key",
+    "subject_type",
+    "subject_key"
+  ],
+  "properties": {
+    "scope_key": {
+      "type": "string",
+      "description": "The room's scope."
+    },
+    "subject_type": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A registered subject type."
+    },
+    "subject_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The opaque key within that type."
+    }
+  },
+  "additionalProperties": false
+}

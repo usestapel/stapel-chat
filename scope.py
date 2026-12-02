@@ -69,6 +69,41 @@ class ScopeProvider:
         ``MandateUnavailable`` for "could not find out"."""
         return False
 
+    def holds_capability(self, user, scope_key: str, capability: str) -> bool:
+        """Does ``user`` hold ``capability`` in ``scope_key``?
+
+        Asked by a room's access policy (``read_capability`` /
+        ``write_capability``, :mod:`stapel_chat.access`). Takes a user, not a
+        request, because the socket asks it too. Base answer ``False``
+        (closed): a provider written before access policies existed admits
+        nobody through a capability. Raise ``MandateUnavailable`` (503) for
+        "could not find out".
+        """
+        return False
+
+    def scope_members(self, user_ids, scope_key: str) -> set:
+        """The subset of ``user_ids`` (str) that are members of ``scope_key``.
+
+        The batch form of :meth:`is_scope_member`, asked when a message fans
+        out to a room's inboxes. This base loops; a provider with a membership
+        table should override it with one query.
+        """
+        from django.contrib.auth import get_user_model
+
+        users = get_user_model().objects.filter(pk__in=list(user_ids))
+        return {str(u.pk) for u in users if self.is_scope_member(u, scope_key)}
+
+    def capability_holders(self, user_ids, scope_key: str, capability: str) -> set:
+        """The subset of ``user_ids`` (str) holding ``capability`` in
+        ``scope_key`` — the batch form of :meth:`holds_capability`. This base
+        loops; override it with one query where the roles live in a table."""
+        from django.contrib.auth import get_user_model
+
+        users = get_user_model().objects.filter(pk__in=list(user_ids))
+        return {
+            str(u.pk) for u in users if self.holds_capability(u, scope_key, capability)
+        }
+
 
 class DefaultScopeProvider(MandateScopeMixin, ScopeProvider):
     """Single global scope: every conversation gets ``scope_key=""`` and no
@@ -106,6 +141,15 @@ class DefaultScopeProvider(MandateScopeMixin, ScopeProvider):
     def can_manage_rooms(self, request, scope_key: str) -> bool:
         # Same authority as a support operator: staff of some workspace.
         return self.mandate_admits(request)
+
+    def holds_capability(self, user, scope_key: str, capability: str) -> bool:
+        # One global scope and no role table: every capability is the staff
+        # mandate, the same answer room management and support get.
+        from types import SimpleNamespace
+
+        if user is None or not getattr(user, "is_authenticated", False):
+            return False
+        return self.mandate_admits(SimpleNamespace(user=user))
 
 
 def get_scope_provider() -> ScopeProvider:

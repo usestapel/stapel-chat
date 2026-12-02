@@ -1,5 +1,44 @@
 # Changelog
 
+## [Unreleased] — 0.15.0
+
+Minor. Existing consumers are unchanged by default: a subject type that
+declares no access policy keeps the 0.13 room, read by the whole scope.
+
+- **Access-restricted subject rooms** (`stapel_chat.access`). A subject type
+  may declare `access` (a static policy) or `access_function` (a batched comm
+  Function resolving it per room): `mode` `scope` | `restricted`
+  (`participants` the host names ∪ holders of `read_capability`) | `staff`
+  (capability holders only), plus an optional `write_capability`. Resolved at
+  every access and never stored, so a host flipping a subject's visibility
+  takes effect at the next read with no migration. Unresolved is closed: 503
+  `error.503.chat_access_unavailable` on the door, off the list, out of the
+  fan-out.
+- Enforced on every per-conversation REST door (a reader the policy leaves
+  out gets 404 `error.404.chat_conversation_not_found`: the room's existence
+  stays private), on send and edit from any door (`403
+  error.403.chat_write_forbidden`, socket error `write_forbidden`), on the
+  conversation list with its badge, `unread` and `search`, on socket
+  subscribe, re-subscribe and replay, and on the inbox fan-out.
+- `ScopeProvider.holds_capability(user, scope_key, capability)` (closed on the
+  base class; the mandate on the default provider) and the batch forms
+  `scope_members(user_ids, scope_key)` / `capability_holders(user_ids,
+  scope_key, capability)` (looping defaults; override with one query each).
+- `chat.refresh_room_access` (comm Function) re-asks a subject room's policy
+  and kicks every open socket it no longer admits, kick reason
+  `access_revoked` (new in `realtime.KICK_REASONS` and `docs/wire.json`).
+  Without it a withdrawn right closes an open socket within
+  `STAPEL_REALTIME['AUTHORIZE_CACHE_S']`.
+- `ConversationResponse.access_mode` (`scope` | `restricted` | `staff`, blank
+  on explicit threads) and `can_post` (for the requesting user).
+- **Fixed:** a room's inbox fan-out went to every participant row, including
+  people who had left the scope since their row was created; it now goes to
+  current scope members only.
+- System checks `stapel_chat.E022` (invalid static policy, or both keys) and
+  `stapel_chat.W007` (unreachable `access_function`).
+- Docs: `seq` is total and strictly increasing but not gapless (edits and
+  deletes advance the same counter); MODULE.md said otherwise.
+
 ## [0.14.1] — 2026-12-02
 
 Patch. No migration. Carries everything listed under 0.14.0, which was tagged

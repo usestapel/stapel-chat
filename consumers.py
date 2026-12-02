@@ -98,6 +98,8 @@ ERROR_SEND_REFUSED = "send_refused"
 # `send_refused` on purpose: a client may retry this one, and must not show
 # the sender anything that reads as a rejection by the other party.
 ERROR_UNAVAILABLE = "unavailable"
+# The sender reads this room but its write_capability is not theirs.
+ERROR_WRITE_FORBIDDEN = "write_forbidden"
 
 
 # ── frame field validation ──────────────────────────────────────────────
@@ -161,8 +163,17 @@ def _attachment_list(payload: dict) -> list:
 
 
 def _is_participant(conversation_id, user_id) -> bool:
-    """Participant of an explicit thread, or scope member of a ROOM (whose
-    participant row is then created). A provider that cannot answer refuses."""
+    """Participant of an explicit thread, or a reader of a ROOM under its
+    scope and access policy (whose participant row is then created).
+
+    A scope provider that cannot answer refuses. An access policy that cannot
+    be resolved RAISES (``AccessUnavailable``): on connect that refuses the
+    socket, and on the substrate's periodic re-check it closes 1011 —
+    retryable — rather than 4403, which would tell the client its rights were
+    withdrawn when in fact the host could not be asked.
+    """
+    from .access import AccessUnavailable
+
     from django.contrib.auth import get_user_model
     from django.core.exceptions import ValidationError
 
@@ -179,6 +190,8 @@ def _is_participant(conversation_id, user_id) -> bool:
                 return False
             try:
                 services.room_participant(conv, user)
+            except AccessUnavailable:
+                raise
             except Exception:  # NotScopeMember, or the provider could not answer
                 return False
             return True
@@ -243,6 +256,7 @@ def _do_send(conversation_id, user_id, payload: dict) -> dict | None:
     (the on-commit fan-out delivers the frame to every subscriber, sender
     included — there is no separate echo to keep in step)."""
     from . import services
+    from .access import AccessUnavailable
     from .attachments import (
         AttachmentNotOwned,
         InvalidAttachment,
@@ -292,6 +306,12 @@ def _do_send(conversation_id, user_id, payload: dict) -> dict | None:
         return {"code": ERROR_SEND_REFUSED, "message": "message not sent"}
     except services.BlockCheckUnavailable:
         return {"code": ERROR_UNAVAILABLE, "message": "try again shortly"}
+    except AccessUnavailable:
+        return {"code": ERROR_UNAVAILABLE, "message": "try again shortly"}
+    except services.NotScopeMember:
+        return {"code": wire.ERROR_UNAUTHORIZED, "message": "no longer authorized"}
+    except services.WriteForbidden:
+        return {"code": ERROR_WRITE_FORBIDDEN, "message": "you may not post here"}
     except UnknownAttachmentType as exc:
         return {
             "code": ERROR_UNKNOWN_ATTACHMENT_TYPE,
@@ -328,6 +348,8 @@ def _do_edit(conversation_id, user_id, payload: dict) -> dict | None:
         services.edit_message(message=msg, editor=editor, body=body)
     except services.NotAuthor:
         return {"code": ERROR_NOT_AUTHOR, "message": "only the author may edit"}
+    except services.WriteForbidden:
+        return {"code": ERROR_WRITE_FORBIDDEN, "message": "you may not post here"}
     except services.MessageGone:
         return {"code": ERROR_DELETED, "message": "this message has been deleted"}
     except services.NotEditable as exc:

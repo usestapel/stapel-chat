@@ -93,7 +93,9 @@ KICK_LEFT = "left_conversation"
 KICK_REMOVED = "removed_from_conversation"
 #: The user's account was erased.
 KICK_ACCOUNT_DELETED = "account_deleted"
-KICK_REASONS = (KICK_LEFT, KICK_REMOVED, KICK_ACCOUNT_DELETED)
+#: The room's access policy no longer admits the user (stapel_chat.access).
+KICK_ACCESS_REVOKED = "access_revoked"
+KICK_REASONS = (KICK_LEFT, KICK_REMOVED, KICK_ACCOUNT_DELETED, KICK_ACCESS_REVOKED)
 
 
 def conversation_stream(conversation_id) -> str:
@@ -306,6 +308,7 @@ def revoke_participant(conversation_id, user_id, reason: str = KICK_LEFT) -> Non
 __all__ = [
     "CONVERSATION",
     "INBOX",
+    "KICK_ACCESS_REVOKED",
     "KICK_ACCOUNT_DELETED",
     "KICK_LEFT",
     "KICK_REASONS",

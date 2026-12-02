@@ -43,6 +43,11 @@ ERR_404_ATTACHMENT_NOT_FOUND = "error.404.chat_attachment_not_found"
 # params: {"index": <position of the attachment in the message as sent>}.
 ERR_403_ATTACHMENT_NOT_OWNED = "error.403.chat_attachment_not_owned"
 ERR_503_ATTACHMENT_UNAVAILABLE = "error.503.chat_attachment_unavailable"
+# The caller reads this room but its write_capability is not theirs.
+ERR_403_WRITE_FORBIDDEN = "error.403.chat_write_forbidden"
+# A room's access policy could not be resolved: 503, never the scope-wide
+# default. Raised as stapel_chat.access.AccessUnavailable (an APIException).
+ERR_503_ACCESS_UNAVAILABLE = "error.503.chat_access_unavailable"
 
 STAPEL_CHAT_ERRORS = {
     ERR_400_INVALID_KIND: "Unknown conversation kind",
@@ -73,6 +78,8 @@ STAPEL_CHAT_ERRORS = {
     ERR_404_ATTACHMENT_NOT_FOUND: "This attachment does not exist or can no longer be opened",
     ERR_403_ATTACHMENT_NOT_OWNED: "Attachment {index} of this message is not yours to share",
     ERR_503_ATTACHMENT_UNAVAILABLE: "This attachment is temporarily unavailable, please try again",
+    ERR_403_WRITE_FORBIDDEN: "You may read this conversation but not post in it",
+    ERR_503_ACCESS_UNAVAILABLE: "Access to this conversation cannot be verified right now, please try again",
 }
 
 #: Retrying the same send cannot succeed; removing the attachment can.
@@ -110,4 +117,6 @@ __all__ = [
     "ERR_404_ATTACHMENT_NOT_FOUND",
     "ERR_403_ATTACHMENT_NOT_OWNED",
     "ERR_503_ATTACHMENT_UNAVAILABLE",
+    "ERR_403_WRITE_FORBIDDEN",
+    "ERR_503_ACCESS_UNAVAILABLE",
 ]

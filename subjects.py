@@ -63,6 +63,12 @@ POLICY_DEFAULTS: dict[str, Any] = {
     # card titles the thing differently ("name", "headline") says so here
     # instead of forking the search.
     "search_fields": ["title"],
+    # Who may read and write a ROOM about this subject (stapel_chat.access).
+    # Neither key set = the whole scope, the 0.13 room. `access` is a static
+    # policy for every room of the type; `access_function` names a batched
+    # comm Function resolving it per room. See access.py for the shape.
+    "access": None,
+    "access_function": "",
 }
 
 META_OK = "ok"
@@ -93,6 +99,15 @@ def register_subject_type(name: str, spec: Optional[dict]) -> None:
             f"subject type {name!r} declares no card_function — a subject "
             "nobody can render is a string in a database, not a header"
         )
+    if spec is not None and spec.get("access") is not None:
+        from .access import InvalidAccessPolicy, parse_policy
+
+        try:
+            parse_policy(spec["access"])
+        except InvalidAccessPolicy as exc:
+            raise InvalidSubjectPolicy(
+                f"subject type {name!r} declares an invalid access policy: {exc}"
+            ) from exc
     _runtime_types[name] = spec
 
 

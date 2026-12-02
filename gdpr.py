@@ -11,7 +11,7 @@ module subscribes to ``user.deleted`` and erases/anonymizes that data.
   Hard-deleting the rows — what this provider did before 0.3.0 — destroyed the
   content on the server and left every copy on every other participant's
   device, because nothing told those devices which ids had ceased to exist. It
-  also tore gaps in a sequence the realtime protocol assumes is gapless.
+  also dropped revisions an offline client's replay still expects.
 - The user's participations are removed (membership is their PII).
 - A ``direct`` conversation that is left with fewer than two participants after
   the erasure carries no further purpose and is deleted (cascading its

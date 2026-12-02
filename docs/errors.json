@@ -387,6 +387,14 @@
     "owner": "stapel_chat"
   },
   {
+    "code": "error.403.chat_write_forbidden",
+    "status": 403,
+    "params": [],
+    "remediation": "retry",
+    "en": "You may read this conversation but not post in it",
+    "owner": "stapel_chat"
+  },
+  {
     "code": "error.403.forbidden",
     "status": 403,
     "params": [],
@@ -586,6 +594,14 @@
     "remediation": "contact_support",
     "en": "Something went wrong",
     "owner": "stapel_core"
+  },
+  {
+    "code": "error.503.chat_access_unavailable",
+    "status": 503,
+    "params": [],
+    "remediation": "retry",
+    "en": "Access to this conversation cannot be verified right now, please try again",
+    "owner": "stapel_chat"
   },
   {
     "code": "error.503.chat_attachment_unavailable",

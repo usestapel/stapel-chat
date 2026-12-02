@@ -176,7 +176,8 @@
         "not_editable",
         "not_found",
         "too_long",
-        "unauthorized"
+        "unauthorized",
+        "write_forbidden"
       ]
     },
     "hello": {
@@ -272,7 +273,8 @@
         "too_long",
         "unauthorized",
         "unavailable",
-        "unknown_attachment_type"
+        "unknown_attachment_type",
+        "write_forbidden"
       ]
     }
   },
@@ -384,7 +386,8 @@
       "reasons": [
         "left_conversation",
         "removed_from_conversation",
-        "account_deleted"
+        "account_deleted",
+        "access_revoked"
       ],
       "description": "Membership ended while connected; close 4410 follows."
     },
@@ -604,6 +607,13 @@
     "unknown_attachment_type": {
       "origin": "chat",
       "answers": [
+        "send"
+      ]
+    },
+    "write_forbidden": {
+      "origin": "chat",
+      "answers": [
+        "edit",
         "send"
       ]
     }
@@ -1135,7 +1145,8 @@
             "too_long",
             "unauthorized",
             "unavailable",
-            "unknown_attachment_type"
+            "unknown_attachment_type",
+            "write_forbidden"
           ]
         },
         "message": {
@@ -1181,7 +1192,8 @@
             "unauthorized",
             "unavailable",
             "unknown_activity",
-            "unknown_attachment_type"
+            "unknown_attachment_type",
+            "write_forbidden"
           ],
           "description": "Machine code; see errors."
         },

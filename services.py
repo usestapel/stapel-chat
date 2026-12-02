@@ -7,7 +7,8 @@ unread counts, and the support lifecycle (queue → assign → resolve → reope
 built on the same model.
 
 Ordering + delivery contract: every message carries a per-conversation ``seq``
-allocated under a row lock from ``Conversation.last_seq`` (gapless, monotonic).
+allocated under a row lock from ``Conversation.last_seq`` (strictly monotonic;
+edits and deletes advance the same counter, so it is not gapless).
 The ``chat.message`` emit is written into the outbox inside the same
 transaction as the row (mutate_and_emit), so a subscriber never sees an event
 for a message that did not commit. Realtime fan-out to the Channels group is
@@ -233,8 +234,22 @@ class IncompleteSubject(ChatError):
 
 
 class NotScopeMember(ChatError):
-    """The caller is not a member of the room's scope (403, the module's one
-    membership key — the same answer a non-participant gets)."""
+    """The caller may not read this room (403, the module's one membership
+    key — the same answer a non-participant gets).
+
+    ``restricted`` is True when the room carries an access policy
+    (:mod:`stapel_chat.access`): there the door answers 404, because a reader
+    the policy leaves out must not learn that the room exists.
+    """
+
+    def __init__(self, *args, restricted: bool = False):
+        super().__init__(*args)
+        self.restricted = restricted
+
+
+class WriteForbidden(ChatError):
+    """The caller reads this room but may not post in it — the room's
+    ``write_capability`` (:mod:`stapel_chat.access`) is not theirs."""
 
 
 class SendRefused(ChatError):
@@ -505,27 +520,123 @@ def open_subject_room(
         raise
 
 
+def refresh_room_access(*, scope_key: str, subject_type: str, subject_key: str) -> dict:
+    """Re-ask a subject room's access policy now and end the live
+    subscriptions of everybody it no longer admits.
+
+    The host calls this (``chat.refresh_room_access``) when it changes who may
+    read a subject — a visibility switch, an author removed, a capability
+    taken away. Without the call the change still takes effect: every REST
+    read asks the policy, and an open socket re-asks it every
+    ``STAPEL_REALTIME['AUTHORIZE_CACHE_S']`` seconds. With it, the open
+    socket closes now. Returns ``{"conversation_id", "revoked": [user ids]}``;
+    ``conversation_id`` is ``None`` when no room exists for the subject yet.
+    """
+    key = _room_key(scope_key, subject_type, subject_key)
+    conv = Conversation.objects.filter(membership=Membership.SCOPE, room_key=key).first()
+    if conv is None:
+        return {"conversation_id": None, "revoked": []}
+    ids = _participant_ids(conv)
+    allowed = set(readable_recipients(conv, ids))
+    revoked = [uid for uid in ids if uid not in allowed]
+    for uid in revoked:
+        realtime.revoke_participant(conv.pk, uid, reason=realtime.KICK_ACCESS_REVOKED)
+    return {"conversation_id": str(conv.pk), "revoked": revoked}
+
+
+def room_states(conversations, *, viewer) -> dict:
+    """``{conversation pk: (access_mode, can_post)}`` for the ROOMS among
+    ``conversations``, as ``viewer`` sees them — one policy resolution per
+    page. Explicit threads are absent (their answer is ``("", True)``)."""
+    from .access import AccessChecker, resolve_access
+
+    rooms = [c for c in conversations if is_room(c)]
+    if not rooms:
+        return {}
+    resolved = resolve_access(rooms)
+    checker = AccessChecker()
+    out = {}
+    for conv in rooms:
+        access = resolved.get(conv.pk)
+        out[conv.pk] = (
+            access.mode if access is not None else "",
+            bool(access is not None and checker.can_write(viewer, conv, access)),
+        )
+    return out
+
+
 def is_room(conv: Conversation) -> bool:
     return conv.membership == Membership.SCOPE
 
 
-def room_participant(conv: Conversation, user) -> ConversationParticipant:
+def room_participant(conv: Conversation, user, checker=None) -> ConversationParticipant:
     """The caller's participant row in a ROOM, created on first contact.
 
-    The scope provider is asked EVERY time, before the row is read: the row
-    holds markers (read, delivered, left, cleared), never the right to enter,
-    so somebody removed from the scope is refused at once even though their
-    row stays. Raises :class:`NotScopeMember`; a provider that cannot answer
-    raises its own 503.
+    The scope provider and the room's access policy (:mod:`stapel_chat.access`)
+    are asked EVERY time, before the row is read: the row holds markers (read,
+    delivered, left, cleared), never the right to enter, so somebody removed
+    from the scope — or left out by the subject's policy — is refused at once
+    even though their row stays. Raises :class:`NotScopeMember`; a provider
+    that cannot answer raises its own 503, an access policy that cannot be
+    resolved raises :class:`~stapel_chat.access.AccessUnavailable` (503).
     """
-    from .scope import get_scope_provider
+    from .access import AccessChecker, access_of
 
-    if not get_scope_provider().is_scope_member(user, conv.scope_key):
-        raise NotScopeMember()
+    access = access_of(conv)
+    checker = checker or AccessChecker()
+    if not checker.can_read(user, conv, access):
+        raise NotScopeMember(restricted=access.restricted)
     row, _ = ConversationParticipant.objects.get_or_create(
         conversation=conv, user=user
     )
     return row
+
+
+def require_can_post(conv: Conversation, user, checker=None) -> None:
+    """Refuse an authored write into a ROOM the caller may not post in.
+
+    Raises :class:`NotScopeMember` when they may not even read it and
+    :class:`WriteForbidden` when the room's ``write_capability`` is not
+    theirs. A no-op for explicit threads, whose participant row is the right.
+    """
+    if not is_room(conv):
+        return
+    from .access import AccessChecker, access_of
+
+    access = access_of(conv)
+    checker = checker or AccessChecker()
+    if not checker.can_read(user, conv, access):
+        raise NotScopeMember(restricted=access.restricted)
+    if not checker.can_write(user, conv, access):
+        raise WriteForbidden()
+
+
+def readable_recipients(conv: Conversation, user_ids) -> list:
+    """The subset of ``user_ids`` that may still read ``conv``.
+
+    An explicit thread returns them unchanged (the participant row is the
+    membership). A ROOM keeps only current scope members its access policy
+    admits: a participant row outlives the right that created it, and a
+    fan-out to every row would put the room's messages into the inbox of
+    somebody who has left the scope or lost the capability. Never raises: an
+    unanswerable question sends to nobody's inbox, and the durable rows are
+    still there for every reader who asks over REST.
+    """
+    ids = [str(u) for u in user_ids]
+    if not is_room(conv) or not ids:
+        return ids
+    from .access import AccessChecker, resolve_access
+
+    try:
+        access = resolve_access([conv]).get(conv.pk)
+        allowed = AccessChecker().readers(conv, access, ids)
+    except Exception:  # noqa: BLE001 — a fan-out never breaks a committed write
+        logger.warning(
+            "stapel_chat: could not resolve the readers of room %s; its inbox "
+            "fan-out goes to nobody", conv.pk, exc_info=True,
+        )
+        return []
+    return [uid for uid in ids if uid in allowed]
 
 
 def _join_scope_rooms(qs, *, viewer, scope_key: str) -> None:
@@ -535,6 +646,8 @@ def _join_scope_rooms(qs, *, viewer, scope_key: str) -> None:
     """
     from .scope import get_scope_provider
 
+    from .access import AccessChecker, resolve_access
+
     rooms = qs.filter(membership=Membership.SCOPE, scope_key=scope_key).exclude(
         participants__user=viewer
     )
@@ -543,6 +656,14 @@ def _join_scope_rooms(qs, *, viewer, scope_key: str) -> None:
         return
     if not get_scope_provider().is_scope_member(viewer, scope_key):
         return
+    # A room whose access policy leaves the viewer out is not joined: the row
+    # would put it on their list and route its fan-out to their inbox.
+    found = list(Conversation.objects.filter(pk__in=ids))
+    resolved = resolve_access(found)
+    checker = AccessChecker()
+    ids = [c.pk for c in found if checker.can_read(viewer, c, resolved.get(c.pk))]
+    if not ids:
+        return
     ConversationParticipant.objects.bulk_create(
         [ConversationParticipant(conversation_id=pk, user=viewer) for pk in ids],
         ignore_conflicts=True,
@@ -550,8 +671,13 @@ def _join_scope_rooms(qs, *, viewer, scope_key: str) -> None:
 
 
 def _exclude_foreign_rooms(qs, *, viewer):
-    """Drop the rooms whose scope ``viewer`` is no longer a member of. Their
-    participant rows stay (history and markers), the rooms leave the list."""
+    """Drop the rooms ``viewer`` may no longer read: every room of a scope
+    they are no longer a member of, and every room whose access policy
+    (:mod:`stapel_chat.access`) leaves them out or cannot be resolved right
+    now. Their participant rows stay (history and markers), the rooms leave
+    the list — and with it the unread badge, the search and the preview,
+    which all read this same queryset."""
+    from .access import AccessChecker, resolve_access, restricted_subject_types
     from .scope import get_scope_provider
 
     provider = get_scope_provider()
@@ -559,9 +685,26 @@ def _exclude_foreign_rooms(qs, *, viewer):
         qs.filter(membership=Membership.SCOPE).values_list("scope_key", flat=True)
     )
     gone = [key for key in scopes if not provider.is_scope_member(viewer, key)]
-    if not gone:
+    if gone:
+        qs = qs.exclude(membership=Membership.SCOPE, scope_key__in=gone)
+    restricted = restricted_subject_types()
+    if not restricted:
         return qs
-    return qs.exclude(membership=Membership.SCOPE, scope_key__in=gone)
+    candidates = list(
+        Conversation.objects.filter(
+            pk__in=qs.filter(
+                membership=Membership.SCOPE, subject_type__in=restricted
+            ).values("pk")
+        )
+    )
+    if not candidates:
+        return qs
+    resolved = resolve_access(candidates)
+    checker = AccessChecker(provider)
+    hidden = [
+        c.pk for c in candidates if not checker.can_read(viewer, c, resolved.get(c.pk))
+    ]
+    return qs.exclude(pk__in=hidden) if hidden else qs
 
 
 def _emit_created(emit, conv: Conversation, creator=None) -> None:
@@ -639,6 +782,10 @@ def post_message(
     """
     if reply_to is not None and reply_to.conversation_id != conversation.pk:
         raise InvalidReply("reply_to is not a message of this conversation")
+    if sender is not None:
+        # Every authored write, whichever door it came through (REST, the
+        # socket, a sibling service): the room's access policy decides.
+        require_can_post(conversation, sender)
     _refuse_if_blocked(conversation, sender)
     client_msg_id = (client_msg_id or "").strip()[:64]
     if client_msg_id:
@@ -882,7 +1029,9 @@ def _schedule_fanout(msg: Message, conv: Conversation) -> None:
     the durable row."""
     recipients = _fanout_recipients(conv)
     transaction.on_commit(
-        lambda: realtime.broadcast_message(msg, conv, participant_ids=recipients)
+        lambda: realtime.broadcast_message(
+            msg, conv, participant_ids=readable_recipients(conv, recipients)
+        )
     )
 
 
@@ -1204,6 +1353,7 @@ def edit_message(*, message: Message, editor, body: str) -> Message:
         raise NotEditable("system lines are not editable")
     if message.sender_id is None or str(message.sender_id) != str(editor.pk):
         raise NotAuthor("only the author may edit a message")
+    require_can_post(message.conversation, editor)
     window = int(chat_settings.EDIT_WINDOW_S or 0)
     if window > 0:
         age = (timezone.now() - message.created_at).total_seconds()
@@ -1283,8 +1433,8 @@ def erase_user_messages(user_id) -> int:
 
     The erasure path, called from the GDPR provider. It used to be
     ``Message.objects.filter(sender_id=...).delete()``, and that was wrong in
-    two ways at once. It tore holes in a sequence the whole protocol assumes
-    is gapless, and — the part that matters for the person exercising the
+    two ways at once. It dropped revisions a replaying client still expected,
+    and — the part that matters for the person exercising the
     right — it removed the rows from the server while leaving every copy on
     every other participant's device, because nothing told those devices which
     ids had ceased to exist.
@@ -1336,7 +1486,7 @@ def erase_user_messages(user_id) -> int:
                 msg.deleted_at = now
                 msg.rev_seq = base + offset
                 _schedule_message_cdn_ref_sync(msg.id, released, set())
-            recipients = _participant_ids(conv)
+            recipients = readable_recipients(conv, _participant_ids(conv))
             for msg in rows:
                 transaction.on_commit(
                     (lambda m, c, r: lambda: realtime.broadcast_message(

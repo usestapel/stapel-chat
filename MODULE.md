@@ -32,8 +32,12 @@ refreshes on a timer — see *Why there is no realtime switch* below.
   CDN key plus render metadata; the bytes live in the host's CDN).
 - **Two sequences, and confusing them is the classic bug.**
   - `seq` — the message's **position in the thread**. Allocated once under a row
-    lock from `Conversation.last_seq`, never touched again. Gapless and total:
-    the history anchor and the client's sort key.
+    lock from `Conversation.last_seq`, never touched again. Total and strictly
+    increasing, but **not gapless**: edits and deletes take their `rev_seq` from
+    the same counter, so the next message's `seq` skips those positions. It is
+    the history anchor and the client's sort key — never a "did I miss one?"
+    check. Only the stream of `rev_seq` values a socket receives is contiguous
+    (replay anchors on it).
   - `rev_seq` — its position in the conversation's **revision journal**. Starts
     equal to `seq`, re-allocated from the same counter on every edit and delete.
     Realtime replay is anchored on `rev_seq`, which is the only reason an edit
@@ -49,7 +53,7 @@ refreshes on a timer — see *Why there is no realtime switch* below.
   permanent.** Unlike core's JWT tombstone there is no bounded credential
   lifetime to expire against — an offline chat cache can be months stale, so no
   TTL is safe — and what survives is an id, a sequence and two timestamps. It
-  also keeps `seq` gapless and `reply_to` resolvable. Erasure is the one path
+  also keeps every `seq` in place and `reply_to` resolvable. Erasure is the one path
   that removes content, and it tombstones too.
 - **Idempotent send** — `client_msg_id` is unique per conversation; a retry after
   a dropped socket returns the first row instead of posting a second. There is
@@ -167,6 +171,15 @@ scope_key)` — takes a user, not a request, because the socket asks it too —
 and `can_manage_rooms(request, scope_key)` for `POST conversations` with
 `membership=scope`. The default provider answers "every active account" and
 the mandate respectively.
+
+Room access policies (0.15.0, §10) add `holds_capability(user, scope_key,
+capability)` — closed (`False`) on the base class, the mandate on the default
+provider — and two batch forms asked by a room's inbox fan-out:
+`scope_members(user_ids, scope_key) -> set` and `capability_holders(user_ids,
+scope_key, capability) -> set`. The base implementations loop over the single
+questions; a provider whose memberships and roles live in tables should
+override them with one query each, or every message into a large room costs
+one provider question per participant row.
 
 Guarded by system checks `E001`/`E002` (importable, correctly typed) and
 `E005`/`W001` — running the shipped single-scope provider is an ERROR where
@@ -568,6 +581,68 @@ Three rules that do not bend:
 3. **Direct threads only.** A group room is somebody else's convening;
    a support thread is never checked, because an operator is not a peer and a
    customer must not be able to mute the help desk. Both are asserted by tests.
+
+### 10. Room access policies — per subject type, resolved per room (`access.py`)
+
+A room about a subject (`open_subject_room`, `membership=scope`) is read by the
+whole scope unless its subject type declares an access policy. The host
+declares it in the type's registration — chat never learns what the subject is:
+
+```python
+STAPEL_CHAT["SUBJECT_TYPES"] = {
+    # the correspondence on a tracked request: its author + staff
+    "request": {"card_function": "requests.subject_cards",
+                "access_function": "requests.room_access"},
+    # staff-only notes beside it: static, the same for every room
+    "request_notes": {"card_function": "requests.subject_cards",
+                      "access": {"mode": "staff",
+                                 "read_capability": "requests.process"}},
+}
+```
+
+`access_function` is a batched comm Function: `{"subject_type", "scope_key",
+"keys": [...]}` -> `{"policies": {key: policy}}`. A policy is `{"mode":
+"scope"|"restricted"|"staff", "participants": [user ids], "read_capability",
+"write_capability"}`:
+
+| mode | readers (always also members of the room's scope) |
+|---|---|
+| `scope` | every scope member (the 0.13 room; the default) |
+| `restricted` | `participants` ∪ holders of `read_capability` |
+| `staff` | holders of `read_capability` only (required) |
+
+`write_capability`, when set, narrows posting (and editing) to readers who
+hold it. Capabilities are answered by the scope provider's
+`holds_capability` / `capability_holders` (§3).
+
+**Asked at every access, never stored, never cached across requests.** A host
+that changes who may read a subject changes nothing here: the next REST read
+asks again, and an open socket re-asks on the substrate's periodic
+re-authorization (`STAPEL_REALTIME['AUTHORIZE_CACHE_S']`, 30 s by default) and
+closes 4403. To end open sockets at once, the host calls
+`chat.refresh_room_access` `{scope_key, subject_type, subject_key}`, which
+kicks every participant the policy no longer admits (kick reason
+`access_revoked`).
+
+**Unresolved is closed.** A function that fails, times out, omits a key or
+answers an invalid policy: the door answers `503
+error.503.chat_access_unavailable`, the list leaves the row out, the inbox
+fan-out leaves the recipient out. Never the scope-wide default.
+
+Enforcement, one choke point per path:
+
+| path | how |
+|---|---|
+| every per-conversation REST door (detail, history, send, edit/delete, read, activity, clear, leave, rejoin, attachment) | `views._gate` -> `services.room_participant`; a reader the policy leaves out gets **404** `chat_conversation_not_found` (the room's existence is private too); a non-member of an open room keeps the 0.13 `403` |
+| send / edit, any door (REST, socket, a sibling service) | `services.post_message` / `edit_message` -> `require_can_post` (`403 chat_write_forbidden`, socket `write_forbidden`) |
+| conversation list, `unread`, `search`, `last_message`, badge | `_join_scope_rooms` mints no row for an unreadable room; `_exclude_foreign_rooms` drops unreadable and unresolvable rooms before the page is taken |
+| socket subscribe, `hello` re-subscribe, replay after reconnect, every write frame | `ChatConsumer.authorize` -> `_is_participant` -> `room_participant` (unresolvable raises: 1011 on the periodic check, never 4403) |
+| live inbox fan-out (new, edited, deleted, erased message) | `services.readable_recipients`: participant rows filtered through scope membership and the policy, after commit |
+| live conversation-stream frames | only authorized subscribers are in the group; withdrawn rights close within `AUTHORIZE_CACHE_S`, or at once via `chat.refresh_room_access` |
+
+Each room on a list and detail carries `access_mode` and `can_post` for the
+requesting user. Guarded by `E022` (invalid static policy, or both keys) and
+`W007` (unreachable `access_function`).
 
 ### Events (comm surface)
 
@@ -1079,8 +1154,8 @@ nobody had put in front of a socket that authenticates by cookie.
   anchor.
 - **Don't `DELETE` a message row.** A tombstone is the only delete that reaches
   the machines still displaying the message. A removed row erases it on the
-  server and nowhere else, and tears a hole in a sequence the protocol assumes
-  is gapless. This applies to erasure too — see `services.erase_user_messages`.
+  server and nowhere else, and drops a `rev_seq` the replay of an offline
+  client still expects to receive. This applies to erasure too — see `services.erase_user_messages`.
 - **Don't allocate a sequence outside the locked path.** `post_message`,
   `edit_message`, `delete_message` and `erase_user_messages` all take it under
   `select_for_update`. Hand-inserting a `Message` with a chosen `seq` bypasses

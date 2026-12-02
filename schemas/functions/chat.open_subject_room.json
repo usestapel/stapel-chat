@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "chat.open_subject_room",
-  "description": "Get-or-create THE room about a subject in a scope. {\"scope_key\", \"subject_type\", \"subject_key\", \"title\"?, \"creator_id\"?} -> {\"conversation_id\", \"created\"}. A room (membership=scope) is a group thread every member of scope_key reads and writes, as the scope provider answers it. One room per (scope, subject), so the subject's owner asks again instead of storing the room id. The subject_type must be registered in STAPEL_CHAT['SUBJECT_TYPES']. The caller owns the authority question (the subject exists, the requester may open its discussion); chat checks scope membership on every later read and write.",
+  "description": "Get-or-create THE room about a subject in a scope. {\"scope_key\", \"subject_type\", \"subject_key\", \"title\"?, \"creator_id\"?} -> {\"conversation_id\", \"created\"}. A room (membership=scope) is a group thread every member of scope_key reads and writes, as the scope provider answers it — unless the subject type declares an access policy (access / access_function), which then decides, at every read, who among the scope reads and writes it. One room per (scope, subject), so the subject's owner asks again instead of storing the room id. The subject_type must be registered in STAPEL_CHAT['SUBJECT_TYPES']. The caller owns the authority question (the subject exists, the requester may open its discussion); chat checks scope membership and the access policy on every later read and write.",
   "type": "object",
   "required": ["scope_key", "subject_type", "subject_key"],
   "properties": {

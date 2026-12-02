@@ -17,7 +17,7 @@ House rules (docs/library-standard.md §3.8):
 Ordering is by ``Message.seq`` — a strictly monotonic counter allocated
 per-conversation from ``Conversation.last_seq`` under a row lock. seq (not a
 timestamp) is the canonical anchor for history pagination and the resume cursor
-for realtime replay: it is gapless, total and never collides (the
+for realtime replay: it is total, strictly increasing and never collides (the
 ``(conversation, seq)`` unique constraint is the backstop).
 """
 import uuid
@@ -144,7 +144,8 @@ class Conversation(models.Model):
 
     ``last_seq`` is the high-water mark of message ``seq`` in this thread; the
     send path locks the row, allocates ``last_seq + 1`` and stores it, so seq
-    is gapless and monotonic even under concurrent sends.
+    is strictly monotonic even under concurrent sends (not gapless: edits and
+    deletes take their ``rev_seq`` from the same counter).
 
     ``direct_key`` is set only for ``direct`` threads (the order-independent
     participant-pair-**and-subject** key) and is uniquely constrained *among

@@ -528,6 +528,18 @@
       "intent": "A body as ONE plain line of at most 140 characters — what a row has space for. The whole body is paid for by every row on every page load and rendered by none of them."
     },
     {
+      "name": "readable_recipients",
+      "kind": "gate_function",
+      "path": "stapel_chat.services.readable_recipients",
+      "intent": "Filter a room's participant ids down to who may still read it (scope members the access policy admits) before an inbox fan-out — a participant row outlives the right that created it. Never raises; unresolvable sends to nobody."
+    },
+    {
+      "name": "refresh_room_access",
+      "kind": "gate_function",
+      "path": "stapel_chat.services.refresh_room_access",
+      "intent": "Host-triggered re-check of a subject room's access policy that kicks (access_revoked) every open socket it no longer admits, at once instead of on the next periodic re-authorization."
+    },
+    {
       "name": "rejoin_conversation",
       "kind": "gate_function",
       "path": "stapel_chat.services.rejoin_conversation",
@@ -543,6 +555,12 @@
       "intent": "Reopen a resolved thread with its system line. It re-enters the queue only while no operator is assigned — a reopened thread stays with its previous operator by design."
     },
     {
+      "name": "require_can_post",
+      "kind": "gate_function",
+      "path": "stapel_chat.services.require_can_post",
+      "intent": "The write half of room access: refuses an authored post or edit where the caller cannot read the room (NotScopeMember) or lacks its write_capability (WriteForbidden). post_message and edit_message call it, so every door gets it."
+    },
+    {
       "name": "resolve_support",
       "kind": "gate_function",
       "path": "stapel_chat.services.resolve_support",
@@ -552,7 +570,13 @@
       "name": "room_participant",
       "kind": "gate_function",
       "path": "stapel_chat.services.room_participant",
-      "intent": "Room access: asks the scope provider every time, then creates the marker row."
+      "intent": "Room access: asks the scope provider and the room's access policy (subject type access/access_function) every time, then creates the marker row. Raises NotScopeMember (restricted=True means answer 404) or AccessUnavailable (503)."
+    },
+    {
+      "name": "room_states",
+      "kind": "predicate",
+      "path": "stapel_chat.services.room_states",
+      "intent": "Per page, (access_mode, can_post) of each room for one viewer, one policy resolution for the page — what a list row needs to label a restricted room and hide the compose box."
     },
     {
       "name": "set_support_status",

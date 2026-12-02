@@ -34,6 +34,8 @@ Functions (see schemas/functions/):
 - ``chat.open_subject_room`` — get-or-create the ONE room (membership=scope)
   about a subject in a scope: a discussion under a post, found again by
   asking for it rather than by an id stored on the post.
+- ``chat.refresh_room_access`` — re-ask a subject room's access policy now
+  and close the live subscriptions of everybody it no longer admits.
 
 Consumes (see schemas/consumes/):
 - ``user.deleted`` — erase the deleted user's messages and participations
@@ -169,3 +171,23 @@ def open_subject_room(payload):
         creator=creator,
     )
     return {"conversation_id": str(room.pk), "created": created}
+
+
+@function("chat.refresh_room_access", schema=_schema("chat.refresh_room_access"))
+def refresh_room_access(payload):
+    """Re-ask a subject room's access policy and kick who it no longer admits.
+
+    Input: ``{"scope_key", "subject_type", "subject_key"}``.
+    Output: ``{"conversation_id": str | null, "revoked": [user id, ...]}``.
+
+    Optional for correctness — every read asks the policy, and an open socket
+    re-asks it on the realtime re-authorization interval — and the way to
+    make a change take effect on open sockets at once.
+    """
+    from . import services
+
+    return services.refresh_room_access(
+        scope_key=payload["scope_key"],
+        subject_type=payload["subject_type"],
+        subject_key=payload["subject_key"],
+    )
