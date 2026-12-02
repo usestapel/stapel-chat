@@ -897,8 +897,14 @@ def post_message(
     reply_to=None,
     kind: str = MessageKind.TEXT,
     client_msg_id: str = "",
+    mention_ids=(),
 ) -> Message:
     """Append a message to ``conversation`` and emit ``chat.message``.
+
+    ``mention_ids`` names the users this message mentions; with
+    ``NOTIFICATION_TYPES["mention"]`` set, those who read the conversation
+    are notified after commit (and the replied-to author with ``reply``) —
+    :mod:`stapel_chat.notify`. An idempotent retry notifies nobody again.
 
     Allocates the next ``seq`` under a row lock, persists the row and writes the
     outbox event in one transaction; schedules best-effort realtime fan-out
@@ -935,10 +941,14 @@ def post_message(
     last_err: IntegrityError | None = None
     for _ in range(_MAX_SEQ_RETRIES):
         try:
-            return _post_once(
+            msg = _post_once(
                 conversation, sender, body, attachments, reply_to_id, kind,
                 client_msg_id,
             )
+            from .notify import schedule_message_notifications
+
+            schedule_message_notifications(msg, conversation, mention_ids)
+            return msg
         except IntegrityError as exc:
             last_err = exc
             if client_msg_id:

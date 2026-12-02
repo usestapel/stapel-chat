@@ -167,6 +167,10 @@ class SendMessageRequestSerializer(StapelDataclassSerializer):
         fields["attachments"] = serializers.ListField(
             child=_AttachmentInputField(), required=False, allow_empty=True
         )
+        fields["mention_ids"] = serializers.ListField(
+            child=serializers.CharField(max_length=64), required=False,
+            allow_empty=True, max_length=50,
+        )
         return fields
 
 

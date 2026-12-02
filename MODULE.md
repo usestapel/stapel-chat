@@ -712,6 +712,24 @@ Where a message body leaves the server, and what a hidden one does there:
 | GDPR export | whole — the author's own data |
 | notifications (§13) | never for a hidden message |
 
+### 13. Notifications — mentions, replies, new topics (`notify.py`)
+
+General chatter is quiet. With `STAPEL_CHAT["NOTIFICATION_TYPES"]` naming a
+type per kind (all `""` = off by default), chat calls core's
+`request_notification` after commit:
+
+| kind | when | to whom |
+|---|---|---|
+| `mention` | a message's `mention_ids` (REST and socket `send`, ≤50) | the named users who read the conversation |
+| `reply` | a message replies to another | that message's author, if a reader (a mention wins: one notification) |
+| `new_topic` | a manager creates a subjectless room over REST | `ScopeProvider.topic_audience(scope_key, room)` (base: nobody) ∩ readers |
+
+Never the sender, never for a system line or an idempotent retry, never for
+a message hidden or deleted by the time the commit lands. Variables:
+`conversation_id`, `message_id`, `sender_id`, `title`, `preview` (140
+chars; `description`, `creator_id` for a topic); dedup key
+`chat.<kind>.<message or room id>.<user id>`.
+
 ### Events (comm surface)
 
 | Kind | Name | Payload | Schema |

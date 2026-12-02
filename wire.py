@@ -399,6 +399,13 @@ SEND = Payload(
             "row instead of posting a second.",
             nullable=True, required=False,
         ),
+        Field(
+            "mention_ids", "array",
+            "Users this message mentions (≤50), as REST's mention_ids: "
+            "readers among them are notified when the deployment enabled "
+            "mention notifications.",
+            nullable=True, required=False, items={"type": "string"},
+        ),
     ),
 )
 

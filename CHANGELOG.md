@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased] — 0.15.0
+## [0.15.0] — unreleased
 
 Minor. Existing consumers are unchanged by default: a subject type that
 declares no access policy keeps the 0.13 room, read by the whole scope.
@@ -65,6 +65,12 @@ declares no access policy keeps the 0.13 room, read by the whole scope.
   lift a verdict's own hide) and answers who may report
   (`can_report: chat.can_report_message`). A host that declared
   `chat_message` itself keeps its own policy.
+- **Notifications** (`stapel_chat.notify`), off by default:
+  `STAPEL_CHAT["NOTIFICATION_TYPES"]` `{mention, reply, new_topic}` name the
+  types to request. `mention_ids` on REST `SendMessageRequest` and the socket
+  `send` frame; replies notify the parent's author; a manager's new topic
+  notifies `ScopeProvider.topic_audience(scope_key, room)` (new, base empty).
+  Readers only, never the sender, never a hidden message.
 - **Fixed:** a room's inbox fan-out went to every participant row, including
   people who had left the scope since their row was created; it now goes to
   current scope members only.

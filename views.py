@@ -780,6 +780,11 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
                     subject_key=subject_key,
                     description=data.description or "",
                 )
+                if not subject_type:
+                    # A topic a manager opened; a subject's room is not news.
+                    from .notify import schedule_topic_notifications
+
+                    schedule_topic_notifications(conv, request.user)
             elif kind == ConversationKind.GROUP:
                 conv = services.create_group(
                     owner=request.user,
@@ -1121,6 +1126,7 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
                 attachments=list(attachments),
                 reply_to=reply_to,
                 client_msg_id=data.client_msg_id or "",
+                mention_ids=list(data.mention_ids or [])[:50],
             )
         except services.InvalidReply:
             return StapelErrorResponse(400, ERR_400_INVALID_REPLY)

@@ -499,6 +499,10 @@ class SendMessageRequest:
         attachments: Render descriptors, or bare CDN ref strings for the
             pre-0.3 form.
         reply_to: Message id being replied to (must be in this conversation).
+        mention_ids: Users this message mentions (≤50). Readers of the
+            conversation among them are notified when the deployment set
+            ``NOTIFICATION_TYPES["mention"]``; the rest are ignored. The
+            body's own rendering of a mention is the client's.
         client_msg_id: Sender-generated idempotency key. Retrying the same
             send with the same id returns the first message instead of
             posting a second one.
@@ -508,6 +512,7 @@ class SendMessageRequest:
     attachments: List[Dict[str, Any]] = field(default_factory=list)
     reply_to: Optional[str] = None
     client_msg_id: str = ""
+    mention_ids: List[str] = field(default_factory=list)
 
 
 @dataclass

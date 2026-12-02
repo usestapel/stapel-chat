@@ -85,6 +85,13 @@ class ScopeProvider:
         answer ``False`` (closed)."""
         return False
 
+    def topic_audience(self, scope_key: str, conversation) -> list:
+        """User ids to notify when a manager opens a topic in ``scope_key``
+        (``NOTIFICATION_TYPES["new_topic"]``). Chat cannot enumerate a
+        scope; the host can. Each id is still filtered through the room's
+        readers. Base answer: nobody."""
+        return []
+
     def holds_capability(self, user, scope_key: str, capability: str) -> bool:
         """Does ``user`` hold ``capability`` in ``scope_key``?
 

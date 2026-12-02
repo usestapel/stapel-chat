@@ -1873,6 +1873,14 @@
           "client_msg_id": {
             "type": "string",
             "description": "Sender-generated idempotency key. Retrying the same"
+          },
+          "mention_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "maxItems": 50
           }
         }
       },

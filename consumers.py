@@ -128,6 +128,15 @@ def _text(payload: dict, key: str) -> str:
     return value.strip()
 
 
+def _mention_ids(payload: dict) -> list:
+    value = payload.get("mention_ids")
+    if value in (None, ""):
+        return []
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise BadField("'mention_ids' must be a list of user id strings")
+    return value[:50]
+
+
 def _uuid(payload: dict, key: str, *, required: bool):
     import uuid
 
@@ -305,6 +314,7 @@ def _do_send(conversation_id, user_id, payload: dict) -> dict | None:
             reply_to=reply_to,
             kind=MessageKind.TEXT,
             client_msg_id=str(payload.get("client_msg_id") or ""),
+            mention_ids=_mention_ids(payload),
         )
     except services.SendRefused:
         return {"code": ERROR_SEND_REFUSED, "message": "message not sent"}

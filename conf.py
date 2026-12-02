@@ -125,6 +125,12 @@ DEFAULTS = {
     # that wants complaints about messages handled somewhere else, or not at
     # all, says so here rather than by uninstalling a dependency.
     "MODERATION_TARGET_TYPE": "chat_message",
+    # Notification types chat requests (stapel_chat.notify), per kind:
+    # `mention` (a message names you in mention_ids), `reply` (somebody
+    # answers your message), `new_topic` (a manager opens a topic; audience
+    # from ScopeProvider.topic_audience). "" = that kind is off — the default,
+    # so a deployment that registered no such type sends nothing.
+    "NOTIFICATION_TYPES": {"mention": "", "reply": "", "new_topic": ""},
     # OPEN subject-type registry (subjects.py). EMPTY builtins: a messaging
     # engine has no subject types of its own, and the one that would go here
     # (`listing`) belongs to whoever owns listings. Merge over builtins, None
