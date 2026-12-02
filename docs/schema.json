@@ -14,7 +14,7 @@
             "name": "anchor",
             "required": false,
             "in": "query",
-            "description": "Anchor value to paginate from (exclusive)",
+            "description": "Opaque anchor from a previous page's next_anchor or prev_anchor (exclusive)",
             "schema": {
               "type": "string"
             }
@@ -772,7 +772,7 @@
             "name": "anchor",
             "required": false,
             "in": "query",
-            "description": "Anchor value to paginate from (exclusive)",
+            "description": "Opaque anchor from a previous page's next_anchor or prev_anchor (exclusive)",
             "schema": {
               "type": "string"
             }
@@ -1290,30 +1290,16 @@
             }
           },
           "next_anchor": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "integer"
-              }
-            ],
+            "type": "string",
             "nullable": true,
             "example": null,
-            "description": "Anchor value for next page. The raw value of the ordering field: a string for a datetime anchor, an integer for a sequence one. Set `anchor_type` on the paginator to narrow this."
+            "description": "Anchor value for next page. Opaque string; pass it back as `anchor` unchanged."
           },
           "prev_anchor": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "integer"
-              }
-            ],
+            "type": "string",
             "nullable": true,
             "example": null,
-            "description": "Anchor value for previous page. The raw value of the ordering field: a string for a datetime anchor, an integer for a sequence one. Set `anchor_type` on the paginator to narrow this."
+            "description": "Anchor value for previous page. Opaque string; pass it back as `anchor` unchanged."
           },
           "has_next": {
             "type": "boolean",

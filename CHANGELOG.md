@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.14.1] — 2026-12-02
+
+Patch. No migration. Carries everything listed under 0.14.0, which was tagged
+but never published.
+
+- `docs/schema.json` and `docs/schema.v2.json` regenerated under stapel-core
+  0.99.8: the anchors of the conversation list and the support queue
+  (`next_anchor` / `prev_anchor`) are declared as an opaque string. The message
+  history anchor (`seq`) is unchanged.
+
 ## [0.14.0] — 2026-12-02
 
 Minor. No migration. REST is unchanged.
