@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.15.1] — 2026-12-02
+
+Patch. Both chat sockets now really close when their access token expires.
+
+### Fixed — an accepted socket outlived its token
+
+The conversation and inbox sockets inherit stapel-realtime's expiry check,
+which never fired: core's JWT middleware delivered socket claims without `exp`
+before stapel-core 0.100.0. A socket opened with a one-hour token stayed open,
+receiving and writing, for as long as the connection held.
+
+- Floors: `stapel-core>=0.100.0` (claims carry `exp`/`iat`) and
+  `stapel-realtime>=0.2.4` (closes 4401 at the next heartbeat tick after
+  `exp`, refuses an expired or `exp`-less token at connect, and closes 4401 on
+  a frame from an expired token without processing it — a `send` after `exp`
+  stores nothing).
+- `tests/test_token_expiry_real_path.py` mints a real token, admits it through
+  core's real middleware over chat's own routing, and covers both sockets, a
+  write after `exp`, the `exp - 1` boundary and a refused reconnect. It fails
+  on core 0.99.8 + realtime 0.2.3 and passes on 0.100.0 + 0.2.4.
+- Contract artifacts regenerated under core 0.100.0: `docs/errors.json` and
+  `docs/llms.txt` gain core's `error.403.delegation_scope`. `docs/wire.json`
+  is unchanged — no frame was added (there is no in-band token refresh).
+
+**Upgrade note.** 4401 mid-socket is now real. Web and mobile clients must
+treat it as "refresh the access token, then reconnect and `hello` with the last
+seen `seq`" (not terminal), and should refresh before `exp` rather than wait
+for the close. A reconnect with the expired token is refused 4401 at the
+handshake. Cookie-mode browsers are re-minted at the handshake from the
+refresh cookie where the deployment allows refresh.
+
 ## [0.15.0] — 2026-12-02
 
 Minor. Existing consumers are unchanged by default: a subject type that

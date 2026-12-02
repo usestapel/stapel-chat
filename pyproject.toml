@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stapel-chat"
-version = "0.15.0"
+version = "0.15.1"
 description = "Conversations, messaging and support chat for the Stapel framework"
 readme = "README.md"
 license = { text = "MIT" }
@@ -32,11 +32,14 @@ dependencies = [
     # the reason this is a floor and not a preference: a deployment running
     # chat's block enforcement against a peer on <=0.44.2 has two halves of
     # the fleet disagreeing about who is verified.
-    "stapel-core>=0.99.3,<1.0",
+    # 0.100.0: the first core whose socket claims carry `exp`, without which
+    # an accepted chat socket never closed when its token expired.
+    "stapel-core>=0.100.0,<1.0",
     # The WebSocket substrate. Not an extra: since 0.3.0 realtime is the
     # canonical path, and chat's stream keys, wire envelope and consumers are
     # all stapel-realtime's. Importing it costs nothing without Channels.
-    "stapel-realtime>=0.2.3,<1.0",
+    # 0.2.4: sockets close 4401 at token expiry and refuse frames after it.
+    "stapel-realtime>=0.2.4,<1.0",
 ]
 
 [project.urls]
@@ -51,10 +54,10 @@ Issues = "https://github.com/usestapel/stapel-chat/issues"
 # deployment without it fails `manage.py check` (stapel_chat.E010/E011) rather
 # than degrading into a polling product. The extra exists because a build that
 # only imports the models or the emit schemas should not pull an ASGI stack.
-realtime = ["stapel-realtime[channels]>=0.2.3,<1.0"]
+realtime = ["stapel-realtime[channels]>=0.2.4,<1.0"]
 # Deprecated alias kept for one release.
-channels = ["stapel-realtime[channels]>=0.2.3,<1.0"]
-all = ["stapel-realtime[channels]>=0.2.3,<1.0"]
+channels = ["stapel-realtime[channels]>=0.2.4,<1.0"]
+all = ["stapel-realtime[channels]>=0.2.4,<1.0"]
 # What the TEST SUITE needs, as opposed to what the package needs. It is a
 # declaration, not a convenience: every sibling any test imports belongs here,
 # and tests/test_test_dependencies.py fails if one is missing. 0.5.0 shipped

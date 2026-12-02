@@ -24,13 +24,13 @@ pip install stapel-chat
 
 | Fact | Value |
 |---|---|
-| Version | `0.15.0` |
+| Version | `0.15.1` |
 | Python | `>=3.11` (3.11, 3.12, 3.13, 3.14) |
 | HTTP operations | 21 |
 | Config axes | 15 |
 | Usage surface | 55 |
 | Extension points | 9 |
-| Error codes | 79 |
+| Error codes | 80 |
 | Fleet dependencies | [`stapel-auth`](https://github.com/usestapel/stapel-auth) (optional) · [`stapel-cdn`](https://github.com/usestapel/stapel-cdn) (optional) · [`stapel-core`](https://github.com/usestapel/stapel-core) · [`stapel-realtime`](https://github.com/usestapel/stapel-realtime) |
 
 ## Documentation
