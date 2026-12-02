@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "chat.message.moved",
+  "description": "A message was moved to another room of the same scope (services.move_message): this id is now a tombstone whose copy is `moved_to` in `target_conversation_id`; the copy itself is announced on chat.message. Carries no body.",
+  "type": "object",
+  "required": [
+    "message_id",
+    "conversation_id",
+    "scope_key",
+    "seq",
+    "rev_seq",
+    "moved_to",
+    "target_conversation_id",
+    "moved_at"
+  ],
+  "properties": {
+    "message_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "conversation_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "conversation_kind": {
+      "type": "string"
+    },
+    "scope_key": {
+      "type": "string"
+    },
+    "sender_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "seq": {
+      "type": "integer"
+    },
+    "rev_seq": {
+      "type": "integer"
+    },
+    "actor_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The moderator; null when a verdict or the host acted."
+    },
+    "moved_to": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "target_conversation_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "moved_at": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

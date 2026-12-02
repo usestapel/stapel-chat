@@ -139,6 +139,10 @@ def message_payload(msg, conv=None, attachments=None) -> dict:
     """
     conversation_id = conv.id if conv is not None else msg.conversation_id
     deleted = msg.deleted_at is not None
+    hidden = msg.hidden_at is not None
+    # A hidden message travels as a tombstone on every shared surface: a
+    # frame is fanned out to every reader and cannot be redacted per reader.
+    redacted = deleted or hidden
     return wire.MESSAGE.build(
         message_id=str(msg.id),
         conversation_id=str(conversation_id),
@@ -146,9 +150,9 @@ def message_payload(msg, conv=None, attachments=None) -> dict:
         seq=msg.seq,
         rev_seq=msg.rev_seq,
         kind=msg.kind,
-        body="" if deleted else msg.body,
+        body="" if redacted else msg.body,
         reply_to=str(msg.reply_to_id) if msg.reply_to_id else None,
-        attachments=[] if deleted else (
+        attachments=[] if redacted else (
             list(attachments) if attachments is not None
             else stored_attachments(msg)
         ),
@@ -158,6 +162,12 @@ def message_payload(msg, conv=None, attachments=None) -> dict:
         deleted=deleted,
         deleted_at=msg.deleted_at.isoformat() if msg.deleted_at else None,
         created_at=msg.created_at.isoformat(),
+        hidden=hidden,
+        hidden_at=msg.hidden_at.isoformat() if msg.hidden_at else None,
+        hidden_by="",
+        hide_reason="",
+        moved_from=str(msg.moved_from_id) if msg.moved_from_id else None,
+        moved_to=str(msg.moved_to_id) if msg.moved_to_id else None,
     )
 
 

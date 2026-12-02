@@ -175,6 +175,35 @@ MESSAGE = Payload(
         Field("deleted", "boolean", "This is a tombstone: purge the local copy of message_id."),
         Field("deleted_at", "string", "When; null while live.", nullable=True, format=DATE_TIME),
         Field("created_at", "string", "Creation time.", format=DATE_TIME),
+        Field(
+            "hidden", "boolean",
+            "Hidden by a moderator or a moderation verdict. On the socket a "
+            "hidden message always arrives with an empty body and no "
+            "attachments (its author and moderators read it over REST); "
+            "unhiding re-delivers it whole.",
+        ),
+        Field("hidden_at", "string", "When it was hidden; null if not.", nullable=True, format=DATE_TIME),
+        Field(
+            "hidden_by", "string",
+            "Always empty on the socket: who hid a message is shown to "
+            "moderators only, over REST, and a frame goes to every reader.",
+        ),
+        Field(
+            "hide_reason", "string",
+            "Always empty on the socket, for the same reason as hidden_by.",
+        ),
+        Field(
+            "moved_from", "string",
+            "Set on a moved message's copy: the id of the original (now a "
+            "tombstone in the room it was moved from). Null otherwise.",
+            nullable=True, format=UUID,
+        ),
+        Field(
+            "moved_to", "string",
+            "Set on the tombstone a moved message leaves behind: the id of "
+            "its copy in the room it was moved to. Null otherwise.",
+            nullable=True, format=UUID,
+        ),
     ),
 )
 

@@ -320,3 +320,29 @@ def _fold_conversation(*, loser, winner) -> None:
         part.save(update_fields=["conversation", "updated_at"])
         winner_user_ids.add(part.user_id)
     loser.delete()
+
+
+@on_action("moderation.completed")
+def handle_moderation_completed(event):
+    """A stapel-moderation verdict about a chat message: rejected hides it,
+    approved/dismissed lift a verdict's hide (``services.apply_verdict``).
+    Other target types are somebody else's. No import of stapel-moderation:
+    without it installed this event simply never arrives."""
+    from . import services
+    from .conf import chat_settings
+
+    payload = event.payload or {}
+    target_type = chat_settings.MODERATION_TARGET_TYPE
+    if not target_type or payload.get("target_type") != target_type:
+        return
+    key = str(payload.get("target_key") or "")
+    decision = str(payload.get("decision") or "")
+    if not key or not decision:
+        logger.warning("moderation.completed with unusable target %r", key)
+        return
+    outcome = services.apply_verdict(
+        target_key=key, decision=decision,
+        reason_code=str(payload.get("reason_code") or ""),
+    )
+    if outcome == "missing":
+        logger.info("moderation.completed for unknown chat message %s", key)

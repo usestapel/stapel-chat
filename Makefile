@@ -134,8 +134,12 @@ PYTHON ?= python3
 # the two an agent gets wrong on its own: that an UNRESOLVED policy is closed
 # (503 on the door, off the list, out of the fan-out — never the scope-wide
 # default), and that a participant row still grants nothing, so every fan-out
-# filters its rows through the policy before an inbox is told.
-LLMS_BUDGET ?= 8600
+# filters its rows through the policy before an inbox is told. And by 600 more
+# for message moderation in the same release: the line an agent cannot infer
+# is that a hidden message is redacted on every SHARED surface (frames,
+# replay, inbox line, search, events) for everyone, author included, and
+# readable whole only over REST by its author and the scope's moderators.
+LLMS_BUDGET ?= 9200
 
 .PHONY: contract contract-check
 

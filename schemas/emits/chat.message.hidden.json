@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "chat.message.hidden",
+  "description": "A message was hidden by moderation (services.hide_message): its content is kept for its author and the scope's moderators, and every shared surface now carries it as a tombstone. Carries no body. `source` is moderator or verdict; `reason` is the moderator's note or the verdict's reason code.",
+  "type": "object",
+  "required": [
+    "message_id",
+    "conversation_id",
+    "scope_key",
+    "seq",
+    "rev_seq",
+    "hidden_at",
+    "source"
+  ],
+  "properties": {
+    "message_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "conversation_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "conversation_kind": {
+      "type": "string"
+    },
+    "scope_key": {
+      "type": "string"
+    },
+    "sender_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "seq": {
+      "type": "integer"
+    },
+    "rev_seq": {
+      "type": "integer"
+    },
+    "actor_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The moderator; null when a verdict or the host acted."
+    },
+    "hidden_at": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "moderator",
+        "verdict"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

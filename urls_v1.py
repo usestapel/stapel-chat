@@ -14,15 +14,18 @@ from .views import (
     ClearConversationView,
     ConversationDetailView,
     ConversationListCreateView,
+    HideMessageView,
     MarkReadView,
     MessageAttachmentView,
     MessageDetailView,
     MessageListCreateView,
+    MoveMessageView,
     RejoinConversationView,
     SupportAssignView,
     SupportQueueView,
     SupportReopenView,
     SupportResolveView,
+    UnhideMessageView,
 )
 
 urlpatterns = [
@@ -45,6 +48,21 @@ urlpatterns = [
         "conversations/<uuid:conversation_id>/messages/<uuid:message_id>",
         MessageDetailView.as_view(),
         name="chat-message-detail",
+    ),
+    path(
+        "conversations/<uuid:conversation_id>/messages/<uuid:message_id>/hide",
+        HideMessageView.as_view(),
+        name="chat-message-hide",
+    ),
+    path(
+        "conversations/<uuid:conversation_id>/messages/<uuid:message_id>/unhide",
+        UnhideMessageView.as_view(),
+        name="chat-message-unhide",
+    ),
+    path(
+        "conversations/<uuid:conversation_id>/messages/<uuid:message_id>/move",
+        MoveMessageView.as_view(),
+        name="chat-message-move",
     ),
     path(
         "conversations/<uuid:conversation_id>/messages/<uuid:message_id>"

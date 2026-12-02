@@ -120,6 +120,24 @@ def moderation_content(payload):
     return services.moderation_content(payload["message_id"])
 
 
+@function("chat.can_report_message", schema=_schema("chat.can_report_message"))
+def can_report_message(payload):
+    """stapel-moderation's ``can_report`` for the chat message target.
+
+    Input: ``{"reporter_id", "target_type", "target_key"}``. Output:
+    ``{"allowed": bool}`` — only a reader of the message's conversation, about
+    a live message somebody else wrote.
+    """
+    from . import services
+
+    return {
+        "allowed": services.can_report_message(
+            reporter_id=payload.get("reporter_id"),
+            message_key=str(payload.get("target_key") or ""),
+        )
+    }
+
+
 @function(
     "chat.conversation_participants",
     schema=_schema("chat.conversation_participants"),

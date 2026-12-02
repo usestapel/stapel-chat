@@ -553,6 +553,87 @@ def _update_room_bare(call):
     return call(client_for(owner), params={"conversation_id": room.id}, data={})
 
 
+def _room_with_line(owner, title="General"):
+    from stapel_chat import services
+
+    room = services.create_room(scope_key="", title=title, creator=owner)
+    return room, say(room, owner, "a line to moderate")
+
+
+@recipe("POST", "/conversations/{conversation_id}/messages/{message_id}/hide")
+def _hide(call):
+    """A moderator's view of a hidden message: the original body, who hid
+    it and why — every moderation field populated."""
+    owner = make_user()
+    room, msg = _room_with_line(owner)
+    return call(
+        client_for(owner),
+        params={"conversation_id": room.id, "message_id": msg.id},
+        data={"reason": "spam"},
+    )
+
+
+@recipe("POST", "/conversations/{conversation_id}/messages/{message_id}/unhide")
+def _unhide(call):
+    from stapel_chat import services
+
+    owner = make_user()
+    room, msg = _room_with_line(owner)
+    services.hide_message(message=msg, actor=owner, reason="spam")
+    return call(
+        client_for(owner), params={"conversation_id": room.id, "message_id": msg.id}
+    )
+
+
+@recipe("POST", "/conversations/{conversation_id}/messages/{message_id}/move", code=201)
+def _move(call):
+    """The copy in the target room: ``moved_from`` set, ``reply_to`` null."""
+    from stapel_chat import services
+
+    owner = make_user()
+    room, msg = _room_with_line(owner)
+    target = services.create_room(scope_key="", title="Roads", creator=owner)
+    return call(
+        client_for(owner),
+        params={"conversation_id": room.id, "message_id": msg.id},
+        data={"conversation_id": str(target.id)},
+    )
+
+
+@empty_state("POST", "/conversations/{conversation_id}/messages/{message_id}/hide")
+def _hide_bare(call):
+    """Hidden with no reason: blank reason, no attachments."""
+    owner = make_user()
+    room, msg = _room_with_line(owner)
+    return call(
+        client_for(owner), params={"conversation_id": room.id, "message_id": msg.id}, data={}
+    )
+
+
+@empty_state("POST", "/conversations/{conversation_id}/messages/{message_id}/unhide")
+def _unhide_never_hidden(call):
+    """Unhiding a message nobody hid: every moderation field null."""
+    owner = make_user()
+    room, msg = _room_with_line(owner)
+    return call(
+        client_for(owner), params={"conversation_id": room.id, "message_id": msg.id}
+    )
+
+
+@empty_state("POST", "/conversations/{conversation_id}/messages/{message_id}/move", code=201)
+def _move_bare(call):
+    from stapel_chat import services
+
+    owner = make_user()
+    room, msg = _room_with_line(owner)
+    target = services.create_room(scope_key="", creator=owner)
+    return call(
+        client_for(owner),
+        params={"conversation_id": room.id, "message_id": msg.id},
+        data={"conversation_id": str(target.id)},
+    )
+
+
 @recipe("PATCH", "/conversations/{conversation_id}/messages/{message_id}")
 def _edit(call):
     owner, _other, conv = direct()

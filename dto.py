@@ -166,6 +166,15 @@ class MessageResponse:
         edited_at: When it was changed (null if never).
         deleted: Whether this is a tombstone.
         deleted_at: When it was deleted (null if live).
+        hidden: Hidden by moderation. Its author and the scope's moderators
+            still get ``body`` and ``attachments``; everyone else gets them
+            empty (the tombstone shape, ``deleted`` stays false).
+        hidden_at: When it was hidden (null if not).
+        hidden_by: The moderator who hid it — moderators only, else empty
+            (empty too when a verdict hid it).
+        hide_reason: Why — moderators only, else blank.
+        moved_to: On the tombstone a moved message leaves: its copy's id.
+        moved_from: On the copy: the original's id.
         created_at: Creation time (tz-aware ISO 8601).
     """
 
@@ -184,6 +193,12 @@ class MessageResponse:
     edited_at: Optional[datetime] = None
     deleted: bool = False
     deleted_at: Optional[datetime] = None
+    hidden: bool = False
+    hidden_at: Optional[datetime] = None
+    hidden_by: str = ""
+    hide_reason: str = ""
+    moved_to: Optional[str] = None
+    moved_from: Optional[str] = None
 
 
 @dataclass
@@ -254,10 +269,11 @@ class LastMessageResponse:
             a reader is worse than printing nothing. ``kind`` says which case
             it is, so a client renders its own phrase rather than guessing.
             ``last_message`` itself is null only for a thread with no messages.
-        preview_reason: Which of the three ``null`` cases this is, or
+        preview_reason: Which of the ``null`` cases this is, or
             ``null`` when ``body_preview`` has words. ``"deleted"`` for a
             tombstone, ``"attachment"`` for a body-less message that carries
-            attachments, ``"system"`` for a system marker with no label. A
+            attachments, ``"system"`` for a system marker with no label,
+            ``"hidden"`` for a message hidden by moderation (0.15). A
             client that wants to say "Message deleted" rather than the
             "Attachment" it defaults to (right for the common case, wrong —
             and never "deleted" — for the other) reads this instead of
@@ -492,6 +508,24 @@ class SendMessageRequest:
     attachments: List[Dict[str, Any]] = field(default_factory=list)
     reply_to: Optional[str] = None
     client_msg_id: str = ""
+
+
+@dataclass
+class HideMessageRequest:
+    """Hide a message (moderators). ``reason`` is shown to moderators only."""
+
+    reason: str = ""
+
+
+@dataclass
+class MoveMessageRequest:
+    """Move a message to another room of the same scope (moderators).
+
+    Attributes:
+        conversation_id: The target room.
+    """
+
+    conversation_id: str
 
 
 @dataclass

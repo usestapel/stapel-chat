@@ -46,6 +46,25 @@ declares no access policy keeps the 0.13 room, read by the whole scope.
 - Event `chat.conversation.updated` (`changed: {field: [before, after]}`);
   socket signals `chat.room.updated` (room stream) and
   `chat.inbox.room_updated` (inbox), in `docs/wire.json`.
+- **Message moderation.** Hide keeping the original (`POST
+  …/messages/{id}/hide` `{reason}`, `…/unhide`): the author and the scope's
+  moderators (`ScopeProvider.can_moderate`, new) still read it over REST;
+  every shared surface — socket frames, replay, inbox line, search, unread,
+  events — carries it as a tombstone with `hidden: true`. Move (`POST
+  …/messages/{id}/move` `{conversation_id}`): a linked copy in another room of
+  the same scope keeping sender, body, attachments and `created_at`, and a
+  tombstone with `moved_to` here. Migration `0011_message_moderation`
+  (additive). New message fields on REST and the socket: `hidden`,
+  `hidden_at`, `hidden_by` / `hide_reason` (moderators only, empty
+  otherwise), `moved_to`, `moved_from`; `preview_reason: "hidden"`. Errors
+  `error.403.chat_not_moderator`, `error.403.chat_message_hidden`,
+  `error.400.chat_move_refused`; socket error `hidden`. Events
+  `chat.message.hidden`, `chat.message.unhidden`, `chat.message.moved`.
+- The `chat_message` moderation target now consumes verdicts
+  (`verdict_event: moderation.completed`: rejected hides, approved/dismissed
+  lift a verdict's own hide) and answers who may report
+  (`can_report: chat.can_report_message`). A host that declared
+  `chat_message` itself keeps its own policy.
 - **Fixed:** a room's inbox fan-out went to every participant row, including
   people who had left the scope since their row was created; it now goes to
   current scope members only.

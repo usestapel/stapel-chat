@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "chat.can_report_message",
+  "description": "stapel-moderation's `can_report` callback for the chat message target type: may this reporter file a report about this message? Only a reader of the message's conversation (a participant, or a reader of the room under its access policy), about a live message somebody else wrote. A guest (null reporter), a tombstone, a system line and one's own message answer false. Response: {\"allowed\": bool}.",
+  "type": "object",
+  "required": ["target_key"],
+  "properties": {
+    "reporter_id": { "type": ["string", "null"] },
+    "target_type": { "type": "string" },
+    "target_key": { "type": "string", "description": "A bare message id or `<conversation_id>:<message_id>`." }
+  },
+  "additionalProperties": true
+}

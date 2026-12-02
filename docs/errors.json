@@ -120,6 +120,14 @@
     "owner": "stapel_chat"
   },
   {
+    "code": "error.400.chat_move_refused",
+    "status": 400,
+    "params": [],
+    "remediation": "fix_input",
+    "en": "This message cannot be moved there",
+    "owner": "stapel_chat"
+  },
+  {
     "code": "error.400.chat_not_a_room",
     "status": 400,
     "params": [],
@@ -363,11 +371,27 @@
     "owner": "stapel_chat"
   },
   {
+    "code": "error.403.chat_message_hidden",
+    "status": 403,
+    "params": [],
+    "remediation": "retry",
+    "en": "This message was hidden by a moderator and cannot be edited",
+    "owner": "stapel_chat"
+  },
+  {
     "code": "error.403.chat_not_author",
     "status": 403,
     "params": [],
     "remediation": "retry",
     "en": "Only the author may edit or delete this message",
+    "owner": "stapel_chat"
+  },
+  {
+    "code": "error.403.chat_not_moderator",
+    "status": 403,
+    "params": [],
+    "remediation": "retry",
+    "en": "You do not moderate this conversation",
     "owner": "stapel_chat"
   },
   {

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "chat.message.unhidden",
+  "description": "A hide was lifted (services.unhide_message): the message is re-delivered whole. Carries no body.",
+  "type": "object",
+  "required": [
+    "message_id",
+    "conversation_id",
+    "scope_key",
+    "seq",
+    "rev_seq",
+    "source"
+  ],
+  "properties": {
+    "message_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "conversation_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "conversation_kind": {
+      "type": "string"
+    },
+    "scope_key": {
+      "type": "string"
+    },
+    "sender_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "seq": {
+      "type": "integer"
+    },
+    "rev_seq": {
+      "type": "integer"
+    },
+    "actor_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The moderator; null when a verdict or the host acted."
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "moderator",
+        "verdict"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

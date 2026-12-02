@@ -328,6 +328,38 @@ async def _drive():
     await _until(a_inbox, realtime.SIGNAL_INBOX_ROOM_UPDATED)
     await a_room.send("send", {"body": "too late", "client_msg_id": "c-closed"})
     assert (await _until(a_room, rt.ERROR)).payload["code"] == "room_closed"
+
+    # A message moved out of the conversation the socket watches: the
+    # tombstone it leaves names its copy; then a hidden one, and its author's
+    # refused edit.
+    other_room = await database_sync_to_async(services.create_room)(
+        scope_key="", title="Elsewhere", creator=a
+    )
+    line = await database_sync_to_async(services.post_message)(
+        conversation=conv, sender=a, body="wrong thread"
+    )
+    await _until(a_conv, rt.LIVE)
+    conv_room = await database_sync_to_async(services.create_room)(
+        scope_key="", title="Source", creator=a
+    )
+    src = await _open(ChatConsumer, a, conv_room.id)
+    await _hello(src, 0)
+    moved = await database_sync_to_async(services.post_message)(
+        conversation=conv_room, sender=a, body="move me"
+    )
+    await _until(src, rt.LIVE)
+    await database_sync_to_async(services.move_message)(
+        message=moved, target=other_room, actor=a
+    )
+    tomb = await _until(src, rt.LIVE)
+    assert tomb.payload["moved_to"]
+    await database_sync_to_async(services.hide_message)(message=line, actor=a)
+    hidden = await _until(a_conv, rt.LIVE)
+    assert hidden.payload["hidden"] is True and hidden.payload["body"] == ""
+    await a_conv.send("edit", {"message_id": str(line.pk), "body": "clean"})
+    assert (await _until(a_conv, rt.ERROR)).payload["code"] == "hidden"
+    await src.drain(timeout=0.3)
+    await src.close()
     await a_room.drain(timeout=0.3)
     await a_room.close()
 

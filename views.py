@@ -6,6 +6,7 @@ see and what ``scope_key`` a new conversation gets. History and conversation
 lists are anchor-paginated (core ``AnchorPagination``): message history anchors
 on ``seq`` — the canonical anchor case — and supports both directions.
 """
+from django.core.exceptions import ValidationError
 from django.http import HttpResponseRedirect
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import permissions, status
@@ -71,6 +72,9 @@ from .errors import (
     ERR_403_ROOM_CLOSED,
     ERR_400_NOT_A_ROOM,
     ERR_400_INVALID_ROOM_STATE,
+    ERR_403_NOT_MODERATOR,
+    ERR_403_MESSAGE_HIDDEN,
+    ERR_400_MOVE_REFUSED,
     ERR_409_ALREADY_ASSIGNED,
     ERR_503_ACCESS_UNAVAILABLE,
     ERR_503_BLOCKS_UNAVAILABLE,
@@ -97,6 +101,8 @@ from .serializers import (
     MessageResponseSerializer,
     SendMessageRequestSerializer,
     UpdateRoomRequestSerializer,
+    HideMessageRequestSerializer,
+    MoveMessageRequestSerializer,
 )
 
 _VALID_KINDS = {c.value for c in ConversationKind}
@@ -198,15 +204,27 @@ def attachment_to_dto(raw: dict) -> AttachmentResponse:
     )
 
 
-def message_to_dto(msg: Message, attachments=None) -> MessageResponse:
+def message_to_dto(
+    msg: Message, attachments=None, *, viewer=None, moderator: bool = False
+) -> MessageResponse:
     """A message, or its tombstone — the deleted row is returned, not hidden.
 
     Filtering tombstones out of history would defeat their only purpose: a
     client cache learns which id to purge by seeing that id come back
     stripped, and an id that stops arriving is an id nobody can purge.
+
+    A HIDDEN message is redacted for ``viewer`` unless they wrote it or
+    ``moderator`` (the scope provider's ``can_moderate``) is true; who hid it
+    and why is shown to moderators only. No ``viewer`` = redacted.
     """
     deleted = msg.deleted_at is not None
-    if attachments is None and not deleted:
+    hidden = msg.hidden_at is not None
+    reveal = not hidden or moderator or (
+        viewer is not None and msg.sender_id is not None
+        and str(msg.sender_id) == str(viewer.pk)
+    )
+    redacted = deleted or not reveal
+    if attachments is None and not redacted:
         # URLs are never read from the row: they are resolved for this read.
         attachments = resolve_messages([msg])[str(msg.pk)]
     return MessageResponse(
@@ -215,18 +233,24 @@ def message_to_dto(msg: Message, attachments=None) -> MessageResponse:
         seq=msg.seq,
         rev_seq=msg.rev_seq,
         kind=msg.kind,
-        body="" if deleted else msg.body,
+        body="" if redacted else msg.body,
         created_at=msg.created_at,
         sender_id=str(msg.sender_id) if msg.sender_id else None,
         reply_to=str(msg.reply_to_id) if msg.reply_to_id else None,
         attachments=(
-            [] if deleted else [attachment_to_dto(a) for a in (attachments or [])]
+            [] if redacted else [attachment_to_dto(a) for a in (attachments or [])]
         ),
         client_msg_id=msg.client_msg_id or None,
         edited=msg.edited_at is not None,
         edited_at=msg.edited_at,
-        deleted=deleted,
+        deleted=msg.deleted_at is not None,
         deleted_at=msg.deleted_at,
+        hidden=hidden,
+        hidden_at=msg.hidden_at,
+        hidden_by=str(msg.hidden_by_id) if (moderator and msg.hidden_by_id) else "",
+        hide_reason=msg.hide_reason if moderator else "",
+        moved_to=str(msg.moved_to_id) if msg.moved_to_id else None,
+        moved_from=str(msg.moved_from_id) if msg.moved_from_id else None,
     )
 
 
@@ -282,6 +306,7 @@ def last_message_to_dto(
         kind = conv.last_message_kind
         body = conv.last_message_body
         deleted_at = conv.last_message_deleted_at
+        hidden = getattr(conv, "last_message_hidden_at", None) is not None
         sender_id = conv.last_message_sender_id
         created_at = conv.last_message_created_at
         attachments = conv.last_message_attachments
@@ -295,13 +320,16 @@ def last_message_to_dto(
         if msg is None:
             return None
         seq, kind, body = msg.seq, msg.kind, msg.body
+        hidden = msg.hidden_at is not None
         deleted_at, sender_id, created_at = (
             msg.deleted_at,
             msg.sender_id,
             msg.created_at,
         )
         attachments = msg.attachments
-    deleted = deleted_at is not None
+    # A hidden last line draws like a tombstone for every viewer: the list is
+    # not where an author or a moderator reads a hidden message.
+    deleted = deleted_at is not None or hidden
     attachment_types, attachment_count = services.last_line_attachments(
         attachments=attachments, deleted=deleted
     )
@@ -318,6 +346,7 @@ def last_message_to_dto(
             body=body or "",
             deleted=deleted,
             has_attachments=bool(attachments),
+            hidden=hidden and deleted_at is None,
         ),
         attachment_types=list(attachment_types),
         attachment_count=attachment_count,
@@ -1044,8 +1073,14 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
         # Every attachment URL on the page in one batched describe, granted
         # only after the participant check above.
         resolved = resolve_messages(page)
+        moderator = services.can_moderate(request.user, conv.scope_key)
         items = [
-            response_cls(message_to_dto(m, resolved[str(m.pk)])).data for m in page
+            response_cls(
+                message_to_dto(
+                    m, resolved[str(m.pk)], viewer=request.user, moderator=moderator
+                )
+            ).data
+            for m in page
         ]
         return paginator.get_paginated_response(items)
 
@@ -1121,7 +1156,8 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
             )
         response_cls = self.get_response_serializer_class()
         return StapelResponse(
-            response_cls(message_to_dto(msg)), status=status.HTTP_201_CREATED
+            response_cls(message_to_dto(msg, viewer=request.user)),
+            status=status.HTTP_201_CREATED
         )
 
 
@@ -1186,12 +1222,14 @@ class MessageDetailView(SerializerSeamMixin, APIView):
             return StapelErrorResponse(403, ERR_403_WRITE_FORBIDDEN)
         except services.RoomClosed:
             return StapelErrorResponse(403, ERR_403_ROOM_CLOSED)
+        except services.MessageHidden:
+            return StapelErrorResponse(403, ERR_403_MESSAGE_HIDDEN)
         except services.MessageGone:
             return StapelErrorResponse(400, ERR_400_MESSAGE_DELETED)
         except services.NotEditable:
             return StapelErrorResponse(400, ERR_400_NOT_EDITABLE)
         response_cls = self.get_response_serializer_class()
-        return StapelResponse(response_cls(message_to_dto(msg)))
+        return StapelResponse(response_cls(message_to_dto(msg, viewer=request.user)))
 
     @extend_schema(request=None, responses={200: MessageResponseSerializer})
     def delete(self, request, conversation_id, message_id):  # noqa: R007
@@ -1205,7 +1243,112 @@ class MessageDetailView(SerializerSeamMixin, APIView):
         except services.RoomClosed:
             return StapelErrorResponse(403, ERR_403_ROOM_CLOSED)
         response_cls = self.get_response_serializer_class()
-        return StapelResponse(response_cls(message_to_dto(msg)))
+        return StapelResponse(response_cls(message_to_dto(msg, viewer=request.user)))
+
+
+class _ModerationView(SerializerSeamMixin, APIView):
+    """Shared loading for the moderator's message actions."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    response_serializer_class = MessageResponseSerializer
+
+    def _load(self, request, conversation_id, message_id):
+        conv = _get_conversation(request, conversation_id)
+        if conv is None:
+            return None, StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
+        _participant, denied = _gate(conv, request.user)
+        if denied is not None:
+            return None, denied
+        if not services.can_moderate(request.user, conv.scope_key):
+            return None, StapelErrorResponse(403, ERR_403_NOT_MODERATOR)
+        msg = Message.objects.filter(pk=message_id, conversation=conv).first()
+        if msg is None:
+            return None, StapelErrorResponse(404, ERR_404_MESSAGE_NOT_FOUND)
+        return msg, None
+
+    def _answer(self, request, msg):
+        response_cls = self.get_response_serializer_class()
+        return StapelResponse(
+            response_cls(message_to_dto(msg, viewer=request.user, moderator=True))
+        )
+
+
+@extend_schema(tags=["Chat"])
+class HideMessageView(_ModerationView):
+    """Hide a message, keeping its content (``ScopeProvider.can_moderate``).
+
+    Every shared surface then carries it as a tombstone (``hidden: true``,
+    empty body): socket frames and replay, the inbox line, search, unread.
+    Its author and moderators still read it here. Idempotent."""
+
+    request_serializer_class = HideMessageRequestSerializer
+
+    @extend_schema(
+        request=HideMessageRequestSerializer,
+        responses={200: MessageResponseSerializer},
+    )
+    def post(self, request, conversation_id, message_id):  # noqa: R007
+        msg, err = self._load(request, conversation_id, message_id)
+        if err is not None:
+            return err
+        ser = HideMessageRequestSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        msg = services.hide_message(
+            message=msg, actor=request.user, reason=ser.validated_data.reason or ""
+        )
+        return self._answer(request, msg)
+
+
+@extend_schema(tags=["Chat"])
+class UnhideMessageView(_ModerationView):
+    """Lift a hide (moderators): re-delivered whole to every reader."""
+
+    @extend_schema(request=None, responses={200: MessageResponseSerializer})
+    def post(self, request, conversation_id, message_id):  # noqa: R007
+        msg, err = self._load(request, conversation_id, message_id)
+        if err is not None:
+            return err
+        msg = services.unhide_message(message=msg, actor=request.user)
+        return self._answer(request, msg)
+
+
+@extend_schema(tags=["Chat"])
+class MoveMessageView(_ModerationView):
+    """Move a message to another room of the same scope (moderators of that
+    scope who read both rooms). Answers ``201`` with the COPY; the original
+    becomes a tombstone whose ``moved_to`` names it. See
+    ``services.move_message`` for what moves and what does not."""
+
+    request_serializer_class = MoveMessageRequestSerializer
+
+    @extend_schema(
+        request=MoveMessageRequestSerializer,
+        responses={201: MessageResponseSerializer},
+    )
+    def post(self, request, conversation_id, message_id):  # noqa: R007
+        msg, err = self._load(request, conversation_id, message_id)
+        if err is not None:
+            return err
+        ser = MoveMessageRequestSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        try:
+            target = _get_conversation(request, ser.validated_data.conversation_id)
+        except (ValidationError, ValueError):
+            target = None
+        if target is None:
+            return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
+        _p, denied = _gate(target, request.user)
+        if denied is not None:
+            return denied
+        try:
+            copy = services.move_message(message=msg, target=target, actor=request.user)
+        except services.MoveRefused:
+            return StapelErrorResponse(400, ERR_400_MOVE_REFUSED)
+        response_cls = self.get_response_serializer_class()
+        return StapelResponse(
+            response_cls(message_to_dto(copy, viewer=request.user, moderator=True)),
+            status=status.HTTP_201_CREATED,
+        )
 
 
 def _open_url(attachment: dict):
@@ -1259,6 +1402,10 @@ class MessageAttachmentView(SerializerSeamMixin, APIView):
         if msg is None:
             return StapelErrorResponse(404, ERR_404_MESSAGE_NOT_FOUND)
         if msg.deleted_at is not None or index >= len(msg.attachments or []):
+            return StapelErrorResponse(404, ERR_404_ATTACHMENT_NOT_FOUND)
+        if msg.hidden_at is not None and not services.may_read_hidden(
+            msg, request.user
+        ):
             return StapelErrorResponse(404, ERR_404_ATTACHMENT_NOT_FOUND)
         href = attachment_href(conv.id, msg.pk, index)
         attachment = next(

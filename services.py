@@ -226,6 +226,19 @@ class MessageNotFound(LookupError):
     """
 
 
+class MessageHidden(ChatError):
+    """The message is hidden by moderation: its author may not edit it."""
+
+
+class NotModerator(ChatError):
+    """The caller does not moderate this scope."""
+
+
+class MoveRefused(ChatError):
+    """A move the rules refuse: another scope, not a room, a system line,
+    a tombstone, a hidden message, or a closed target."""
+
+
 class NotEditable(ChatError):
     """A system line, or a message past its EDIT_WINDOW_S."""
 
@@ -1472,6 +1485,8 @@ def edit_message(*, message: Message, editor, body: str) -> Message:
 
     if message.deleted_at is not None:
         raise MessageGone("this message has been deleted")
+    if message.hidden_at is not None:
+        raise MessageHidden()
     if message.kind != MessageKind.TEXT:
         raise NotEditable("system lines are not editable")
     if message.sender_id is None or str(message.sender_id) != str(editor.pk):
@@ -1694,7 +1709,7 @@ def unread_count(*, conversation: Conversation, participant: ConversationPartici
             ),
             cleared_at=participant.cleared_at,
         )
-        .filter(sender__isnull=False, deleted_at__isnull=True)
+        .filter(sender__isnull=False, deleted_at__isnull=True, hidden_at__isnull=True)
         .exclude(sender_id=participant.user_id)
         .count()
     )
@@ -1728,6 +1743,7 @@ def _unread_rows(*, viewer):
         created_at__gt=OuterRef("viewer_cleared_at"),
         sender__isnull=False,
         deleted_at__isnull=True,
+        hidden_at__isnull=True,
     ).exclude(sender_id=viewer.pk)
 
 
@@ -1824,7 +1840,8 @@ def drawn_last_line(*, kind: str, body: str, deleted: bool) -> str | None:
 
 
 def last_line_reason(
-    *, kind: str, body: str, deleted: bool, has_attachments: bool
+    *, kind: str, body: str, deleted: bool, has_attachments: bool,
+    hidden: bool = False,
 ) -> str | None:
     """Why :func:`drawn_last_line` returned ``None`` for this message.
 
@@ -1835,6 +1852,8 @@ def last_line_reason(
     wrong (and worse, never "deleted") for the other. This names which one:
 
     - ``"deleted"``: a tombstone — the withdrawn body is never drawn.
+    - ``"hidden"``: hidden by moderation — drawn like a tombstone for
+      everyone, its author included (the list is not a per-viewer surface).
     - ``"attachment"``: no body, but the message carries attachments — the
       bubble is the picture, not a line of text.
     - ``"system"``: a system marker with no label
@@ -1847,6 +1866,8 @@ def last_line_reason(
     the API (``post_message`` refuses it), so that shape falls through to
     ``None`` rather than inventing a fourth reason for it.
     """
+    if hidden:
+        return "hidden"
     if deleted:
         return "deleted"
     if kind == MessageKind.SYSTEM:
@@ -1944,6 +1965,7 @@ def _last_line_q(*, needle: str) -> Q:
     matches = Q(
         last_message_sender_id__isnull=False,
         last_message_deleted_at__isnull=True,
+        last_message_hidden_at__isnull=True,
         last_message_body__icontains=needle,
     )
     lowered = needle.lower()
@@ -2021,6 +2043,7 @@ def with_last_message(qs, *, viewer=None):
         last_message_kind=Subquery(last.values("kind")[:1]),
         last_message_body=Subquery(last.values("body")[:1]),
         last_message_deleted_at=Subquery(last.values("deleted_at")[:1]),
+        last_message_hidden_at=Subquery(last.values("hidden_at")[:1]),
         last_message_sender_id=Subquery(
             last.values("sender_id")[:1], output_field=sender_pk
         ),
@@ -2376,7 +2399,74 @@ def moderation_content(message_id) -> dict:
         "seq": message.seq,
         "edited": message.edited_at is not None,
         "created_at": message.created_at.isoformat(),
+        # Hidden content is still served: the moderator deciding about it is
+        # exactly who must read it.
+        "hidden": message.hidden_at is not None,
     }
+
+
+def can_report_message(*, reporter_id, message_key) -> bool:
+    """May ``reporter_id`` report this message? Only somebody who can read
+    it where it is: a reader of its conversation (room access included),
+    about a live, non-system message somebody else wrote. Guests never."""
+    from django.contrib.auth import get_user_model
+
+    if not reporter_id:
+        return False
+    conversation_id, key = _split_message_key(message_key)
+    try:
+        message = Message.objects.select_related("conversation").filter(pk=key).first()
+        user = get_user_model().objects.filter(pk=reporter_id).first()
+    except (ValueError, ValidationError):
+        return False
+    if message is None or user is None or message.deleted_at is not None:
+        return False
+    if conversation_id and str(message.conversation_id) != conversation_id:
+        return False
+    if message.sender_id is None or str(message.sender_id) == str(user.pk):
+        return False
+    from .access import AccessUnavailable
+
+    conv = message.conversation
+    try:
+        if is_room(conv):
+            room_participant(conv, user)
+        elif not ConversationParticipant.objects.filter(
+            conversation=conv, user=user, left_at__isnull=True
+        ).exists():
+            return False
+    except (NotScopeMember, AccessUnavailable):
+        return False
+    return True
+
+
+def apply_verdict(*, target_key: str, decision: str, reason_code: str = "") -> str:
+    """Act on a stapel-moderation verdict about a chat message.
+
+    ``rejected`` hides the message (source ``verdict``, the reason code as
+    the reason); ``approved`` / ``dismissed`` lift a hide only a verdict put
+    there — a moderator's own hide is theirs to lift. ``needs_review`` does
+    nothing. Returns what happened: ``hidden`` / ``unhidden`` / ``noop`` /
+    ``missing``.
+    """
+    _conversation_id, key = _split_message_key(target_key)
+    try:
+        message = Message.objects.select_related("conversation").filter(pk=key).first()
+    except (ValueError, ValidationError):
+        message = None
+    if message is None:
+        return "missing"
+    if decision == "rejected":
+        if message.hidden_at is not None or message.deleted_at is not None:
+            return "noop"
+        hide_message(message=message, reason=reason_code, source=HIDE_SOURCE_VERDICT)
+        return "hidden"
+    if decision in ("approved", "dismissed"):
+        if message.hidden_at is None or message.hide_source != HIDE_SOURCE_VERDICT:
+            return "noop"
+        unhide_message(message=message, source=HIDE_SOURCE_VERDICT)
+        return "unhidden"
+    return "noop"
 
 
 # ── Reads other modules need (comm) ─────────────────────────────────────
@@ -2498,3 +2588,196 @@ def subject_cards_for(conversations, resolved=None) -> dict:
         for c in conversations
         if (c.subject_type, c.subject_key) in known
     }
+
+
+# ── Moderation: hide, unhide, move ───────────────────────────────────────
+
+#: ``Message.hide_source`` values.
+HIDE_SOURCE_MODERATOR = "moderator"
+HIDE_SOURCE_VERDICT = "verdict"
+
+
+def can_moderate(user, scope_key: str) -> bool:
+    """Does ``user`` moderate messages in ``scope_key``? (scope provider)."""
+    from .scope import get_scope_provider
+
+    if user is None or not getattr(user, "is_authenticated", False):
+        return False
+    return bool(get_scope_provider().can_moderate(user, scope_key))
+
+
+def may_read_hidden(message: Message, user) -> bool:
+    """The author and the scope's moderators read a hidden message."""
+    if user is None:
+        return False
+    if message.sender_id is not None and str(message.sender_id) == str(user.pk):
+        return True
+    return can_moderate(user, message.conversation.scope_key)
+
+
+def _rejournal(message: Message, fields: list, emit, event: str, extra: dict):
+    """Save ``fields`` under a fresh ``rev_seq`` and emit ``event``. Called
+    only inside its callers' ``mutate_and_emit()`` block (``emit`` is that
+    block's), so the row and the outbox row commit together."""
+    conv, rev = _allocate_seq(message.conversation_id)
+    message.rev_seq = rev
+    message.save(update_fields=[*fields, "rev_seq"])
+    emit(  # emit-check: ok — `emit` is the caller's mutate_and_emit() handle
+        event,
+        {
+            "message_id": str(message.id),
+            "conversation_id": str(conv.id),
+            "conversation_kind": conv.kind,
+            "scope_key": conv.scope_key,
+            "sender_id": str(message.sender_id) if message.sender_id else None,
+            "seq": message.seq,
+            "rev_seq": message.rev_seq,
+            **extra,
+        },
+        key=str(conv.pk),
+    )
+    _schedule_fanout(message, conv)
+    return conv
+
+
+def hide_message(
+    *, message: Message, actor=None, reason: str = "",
+    source: str = HIDE_SOURCE_MODERATOR,
+) -> Message:
+    """Hide a message, keeping its content.
+
+    The row keeps ``body`` and ``attachments``; ``hidden_at`` /
+    ``hidden_by`` / ``hide_reason`` / ``hide_source`` are stamped and the
+    row is re-journaled under a fresh ``rev_seq`` — so every open socket and
+    every replay receives it in the tombstone shape (``hidden: true``, empty
+    body, no attachments), the inbox line and search stop drawing it, and
+    unread counts drop it. Over REST its author and the scope's moderators
+    still read it whole. Idempotent: hiding a hidden message changes nothing.
+    Authority is the caller's (the view asks :func:`can_moderate`; a
+    verdict is its own authority). Emits ``chat.message.hidden``.
+    """
+    with mutate_and_emit() as emit:
+        # The caller's instance may be stale (a verdict and a moderator can
+        # race); decide on the row as it is under the lock.
+        message = Message.objects.select_for_update().get(pk=message.pk)
+        if message.deleted_at is not None or message.hidden_at is not None:
+            return message
+        message.hidden_at = timezone.now()
+        message.hidden_by = actor if source == HIDE_SOURCE_MODERATOR else None
+        message.hide_reason = (reason or "").strip()[:500]
+        message.hide_source = source
+        _rejournal(
+            message,
+            ["hidden_at", "hidden_by", "hide_reason", "hide_source"],
+            emit,
+            "chat.message.hidden",
+            {
+                "hidden_at": message.hidden_at.isoformat(),
+                "actor_id": str(actor.pk) if actor is not None else None,
+                "source": source,
+                "reason": message.hide_reason,
+            },
+        )
+    return message
+
+
+def unhide_message(*, message: Message, actor=None, source: str = HIDE_SOURCE_MODERATOR) -> Message:
+    """Lift a hide: the message is re-delivered whole under a fresh
+    ``rev_seq``. Emits ``chat.message.unhidden``. A verdict lifts only what a
+    verdict hid (``source="verdict"``); a moderator lifts either."""
+    with mutate_and_emit() as emit:
+        message = Message.objects.select_for_update().get(pk=message.pk)
+        if message.hidden_at is None:
+            return message
+        if source == HIDE_SOURCE_VERDICT and message.hide_source != HIDE_SOURCE_VERDICT:
+            return message
+        message.hidden_at = None
+        message.hidden_by = None
+        message.hide_reason = ""
+        message.hide_source = ""
+        _rejournal(
+            message,
+            ["hidden_at", "hidden_by", "hide_reason", "hide_source"],
+            emit,
+            "chat.message.unhidden",
+            {
+                "actor_id": str(actor.pk) if actor is not None else None,
+                "source": source,
+            },
+        )
+    return message
+
+
+def move_message(*, message: Message, target: Conversation, actor) -> Message:
+    """Move a message to another ROOM of the same scope. Returns the copy.
+
+    A thread's order is its ``seq``, allocated at send, so a message cannot
+    be re-parented into another thread's order: the move appends a COPY to
+    ``target`` — same sender, body, attachments and original ``created_at``,
+    ``moved_from`` pointing back — and turns the original into a tombstone
+    with ``moved_to`` pointing at the copy, re-journaled so open clients
+    drop it. Deliberate choices:
+
+    - ``reply_to`` is not carried (the quoted message is in another
+      thread); replies TO the original keep pointing at its tombstone.
+    - the attachments' CDN claims move with them (no release, no orphan).
+    - no notification is sent and the copy is not idempotency-keyed.
+
+    Refused (:class:`MoveRefused`): another scope, a non-room on either
+    side, the same room, a system line, a tombstone, a hidden message, a
+    closed target. Emits ``chat.message`` for the copy and
+    ``chat.message.moved`` for the original.
+    """
+    source = message.conversation
+    if (
+        not is_room(source) or not is_room(target)
+        or source.scope_key != target.scope_key
+        or source.pk == target.pk
+        or message.kind != MessageKind.TEXT
+        or message.deleted_at is not None
+        or message.hidden_at is not None
+        or target.state == RoomState.CLOSED
+    ):
+        raise MoveRefused()
+    with mutate_and_emit() as emit:
+        message = Message.objects.select_for_update().get(pk=message.pk)
+        if message.deleted_at is not None or message.hidden_at is not None:
+            raise MoveRefused()
+        tconv, tseq = _allocate_seq(target.pk)
+        if tconv.state == RoomState.CLOSED:
+            raise MoveRefused()
+        copy = Message.objects.create(
+            conversation=tconv,
+            sender_id=message.sender_id,
+            seq=tseq,
+            rev_seq=tseq,
+            kind=message.kind,
+            body=message.body,
+            attachments=list(message.attachments or []),
+            moved_from=message,
+        )
+        Message.objects.filter(pk=copy.pk).update(
+            created_at=message.created_at, edited_at=message.edited_at
+        )
+        copy.created_at, copy.edited_at = message.created_at, message.edited_at
+        emit("chat.message", _message_payload(copy, tconv), key=str(tconv.pk))
+        _schedule_fanout(copy, tconv)
+
+        message.body = ""
+        message.attachments = []
+        message.deleted_at = timezone.now()
+        message.moved_to = copy
+        _rejournal(
+            message,
+            ["body", "attachments", "deleted_at", "moved_to"],
+            emit,
+            "chat.message.moved",
+            {
+                "moved_to": str(copy.id),
+                "target_conversation_id": str(tconv.id),
+                "actor_id": str(actor.pk) if actor is not None else None,
+                "moved_at": message.deleted_at.isoformat(),
+            },
+        )
+    return copy
+

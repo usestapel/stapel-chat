@@ -476,6 +476,31 @@ class Message(models.Model):
     edited_at = models.DateTimeField(null=True, blank=True)
     deleted_at = models.DateTimeField(null=True, blank=True)
 
+    # Moderation (0.15). A hidden message keeps its body: the author and the
+    # scope's moderators still read it over REST, everyone else — and every
+    # shared surface (socket frames, replay, inbox line, search, events) —
+    # gets the tombstone shape. See services.hide_message.
+    hidden_at = models.DateTimeField(null=True, blank=True, default=None)
+    hidden_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    hide_reason = models.CharField(max_length=500, blank=True, default="")
+    # "moderator" (a person, REST) or "verdict" (a stapel-moderation case):
+    # an approving verdict lifts only what a verdict hid.
+    hide_source = models.CharField(max_length=16, blank=True, default="")
+    # A message moved to another room leaves a tombstone here pointing at its
+    # copy there (services.move_message); the copy points back.
+    moved_to = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    moved_from = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

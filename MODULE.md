@@ -674,6 +674,44 @@ managing one are different capabilities. The caller must also read the room
   `chat.conversation.updated` (`changed: {field: [before, after]}`, `actor_id`,
   `room`).
 
+### 12. Message moderation — hide keeping the original, unhide, move
+
+`ScopeProvider.can_moderate(user, scope_key)` (closed on the base class; the
+mandate on the default provider) names the scope's moderators.
+
+- `POST …/messages/{id}/hide` `{reason}` / `…/unhide` (moderators who read
+  the room): the row keeps `body` and `attachments` and gets `hidden_at`,
+  `hidden_by`, `hide_reason`, `hide_source`, under a fresh `rev_seq`.
+  Idempotent. The author may not edit a hidden message (`403
+  chat_message_hidden`, socket `hidden`); deleting it is still theirs.
+- `POST …/messages/{id}/move` `{conversation_id}` (moderators of the scope,
+  reading both rooms): a COPY in the target room (same sender, body,
+  attachments, `created_at`; `moved_from`; no `reply_to`; CDN claims move
+  with it) and a tombstone here with `moved_to`. Not a re-parent: a thread's
+  order is its `seq`. Refused (`400 chat_move_refused`) across scopes, to
+  or from a non-room, into a closed room, for a system line, a tombstone or
+  a hidden message.
+- Verdicts: the `chat_message` target now declares `verdict_event:
+  moderation.completed` — `rejected` hides (source `verdict`, reason code as
+  the reason), `approved`/`dismissed` lift a verdict's hide only — and
+  `can_report: chat.can_report_message` (a reader of the thread, about a
+  live message somebody else wrote). A report's `scope_key` is still the
+  reporting client's to send (stapel-moderation does not derive it): pass
+  the conversation's `scope_key` for a per-scope queue.
+
+Where a message body leaves the server, and what a hidden one does there:
+
+| exit | hidden message |
+|---|---|
+| REST history (`GET …/messages`), send/edit/delete/hide/unhide/move responses | whole for its author and moderators; `body` "" and `attachments` [] for everyone else; `hidden_by`/`hide_reason` moderators only |
+| `GET …/attachments/{i}` | 404 unless author or moderator |
+| socket `live` / `replay` frames, inbox `chat.inbox` signal | always redacted, `hidden: true` — a frame goes to every reader |
+| inbox `last_message`, `?search=`, `unread_count` / `?unread=` | drawn as `preview_reason: "hidden"`, never matched, never counted — for every viewer |
+| events `chat.message*` | `chat.message.hidden/unhidden/moved` carry no body; a hidden message cannot be edited, so no `chat.message.edited` carries it |
+| `chat.moderation_content` | whole, with `hidden: true` — the moderation module's reader is who must see it |
+| GDPR export | whole — the author's own data |
+| notifications (§13) | never for a hidden message |
+
 ### Events (comm surface)
 
 | Kind | Name | Payload | Schema |

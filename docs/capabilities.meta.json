@@ -324,6 +324,34 @@
       "kind": "factory",
       "intent": "Create a room: a titled group the whole scope reads and writes (membership=scope)."
     },
+    "hide_message": {
+      "kind": "factory",
+      "intent": "Hide a message keeping its content: tombstone shape everywhere shared, whole for its author and moderators."
+    },
+    "unhide_message": {
+      "kind": "factory",
+      "intent": "Lift a hide; a verdict lifts only a verdict's hide."
+    },
+    "move_message": {
+      "kind": "factory",
+      "intent": "Move a message to another room of the same scope: a linked copy there, a linked tombstone here."
+    },
+    "apply_verdict": {
+      "kind": "factory",
+      "intent": "Act on a moderation verdict about a message: rejected hides, approved/dismissed lift a verdict's hide."
+    },
+    "can_moderate": {
+      "kind": "predicate",
+      "intent": "Does this user moderate messages in this scope (scope provider)?"
+    },
+    "may_read_hidden": {
+      "kind": "predicate",
+      "intent": "May this user read this hidden message (its author or a moderator)?"
+    },
+    "can_report_message": {
+      "kind": "predicate",
+      "intent": "May this user report this message: a reader of its thread, about someone else's live message."
+    },
     "update_room": {
       "kind": "factory",
       "intent": "Rename, describe, close/reopen, hide or pin a room; emits, announces live, and posts a system line on close/reopen."

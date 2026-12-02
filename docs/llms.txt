@@ -2,7 +2,7 @@
 
 Conversations and messaging over WebSocket: direct (1:1, idempotent by participant pair), group and support threads on one model; realtime send/edit/delete with a monotonic per-conversation seq for order and a separate revision sequence for resume, so an edit or a deletion made while a client was offline reaches it on reconnect; deletion is a tombstone the id keeps arriving under, so client caches and offline databases learn what to purge; attachments carry the render metadata a bubble needs on first paint (aspect, byte size, a 16px base64 thumbnail, voice duration and waveform, document mime and extension) behind an OPEN type registry; typing and activity states, read and delivery receipts as ephemeral signals; a live inbox stream so the conversation list does not poll either; anchor-paginated history and lists; leaving a thread, which hides it for the person who left and takes nothing away from anybody else (their messages, the other party's copy and their own history by id all stay), un-hides on the next message written there, and is undoable (the left threads are listed by ?left=true and put back by POST /conversations/{id}/rejoin, which clears the departure and nothing else); and a support layer (queue, first-come assignment, open/pending/resolved with reopen).
 
-Contract: axes 15 · surface 48 · extension points 9 · operations 18 · error codes 76.
+Contract: axes 15 · surface 55 · extension points 9 · operations 21 · error codes 79.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -99,14 +99,22 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - set_support_status — stapel_chat.services.set_support_status
   Move a support thread between open/pending/resolved and optionally post the system line marking the transition. The one to call for pending, which has no dedicated wrapper.
 ### predicate
+- can_moderate — stapel_chat.services.can_moderate
+  Does this user moderate messages in this scope (scope provider)?
+- can_report_message — stapel_chat.services.can_report_message
+  May this user report this message: a reader of its thread, about someone else's live message.
 - conversation_participants — stapel_chat.services.conversation_participants
   instead of: stapel_chat.models.ConversationParticipant.objects.filter
   Answer, in one batched call, who is a party to each of these conversations — with the thread's kind and subject. Reach for it instead of storing your own copy of the two party ids on your own row: a copy nothing can refresh is a copy that goes stale the moment a participant changes here. Every id asked about is answered, including one that names nothing (exists: false), because a caller holding a dead id must be told rather than left to infer it from an absence.
 - is_room — stapel_chat.services.is_room
   Whether a conversation is a room (membership=scope).
+- may_read_hidden — stapel_chat.services.may_read_hidden
+  May this user read this hidden message (its author or a moderator)?
 - room_states — stapel_chat.services.room_states
   Per page, (access_mode, can_post) of each room for one viewer, one policy resolution for the page — what a list row needs to label a restricted room and hide the compose box.
 ### factory
+- apply_verdict — stapel_chat.services.apply_verdict
+  Act on a moderation verdict about a message: rejected hides, approved/dismissed lift a verdict's hide.
 - cleared_at_of — stapel_chat.services.cleared_at_of
   One person's own cleared mark on one thread, in one query — the per-row read for a caller holding no participant row. A caller that already has the row reads participant.cleared_at off it instead.
 - create_direct — stapel_chat.services.create_direct
@@ -123,6 +131,8 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - filter_inbox — stapel_chat.services.filter_inbox
   instead of: stapel_chat.models.Conversation.objects.filter
   The inbox's two filters — a search over the three things a row DRAWS (counterpart name, subject card title, last line) and unread-only — applied before the anchor page is taken. A body icontains instead finds rows by text nobody can see and misses the two fields that are not in this database.
+- hide_message — stapel_chat.services.hide_message
+  Hide a message keeping its content: tombstone shape everywhere shared, whole for its author and moderators.
 - inbox_of — stapel_chat.services.inbox_of
   instead of: stapel_chat.models.Conversation.objects.filter
   The conversations that belong on one person's list — a party to the thread who has not left it. Any list, badge or count that filters on participants__user alone shows threads the caller left, and split across two filter() calls the ORM joins the participant table twice and matches "is you" against "has not left" on different rows, which is every thread with two people in it.
@@ -134,6 +144,8 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - left_of — stapel_chat.services.left_of
   instead of: stapel_chat.models.Conversation.objects.filter
   The exact complement of inbox_of — the threads this person LEFT, annotated with their own viewer_left_at so the listing can order by the departure. It is what makes leaving undoable: every thread a person is party to is on exactly one of the two lists, so none can fall between them and be reachable only by a kept URL. Ordering on the joined participants__left_at instead orders a thread both parties left by whichever departure the join produced.
+- move_message — stapel_chat.services.move_message
+  Move a message to another room of the same scope: a linked copy there, a linked tombstone here.
 - open_subject_room — stapel_chat.services.open_subject_room
   Get-or-create THE room about a subject in a scope; ask again instead of storing its id.
 - post_message — stapel_chat.services.post_message
@@ -151,6 +163,8 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   The operator queue as a queryset: unassigned support threads still open or pending, oldest first. Pass qs= to pre-scope it rather than re-deriving the filter — a second copy of "what is still waiting" drifts from the one assign_operator enforces.
 - system_line_label — stapel_chat.services.system_line_label
   The words this deployment gave a system marker (SYSTEM_LINE_LABELS), or None. Printing chat.support.resolved or video.call.ended:188 at a reader is what this prevents; an unlabelled marker draws nothing and is found by nothing.
+- unhide_message — stapel_chat.services.unhide_message
+  Lift a hide; a verdict lifts only a verdict's hide.
 - unread_count — stapel_chat.services.unread_count
   instead of: stapel_chat.models.Message.objects.count
   Messages past a participant's marker that somebody else authored — system lines, your own messages and tombstones excluded. A naive seq__gt count lights the badge for your own message, for every system line, and for a message deleted before you got to it: a badge nobody can clear.
@@ -195,7 +209,7 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - stapel-core (required) — comm bus (chat.message / chat.support.assigned emits via the outbox), JWT authentication (HTTP + optional Channels), AppSettings config layer, anchor pagination
 - stapel-realtime (required) — the WebSocket substrate — both consumers, the v1 wire envelope, the stream-key canon, the fail-closed authorize seam, the close-code set and the origin guard. Not optional: realtime is the canonical path, and chat previously carried its own duplicate socket implementation.
 
-## HTTP operations (18) — call by operationId, never by a typed path
+## HTTP operations (21) — call by operationId, never by a typed path
 Paths are relative to `/chat/api/v1/`.
 ### Chat
 - POST /conversations/{conversation_id}/activity — chat_api_v1_conversations_activity_create
@@ -206,8 +220,11 @@ Paths are relative to `/chat/api/v1/`.
 - GET /conversations/{conversation_id}/messages/{message_id}/attachments/{index} — chat_api_v1_conversations_messages_attachments_retrieve
 - POST /conversations/{conversation_id}/messages — chat_api_v1_conversations_messages_create
 - DELETE /conversations/{conversation_id}/messages/{message_id} — chat_api_v1_conversations_messages_destroy
+- POST /conversations/{conversation_id}/messages/{message_id}/hide — chat_api_v1_conversations_messages_hide_create
 - GET /conversations/{conversation_id}/messages — chat_api_v1_conversations_messages_list
+- POST /conversations/{conversation_id}/messages/{message_id}/move — chat_api_v1_conversations_messages_move_create
 - PATCH /conversations/{conversation_id}/messages/{message_id} — chat_api_v1_conversations_messages_partial_update
+- POST /conversations/{conversation_id}/messages/{message_id}/unhide — chat_api_v1_conversations_messages_unhide_create
 - PATCH /conversations/{conversation_id} — chat_api_v1_conversations_partial_update
 - POST /conversations/{conversation_id}/read — chat_api_v1_conversations_read_create
 - POST /conversations/{conversation_id}/rejoin — chat_api_v1_conversations_rejoin_create
@@ -218,7 +235,7 @@ Paths are relative to `/chat/api/v1/`.
 - POST /support/conversations/{conversation_id}/resolve — chat_api_v1_support_conversations_resolve_create
 - GET /support/queue — chat_api_v1_support_queue_list
 
-## Error codes (76) — the StapelError envelope
+## Error codes (79) — the StapelError envelope
 Render `t(code, params)`; branch UX on the remediation. Localized text lives in docs/errors.<lang>.md, not here.
 - error.400.bad_request [400] fix_input
 - error.400.captcha_invalid [400] retry
@@ -235,6 +252,7 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.400.chat_invalid_room_state [400] fix_input
 - error.400.chat_kind_disabled [400] fix_input
 - error.400.chat_message_deleted [400] fix_input
+- error.400.chat_move_refused [400] fix_input
 - error.400.chat_not_a_room [400] fix_input
 - error.400.chat_not_editable [400] fix_input
 - error.400.chat_not_support [400] fix_input
@@ -261,7 +279,9 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.401.unauthorized [401] reauthenticate
 - error.402.payment_required [402] retry
 - error.403.chat_attachment_not_owned [403] fix_input {index}
+- error.403.chat_message_hidden [403] retry
 - error.403.chat_not_author [403] retry
+- error.403.chat_not_moderator [403] retry
 - error.403.chat_not_operator [403] retry
 - error.403.chat_not_participant [403] retry
 - error.403.chat_room_closed [403] retry

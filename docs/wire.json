@@ -175,6 +175,7 @@
         "bad_envelope",
         "deleted",
         "empty",
+        "hidden",
         "not_author",
         "not_editable",
         "not_found",
@@ -560,6 +561,12 @@
         "send"
       ]
     },
+    "hidden": {
+      "origin": "chat",
+      "answers": [
+        "edit"
+      ]
+    },
     "invalid_attachment": {
       "origin": "chat",
       "answers": [
@@ -814,6 +821,42 @@
           "type": "string",
           "format": "date-time",
           "description": "Creation time."
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "Hidden by a moderator or a moderation verdict. On the socket a hidden message always arrives with an empty body and no attachments (its author and moderators read it over REST); unhiding re-delivers it whole."
+        },
+        "hidden_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "description": "When it was hidden; null if not."
+        },
+        "hidden_by": {
+          "type": "string",
+          "description": "Always empty on the socket: who hid a message is shown to moderators only, over REST, and a frame goes to every reader."
+        },
+        "hide_reason": {
+          "type": "string",
+          "description": "Always empty on the socket, for the same reason as hidden_by."
+        },
+        "moved_from": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid",
+          "description": "Set on a moved message's copy: the id of the original (now a tombstone in the room it was moved from). Null otherwise."
+        },
+        "moved_to": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid",
+          "description": "Set on the tombstone a moved message leaves behind: the id of its copy in the room it was moved to. Null otherwise."
         }
       },
       "required": [
@@ -831,7 +874,13 @@
         "edited_at",
         "deleted",
         "deleted_at",
-        "created_at"
+        "created_at",
+        "hidden",
+        "hidden_at",
+        "hidden_by",
+        "hide_reason",
+        "moved_from",
+        "moved_to"
       ],
       "additionalProperties": false
     },
@@ -1340,6 +1389,7 @@
             "bad_type",
             "deleted",
             "empty",
+            "hidden",
             "invalid_attachment",
             "invalid_reply",
             "not_author",

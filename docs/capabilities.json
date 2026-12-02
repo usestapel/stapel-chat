@@ -288,10 +288,28 @@
       "intent": "Fan out \"typing…\" (or any registered state) to everyone watching, with the TTL that makes the indicator expire on its own — the only design that survives a tab closed mid-word. Nothing is persisted; someone who is not connected is owed nothing."
     },
     {
+      "name": "apply_verdict",
+      "kind": "factory",
+      "path": "stapel_chat.services.apply_verdict",
+      "intent": "Act on a moderation verdict about a message: rejected hides, approved/dismissed lift a verdict's hide."
+    },
+    {
       "name": "assign_operator",
       "kind": "gate_function",
       "path": "stapel_chat.services.assign_operator",
       "intent": "First-come claim of a support thread under a row lock: refuses a second operator, stays idempotent for the same one, adds the participant, emits the event and posts the system line. Two operators pressing \"take\" in the same second is the race this exists for."
+    },
+    {
+      "name": "can_moderate",
+      "kind": "predicate",
+      "path": "stapel_chat.services.can_moderate",
+      "intent": "Does this user moderate messages in this scope (scope provider)?"
+    },
+    {
+      "name": "can_report_message",
+      "kind": "predicate",
+      "path": "stapel_chat.services.can_report_message",
+      "intent": "May this user report this message: a reader of its thread, about someone else's live message."
     },
     {
       "name": "clear_conversation",
@@ -396,6 +414,12 @@
       ]
     },
     {
+      "name": "hide_message",
+      "kind": "factory",
+      "path": "stapel_chat.services.hide_message",
+      "intent": "Hide a message keeping its content: tombstone shape everywhere shared, whole for its author and moderators."
+    },
+    {
       "name": "inbox_of",
       "kind": "factory",
       "path": "stapel_chat.services.inbox_of",
@@ -480,6 +504,12 @@
       ]
     },
     {
+      "name": "may_read_hidden",
+      "kind": "predicate",
+      "path": "stapel_chat.services.may_read_hidden",
+      "intent": "May this user read this hidden message (its author or a moderator)?"
+    },
+    {
       "name": "moderation_content",
       "kind": "gate_function",
       "path": "stapel_chat.services.moderation_content",
@@ -487,6 +517,12 @@
       "instead_of": [
         "stapel_chat.models.Message.objects.get"
       ]
+    },
+    {
+      "name": "move_message",
+      "kind": "factory",
+      "path": "stapel_chat.services.move_message",
+      "intent": "Move a message to another room of the same scope: a linked copy there, a linked tombstone here."
     },
     {
       "name": "open_subject_room",
@@ -606,6 +642,12 @@
       "intent": "The words this deployment gave a system marker (SYSTEM_LINE_LABELS), or None. Printing chat.support.resolved or video.call.ended:188 at a reader is what this prevents; an unlabelled marker draws nothing and is found by nothing."
     },
     {
+      "name": "unhide_message",
+      "kind": "factory",
+      "path": "stapel_chat.services.unhide_message",
+      "intent": "Lift a hide; a verdict lifts only a verdict's hide."
+    },
+    {
       "name": "unread_count",
       "kind": "factory",
       "path": "stapel_chat.services.unread_count",
@@ -657,7 +699,7 @@
       ]
     }
   ],
-  "operations_total": 18,
+  "operations_total": 21,
   "requires": [
     {
       "module": "stapel-core",

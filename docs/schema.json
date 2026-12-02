@@ -667,6 +667,183 @@
         }
       }
     },
+    "/chat/api/v1/conversations/{conversation_id}/messages/{message_id}/hide": {
+      "post": {
+        "operationId": "chat_api_v1_conversations_messages_hide_create",
+        "description": "Hide a message, keeping its content (``ScopeProvider.can_moderate``).\n\nEvery shared surface then carries it as a tombstone (``hidden: true``,\nempty body): socket frames and replay, the inbox line, search, unread.\nIts author and moderators still read it here. Idempotent.\n\n**Permissions:** `IsAuthenticated`",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "message_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "Chat"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HideMessageRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/HideMessageRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/HideMessageRequest"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "JWTCookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/chat/api/v1/conversations/{conversation_id}/messages/{message_id}/move": {
+      "post": {
+        "operationId": "chat_api_v1_conversations_messages_move_create",
+        "description": "Move a message to another room of the same scope (moderators of that\nscope who read both rooms). Answers ``201`` with the COPY; the original\nbecomes a tombstone whose ``moved_to`` names it. See\n``services.move_message`` for what moves and what does not.\n\n**Permissions:** `IsAuthenticated`",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "message_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "Chat"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveMessageRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveMessageRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTCookieAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/chat/api/v1/conversations/{conversation_id}/messages/{message_id}/unhide": {
+      "post": {
+        "operationId": "chat_api_v1_conversations_messages_unhide_create",
+        "description": "Lift a hide (moderators): re-delivered whole to every reader.\n\n**Permissions:** `IsAuthenticated`",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "message_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "Chat"
+        ],
+        "security": [
+          {
+            "JWTCookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
     "/chat/api/v1/conversations/{conversation_id}/read": {
       "post": {
         "operationId": "chat_api_v1_conversations_read_create",
@@ -1239,6 +1416,15 @@
           }
         }
       },
+      "HideMessageRequest": {
+        "type": "object",
+        "description": "Hide a message (moderators). ``reason`` is shown to moderators only.",
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "LastMessageResponse": {
         "type": "object",
         "description": "The one line an inbox row draws under the title.\n\nA projection, not a message: enough to PAINT the row, and deliberately not\nenough to stand in for the thread (no id, no attachment DESCRIPTORS — only\ntheir types and how many — no revision cursor; a client that wants those\nopens the conversation). It is annotated\nfor a whole page in the same query the list already costs, because the\nalternative a client is otherwise driven to — ``GET /messages?limit=1`` per\nrow — is fifty requests for a fifty-row inbox.",
@@ -1269,7 +1455,7 @@
           "preview_reason": {
             "type": "string",
             "nullable": true,
-            "description": "Which of the three ``null`` cases this is, or"
+            "description": "Which of the ``null`` cases this is, or"
           },
           "attachment_types": {
             "type": "array",
@@ -1398,6 +1584,34 @@
             "format": "date-time",
             "nullable": true,
             "description": "When it was deleted (null if live)"
+          },
+          "hidden": {
+            "type": "boolean",
+            "description": "Hidden by moderation. Its author and the scope's moderators"
+          },
+          "hidden_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When it was hidden (null if not)"
+          },
+          "hidden_by": {
+            "type": "string",
+            "description": "The moderator who hid it — moderators only, else empty"
+          },
+          "hide_reason": {
+            "type": "string",
+            "description": "Why — moderators only, else blank"
+          },
+          "moved_to": {
+            "type": "string",
+            "nullable": true,
+            "description": "On the tombstone a moved message leaves: its copy's id"
+          },
+          "moved_from": {
+            "type": "string",
+            "nullable": true,
+            "description": "On the copy: the original's id"
           }
         },
         "required": [
@@ -1408,6 +1622,19 @@
           "kind",
           "rev_seq",
           "seq"
+        ]
+      },
+      "MoveMessageRequest": {
+        "type": "object",
+        "description": "Move a message to another room of the same scope (moderators).",
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "description": "The target room"
+          }
+        },
+        "required": [
+          "conversation_id"
         ]
       },
       "PaginatedConversationResponseList": {

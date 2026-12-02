@@ -102,6 +102,8 @@ ERROR_UNAVAILABLE = "unavailable"
 ERROR_WRITE_FORBIDDEN = "write_forbidden"
 # The room is closed: read-only for everyone.
 ERROR_ROOM_CLOSED = "room_closed"
+# The message was hidden by moderation: its author may not edit it.
+ERROR_HIDDEN = "hidden"
 
 
 # ── frame field validation ──────────────────────────────────────────────
@@ -356,6 +358,8 @@ def _do_edit(conversation_id, user_id, payload: dict) -> dict | None:
         return {"code": ERROR_WRITE_FORBIDDEN, "message": "you may not post here"}
     except services.RoomClosed:
         return {"code": ERROR_ROOM_CLOSED, "message": "this room is closed"}
+    except services.MessageHidden:
+        return {"code": ERROR_HIDDEN, "message": "this message was hidden"}
     except services.MessageGone:
         return {"code": ERROR_DELETED, "message": "this message has been deleted"}
     except services.NotEditable as exc:

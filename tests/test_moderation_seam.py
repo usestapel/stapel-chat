@@ -235,9 +235,11 @@ def test_the_registered_policy_names_a_reachable_function(clean_moderation_regis
     assert policy["content_function"] == "chat.moderation_content"
     assert policy["id_field"] == "message_id"
     assert not function_unreachable_reason("chat.moderation_content")
-    # Nothing in the fleet applies a verdict to a message: explicit None is a
-    # statement (moderation announces it as W006), not an omission.
-    assert policy["verdict_event"] is None
+    # The verdict is consumed (actions.handle_moderation_completed hides on
+    # rejected) and who may report is answered by chat itself.
+    assert policy["verdict_event"] == "moderation.completed"
+    assert policy["can_report"] == "chat.can_report_message"
+    assert not function_unreachable_reason("chat.can_report_message")
 
 
 # ── The composite key a composite names a message by ─────────────────

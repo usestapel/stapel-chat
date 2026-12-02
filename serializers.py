@@ -20,6 +20,8 @@ from .dto import (
     SendMessageRequest,
     SubjectResponse,
     UpdateRoomRequest,
+    HideMessageRequest,
+    MoveMessageRequest,
 )
 
 
@@ -166,6 +168,23 @@ class SendMessageRequestSerializer(StapelDataclassSerializer):
             child=_AttachmentInputField(), required=False, allow_empty=True
         )
         return fields
+
+
+class HideMessageRequestSerializer(StapelDataclassSerializer):
+    class Meta:
+        dataclass = HideMessageRequest
+
+    def get_fields(self):
+        fields = super().get_fields()
+        fields["reason"].required = False
+        fields["reason"].allow_blank = True
+        fields["reason"].max_length = 500
+        return fields
+
+
+class MoveMessageRequestSerializer(StapelDataclassSerializer):
+    class Meta:
+        dataclass = MoveMessageRequest
 
 
 class EditMessageRequestSerializer(StapelDataclassSerializer):

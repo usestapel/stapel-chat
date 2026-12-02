@@ -23,13 +23,18 @@ author, and a thread has none; a complaint about a thread is a complaint about
 the messages in it, and each one carries its ``conversation_id`` in the card's
 extra so a moderator can see the context they came from.
 
-There is no verdict CONSUMER either, and ``verdict_event`` is an explicit
-``None`` rather than an omission — stapel-moderation announces that fact as
-``W006`` instead of leaving it to be discovered. Chat does not take a message
-down on a verdict: deletion here is an author's act and a tombstone that
-travels to every client, and wiring a moderator's verdict into it is a
-product decision with a notification and an appeal attached, not a line in a
-registration helper.
+A verdict is consumed (0.15): ``moderation.completed`` with ``rejected``
+HIDES the message — never deletes it: deletion is an author's act, and a
+hidden message keeps its content for its author and the scope's moderators,
+so an appeal has something to look at (``services.hide_message``).
+``approved``/``dismissed`` lift a hide only a verdict put there.
+
+Who may report is answered here too (``can_report`` ->
+``chat.can_report_message``): only a reader of the message's conversation,
+about a live message somebody else wrote. A report's ``scope_key`` is still
+whatever the reporting client sends — stapel-moderation does not yet derive
+it from the target, so a per-scope queue depends on the client passing the
+conversation's ``scope_key`` (which ``chat.moderation_content`` returns).
 """
 from __future__ import annotations
 
@@ -57,9 +62,10 @@ MESSAGE_TARGET_POLICY: dict = {
     # <conversation_id>:<message_id> — see services.MESSAGE_KEY_SEPARATOR.
     "id_field": "message_id",
     "content_function": CONTENT_FUNCTION,
-    # Nothing consumes a verdict about a message (see the module docstring).
-    # Explicit None is a statement; moderation announces it as W006.
-    "verdict_event": None,
+    # actions.handle_moderation_completed hides on `rejected`.
+    "verdict_event": "moderation.completed",
+    # Only a reader of the conversation may report one of its messages.
+    "can_report": "chat.can_report_message",
     # No `chat_message_blocked` notification type exists in the fleet, and
     # naming one that is not registered is moderation.E005.
     "notification_types": {},

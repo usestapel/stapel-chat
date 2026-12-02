@@ -79,6 +79,12 @@ class ScopeProvider:
         """
         return self.can_manage_rooms(request, scope_key)
 
+    def can_moderate(self, user, scope_key: str) -> bool:
+        """May ``user`` hide, unhide and move messages in ``scope_key``, and
+        read hidden messages there? Takes a user (asked per read too). Base
+        answer ``False`` (closed)."""
+        return False
+
     def holds_capability(self, user, scope_key: str, capability: str) -> bool:
         """Does ``user`` hold ``capability`` in ``scope_key``?
 
@@ -151,6 +157,10 @@ class DefaultScopeProvider(MandateScopeMixin, ScopeProvider):
     def can_manage_rooms(self, request, scope_key: str) -> bool:
         # Same authority as a support operator: staff of some workspace.
         return self.mandate_admits(request)
+
+    def can_moderate(self, user, scope_key: str) -> bool:
+        # The staff mandate, like every other authority on this provider.
+        return self.holds_capability(user, scope_key, "chat.moderate")
 
     def holds_capability(self, user, scope_key: str, capability: str) -> bool:
         # One global scope and no role table: every capability is the staff

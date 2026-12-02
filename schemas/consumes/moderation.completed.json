@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "moderation.completed",
+  "description": "Consumed from stapel-moderation: the verdict for one target. stapel-chat acts on its own message target type only (STAPEL_CHAT['MODERATION_TARGET_TYPE'], chat_message by default): rejected -> the message is hidden (source verdict, reason_code as the reason; its content kept, see services.hide_message); approved or dismissed lift a hide that a verdict put there (a moderator's own hide stays). needs_review changes nothing. Idempotent.",
+  "type": "object",
+  "properties": {
+    "target_type": {
+      "type": "string"
+    },
+    "target_key": {
+      "type": "string"
+    },
+    "decision": {
+      "type": "string"
+    },
+    "reason_code": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "target_type",
+    "target_key",
+    "decision"
+  ],
+  "additionalProperties": true
+}
