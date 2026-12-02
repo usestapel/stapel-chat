@@ -162,7 +162,7 @@ def _revoke_on_commit(conversation_id, user_id) -> None:
 
     transaction.on_commit(
         lambda: realtime.revoke_participant(
-            conversation_id, user_id, reason="removed_from_conversation"
+            conversation_id, user_id, reason=realtime.KICK_REMOVED
         )
     )
 

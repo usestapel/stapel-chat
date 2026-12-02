@@ -59,7 +59,7 @@ class ChatGDPRProvider(GDPRProvider):
         # before the row that authorizes it disappears underneath them.
         for conv_id in conv_ids:
             services.realtime.revoke_participant(
-                conv_id, user_id, reason="account_deleted"
+                conv_id, user_id, reason=services.realtime.KICK_ACCOUNT_DELETED
             )
         ConversationParticipant.objects.filter(user_id=user_id).delete()
 

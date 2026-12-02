@@ -57,7 +57,14 @@ from stapel_realtime.consumers import (
     ResumableStreamConsumer,
 )
 
-from .realtime import conversation_stream, message_payload, user_stream
+from . import wire as chat_wire
+from .realtime import (
+    CONVERSATION,
+    INBOX,
+    conversation_stream,
+    message_payload,
+    user_stream,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +136,16 @@ def _uuid(payload: dict, key: str, *, required: bool):
         return uuid.UUID(value)
     except ValueError as exc:
         raise BadField(f"'{key}' must be a UUID string") from exc
+
+
+def _echoed_client_msg_id(payload: dict) -> str | None:
+    """A send's ``client_msg_id`` exactly as the client sent it, for the error
+    that refuses it. Never raises: the error frame must go out even when the
+    key itself was the malformed field."""
+    value = payload.get("client_msg_id")
+    if not value:  # the same falsy test the send itself applies
+        return None
+    return value if isinstance(value, str) else str(value)
 
 
 def _attachment_list(payload: dict) -> list:
@@ -488,6 +505,8 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
 
     module = "chat"
     scope_type = "conv"
+    #: This socket's name in ``docs/wire.json``.
+    stream_family = CONVERSATION
     stream_key_kwarg = "conversation_id"
     #: Every write re-asks membership uncached: a participant removed by any
     #: path is refused at the next frame, not at the next reconnect.
@@ -549,8 +568,21 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
             )
         except BadField as exc:
             err = {"code": wire.ERROR_BAD_ENVELOPE, "message": str(exc)}
-        if err:
-            await self._error(err["code"], err["message"])
+        if not err:
+            return
+        if frame.type == SEND:
+            # Echo the refused send's key so the client can match the error
+            # to the outbox entry it belongs to.
+            await self.send_frame(
+                wire.ERROR,
+                chat_wire.SEND_ERROR.build(
+                    code=err["code"],
+                    message=err["message"],
+                    client_msg_id=_echoed_client_msg_id(frame.payload),
+                ),
+            )
+            return
+        await self._error(err["code"], err["message"])
 
     async def on_send(self, frame):
         await self._run(_do_send, frame)
@@ -588,6 +620,8 @@ class ChatInboxConsumer(PresenceMixin, EphemeralStreamConsumer):
 
     module = "chat"
     scope_type = "user"
+    #: This socket's name in ``docs/wire.json``.
+    stream_family = INBOX
     stream_key_kwarg = "user_id"
 
     async def get_stream_key(self) -> str:

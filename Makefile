@@ -133,9 +133,9 @@ LLMS_BUDGET ?= 8200
 
 .PHONY: contract contract-check
 
-# Emit the contract triad + capabilities.json into docs/, then the fifth
-# artifact docs/llms.txt (badge-canon §3, stapel_tools.llms_txt) — an
-# agent-sized slice of capabilities.json (+ schema/errors/flows), rendered
+# Emit the contract triad + capabilities.json into docs/, then docs/wire.json
+# (the socket wire contract, stapel_chat._wire), then docs/llms.txt
+# (badge-canon §3, stapel_tools.llms_txt) — an agent-sized slice of capabilities.json (+ schema/errors/flows), rendered
 # last so it always reflects this same run's triad + capabilities.json.
 #
 # Then README.md (stapel_tools.readme), assembled from docs/readme.md — the
@@ -145,6 +145,7 @@ LLMS_BUDGET ?= 8200
 contract:
 	$(PYTHON) -m stapel_chat._codegen --out docs
 	$(PYTHON) -m stapel_chat._capabilities --out docs
+	$(PYTHON) -m stapel_chat._wire --out docs
 	$(PYTHON) -m stapel_tools.llms_txt . --out docs --budget $(LLMS_BUDGET)
 	$(PYTHON) -m stapel_tools.readme .
 
@@ -154,9 +155,10 @@ contract-check:
 	@tmp=$$(mktemp -d); \
 	$(PYTHON) -m stapel_chat._codegen --out "$$tmp" || { rm -rf "$$tmp"; exit 1; }; \
 	$(PYTHON) -m stapel_chat._capabilities --out "$$tmp" || { rm -rf "$$tmp"; exit 1; }; \
+	$(PYTHON) -m stapel_chat._wire --out "$$tmp" || { rm -rf "$$tmp"; exit 1; }; \
 	$(PYTHON) -m stapel_tools.llms_txt . --out "$$tmp" --budget $(LLMS_BUDGET) || { rm -rf "$$tmp"; exit 1; }; \
 	rc=0; \
-	for f in schema.json schema.v2.json flows.json errors.json capabilities.json llms.txt; do \
+	for f in schema.json schema.v2.json flows.json errors.json capabilities.json wire.json llms.txt; do \
 		if ! diff -q "docs/$$f" "$$tmp/$$f" >/dev/null 2>&1; then \
 			echo "DRIFT: docs/$$f is stale — run 'make contract' and commit it"; \
 			diff "docs/$$f" "$$tmp/$$f" | head -20; rc=1; \
@@ -164,7 +166,7 @@ contract-check:
 	done; \
 	rm -rf "$$tmp"; \
 	$(PYTHON) -m stapel_tools.readme . --check || rc=1; \
-	if [ $$rc -eq 0 ]; then echo "contract-check: docs/{schema,schema.v2,flows,errors,capabilities,llms.txt} + README.md up to date"; fi; \
+	if [ $$rc -eq 0 ]; then echo "contract-check: docs/{schema,schema.v2,flows,errors,capabilities,wire,llms.txt} + README.md up to date"; fi; \
 	exit $$rc
 
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stapel-chat"
-version = "0.13.0"
+version = "0.14.0"
 description = "Conversations, messaging and support chat for the Stapel framework"
 readme = "README.md"
 license = { text = "MIT" }
@@ -69,6 +69,9 @@ test = [
     "channels",
     "daphne",
     "stapel-tools>=0.84.0,<1",
+    # tests/test_wire_artifact.py validates socket frames against docs/wire.json
+    # (jsonschema + its `referencing` registry, 4.18+).
+    "jsonschema>=4.18",
     # The moderation queue the seam tests meet for real. Optional to the
     # package (moderation.py), required to prove interop — a fake would
     # assert nothing but this suite's own idea of the other side.
@@ -92,7 +95,7 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
-stapel_chat = ["py.typed", "migrations/*.py", "schemas/**/*.json", "docs/capabilities.json", "docs/llms.txt", "docs/flows.json", "docs/errors.json", "CONFIG.MD"]
+stapel_chat = ["py.typed", "migrations/*.py", "schemas/**/*.json", "docs/capabilities.json", "docs/llms.txt", "docs/flows.json", "docs/errors.json", "docs/wire.json", "CONFIG.MD"]
 
 [tool.ruff]
 target-version = "py311"

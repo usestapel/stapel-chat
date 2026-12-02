@@ -24,7 +24,7 @@ pip install stapel-chat
 
 | Fact | Value |
 |---|---|
-| Version | `0.13.0` |
+| Version | `0.14.0` |
 | Python | `>=3.11` (3.11, 3.12, 3.13, 3.14) |
 | HTTP operations | 17 |
 | Config axes | 15 |
@@ -90,6 +90,10 @@ pip install 'stapel-chat[realtime]'
   `delivered` / `activity` frames going through the same service layer the REST
   views call. `ws/chat/inbox` keeps the conversation list live, because a list
   with no socket refreshes on a timer forever however live the open thread is.
+  Both are described frame by frame in
+  [`docs/wire.json`](https://github.com/usestapel/stapel-chat/blob/main/docs/wire.json),
+  generated from the code that builds and parses the frames and drift-gated
+  like the REST contract — generate a client's socket types from it.
 - **Two sequences.** `seq` is a message's immutable place in the thread — the
   sort key and the history anchor. `rev_seq` is its place in the revision
   journal, re-allocated on every edit and delete, and it is what realtime

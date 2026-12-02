@@ -1,0 +1,455 @@
+"""The socket payloads, declared once and built from the declaration.
+
+Every payload chat puts on a socket is built by :meth:`Payload.build`, which
+refuses a field set that differs from the declaration — so the declaration
+below is not a description of the frames, it is the thing that makes them.
+``docs/wire.json`` is rendered from it (``python -m stapel_chat._wire``), and
+``tests/test_wire_artifact.py`` drives both consumers end to end and checks
+every frame that reaches a client against that artifact, both ways.
+
+The envelope around these payloads (``{v, type, stream, payload, seq}``), the
+protocol frames (``hello``, ``welcome``, ``replay_done``, ``resync``, ``kick``,
+``ping``/``pong``, ``error``) and the close codes are stapel-realtime's, and
+the artifact references them rather than restating them.
+
+Plain data: no Django import, so the realtime builders can use it and a
+schema tool can read it without a configured host.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+UUID = "uuid"
+DATE_TIME = "date-time"
+
+
+@dataclass(frozen=True)
+class Field:
+    """One payload key.
+
+    ``required`` matters for client frames only: a server payload always
+    carries every declared key, ``null`` where ``nullable`` allows it.
+    ``enum_source`` names a ``TextChoices`` class (``module:Class``) whose
+    values close the field; it is resolved when the schema is rendered, so
+    this module never imports Django.
+    """
+
+    name: str
+    type: str
+    description: str
+    nullable: bool = False
+    format: str | None = None
+    minimum: int | None = None
+    required: bool = True
+    enum_source: str | None = None
+    items: dict | None = None
+    ref: str | None = None
+
+    def json_schema(self) -> dict[str, Any]:
+        if self.ref is not None:
+            schema: dict[str, Any] = {"$ref": f"#/$defs/{self.ref}"}
+            if self.nullable:
+                schema = {"anyOf": [schema, {"type": "null"}]}
+            schema["description"] = self.description
+            return schema
+        schema = {"type": [self.type, "null"] if self.nullable else self.type}
+        if self.format:
+            schema["format"] = self.format
+        if self.minimum is not None:
+            schema["minimum"] = self.minimum
+        if self.enum_source:
+            values = _choices(self.enum_source)
+            schema["enum"] = values + [None] if self.nullable else values
+        if self.items is not None:
+            schema["items"] = dict(self.items)
+        schema["description"] = self.description
+        return schema
+
+
+@dataclass(frozen=True)
+class Payload:
+    """A payload shape. ``strict`` payloads (everything the server sends)
+    carry exactly the declared keys; a client frame may carry more, and the
+    server ignores what it does not read."""
+
+    name: str
+    description: str
+    fields: tuple[Field, ...]
+    strict: bool = True
+    notes: tuple[str, ...] = field(default=())
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(f.name for f in self.fields)
+
+    def build(self, **values: Any) -> dict[str, Any]:
+        """The payload, in declared key order. A key set that differs from
+        the declaration is a programming error, raised before anything is
+        sent: a field cannot reach the wire without reaching the contract."""
+        names = self.names
+        if set(values) != set(names):
+            missing = sorted(set(names) - set(values))
+            extra = sorted(set(values) - set(names))
+            raise TypeError(
+                f"{self.name} payload does not match its declaration in "
+                f"stapel_chat.wire (missing {missing}, undeclared {extra})"
+            )
+        return {name: values[name] for name in names}
+
+    def json_schema(self) -> dict[str, Any]:
+        schema: dict[str, Any] = {
+            "title": self.name,
+            "description": self.description,
+            "type": "object",
+            "properties": {f.name: f.json_schema() for f in self.fields},
+            "required": [f.name for f in self.fields if f.required],
+            "additionalProperties": not self.strict,
+        }
+        if self.notes:
+            schema["$comment"] = " ".join(self.notes)
+        return schema
+
+
+def _choices(path: str) -> list[str]:
+    from importlib import import_module
+
+    module, _, name = path.partition(":")
+    return [str(v) for v in getattr(import_module(module), name).values]
+
+
+# ── server → client ──────────────────────────────────────────────────────
+
+ATTACHMENT_ITEM = {
+    "type": "object",
+    "required": ["key", "type", "href"],
+    "additionalProperties": True,
+    "description": (
+        "The same render descriptor REST returns as AttachmentResponse "
+        "(docs/schema.json), resolved for this delivery: URL fields are "
+        "signed at push time on a live frame and at replay time on a replay. "
+        "href is the module's own non-expiring link."
+    ),
+}
+
+MESSAGE = Payload(
+    name="message",
+    description=(
+        "One message, or its tombstone. Carried by the journal frames replay "
+        "and live. A deleted message keeps message_id, conversation_id, seq, "
+        "rev_seq and created_at; body is empty, attachments empty, sender_id "
+        "null when the author was erased, deleted true."
+    ),
+    fields=(
+        Field("message_id", "string", "Message id. REST calls this field `id`.", format=UUID),
+        Field("conversation_id", "string", "Owning conversation.", format=UUID),
+        Field(
+            "sender_id", "string",
+            "Author; null for a system line and for an erased author.",
+            nullable=True, format=UUID,
+        ),
+        Field(
+            "seq", "integer",
+            "Place in the thread: immutable and increasing, the sort key. Never a resume cursor. Not gapless: edits and deletes advance the same counter.",
+            minimum=1,
+        ),
+        Field(
+            "rev_seq", "integer",
+            "Place in the revision journal, re-allocated on every edit and "
+            "delete. Equal to the envelope seq of the frame that carries it.",
+            minimum=1,
+        ),
+        Field("kind", "string", "text or system.", enum_source="stapel_chat.models:MessageKind"),
+        Field("body", "string", "Text; empty on a tombstone and on an attachment-only message."),
+        Field("reply_to", "string", "Quoted message id.", nullable=True, format=UUID),
+        Field("attachments", "array", "Render descriptors; empty on a tombstone.", items=ATTACHMENT_ITEM),
+        Field(
+            "client_msg_id", "string",
+            "The sender's idempotency key as stored (trimmed, at most 64 "
+            "characters); null when the send carried none.",
+            nullable=True,
+        ),
+        Field("edited", "boolean", "The body was replaced after posting."),
+        Field("edited_at", "string", "When; null if never edited.", nullable=True, format=DATE_TIME),
+        Field("deleted", "boolean", "This is a tombstone: purge the local copy of message_id."),
+        Field("deleted_at", "string", "When; null while live.", nullable=True, format=DATE_TIME),
+        Field("created_at", "string", "Creation time.", format=DATE_TIME),
+    ),
+)
+
+_CONVERSATION_ID = Field("conversation_id", "string", "The conversation.", format=UUID)
+_USER_ID = Field("user_id", "string", "The participant this is about.", format=UUID)
+
+READ_RECEIPT = Payload(
+    name="chat.read",
+    description=(
+        "A participant's read marker moved forward. The durable answer is "
+        "last_read_seq on the participant row over REST."
+    ),
+    fields=(
+        _CONVERSATION_ID,
+        _USER_ID,
+        Field("last_read_seq", "integer", "Message seq (not rev_seq) read up to.", minimum=0),
+    ),
+)
+
+DELIVERED_RECEIPT = Payload(
+    name="chat.delivered",
+    description=(
+        "A participant's delivery marker moved forward: their client holds "
+        "the message, nobody has necessarily looked at it."
+    ),
+    fields=(
+        _CONVERSATION_ID,
+        _USER_ID,
+        Field("last_delivered_seq", "integer", "Message seq delivered up to.", minimum=0),
+    ),
+)
+
+ACTIVITY = Payload(
+    name="chat.activity",
+    description=(
+        "A participant is typing, recording, uploading, or any state the "
+        "host registered (ACTIVITY_STATES, an open registry). No stop frame "
+        "exists: the indicator expires after ttl_s unless renewed."
+    ),
+    fields=(
+        _CONVERSATION_ID,
+        _USER_ID,
+        Field("state", "string", "A name from the activity-state registry."),
+        Field("ttl_s", "integer", "Seconds to show the indicator without a renewal.", minimum=0),
+    ),
+)
+
+PRESENCE = Payload(
+    name="chat.presence.changed",
+    description=(
+        "A participant's own sockets came up or all went away. Only flips "
+        "travel. The durable answer is online/last_seen_at on every "
+        "participant in the conversation body over REST."
+    ),
+    fields=(
+        _CONVERSATION_ID,
+        _USER_ID,
+        Field("online", "boolean", "Whether that participant has a live socket."),
+        Field(
+            "last_seen_at", "string",
+            "Last evidence of life. Null only when a direct caller of "
+            "presence.announce() passes none; the socket lifecycle always sends a time.",
+            nullable=True, format=DATE_TIME,
+        ),
+        Field(
+            "online_until", "string",
+            "Lease deadline that makes online:true self-limiting: past it, "
+            "treat the participant as offline without waiting for a frame. "
+            "On an offline flip it is the moment of going away. Null only "
+            "when a direct caller of presence.announce() passes none.",
+            nullable=True, format=DATE_TIME,
+        ),
+    ),
+)
+
+INBOX = Payload(
+    name="chat.inbox",
+    description=(
+        "Something was written in a conversation this user takes part in: "
+        "a new message, an edit or a delete. Recoverable by re-listing "
+        "conversations over REST."
+    ),
+    fields=(
+        _CONVERSATION_ID,
+        Field(
+            "conversation_kind", "string", "The thread's kind.",
+            enum_source="stapel_chat.models:ConversationKind",
+        ),
+        Field(
+            "last_seq", "integer",
+            "The conversation's revision counter after this write (the "
+            "highest rev_seq), not the newest message's seq.",
+            minimum=0,
+        ),
+        Field("message", "object", "The message as the conversation stream carries it.", ref="message"),
+    ),
+)
+
+CLEARED = Payload(
+    name="chat.conversation.cleared",
+    description=(
+        "This user cleared their own history of a thread. Sent to their own "
+        "inbox stream only, so their other tabs drop bubbles at or before "
+        "cleared_at; the counterpart is never told."
+    ),
+    fields=(
+        _CONVERSATION_ID,
+        _USER_ID,
+        Field("cleared_at", "string", "The new floor of this reader's history.", nullable=True, format=DATE_TIME),
+    ),
+)
+
+SEND_ERROR = Payload(
+    name="error (answering send)",
+    description=(
+        "The substrate's error payload plus the client_msg_id of the send it "
+        "refuses, so a client can match the refusal to its outbox entry. "
+        "Only errors chat raises for a send carry it; an unauthorized error "
+        "from the substrate's re-authorization does not."
+    ),
+    fields=(
+        Field("code", "string", "Machine code; see errors."),
+        Field("message", "string", "Log half; never shown to a person."),
+        Field(
+            "client_msg_id", "string",
+            "The refused frame's client_msg_id, echoed exactly as sent "
+            "(stringified); null when the send carried none.",
+            nullable=True,
+        ),
+    ),
+)
+
+
+# ── client → server ──────────────────────────────────────────────────────
+
+SEND = Payload(
+    name="send",
+    description=(
+        "Post a message. No direct acknowledgement: the committed row comes "
+        "back as a live frame to every subscriber, sender included, carrying "
+        "client_msg_id. A refusal answers an error frame."
+    ),
+    strict=False,
+    fields=(
+        Field("body", "string", "Text; trimmed. Needs a body or an attachment.", nullable=True, required=False),
+        Field(
+            "attachments", "array",
+            "Attachment inputs, as REST's SendMessageRequest takes them.",
+            nullable=True, required=False,
+            items={"type": "object", "required": ["key", "type"]},
+        ),
+        Field("reply_to", "string", "Message id in this thread to quote.", nullable=True, format=UUID, required=False),
+        Field(
+            "client_msg_id", "string",
+            "Idempotency key: a retry with the same key returns the first "
+            "row instead of posting a second.",
+            nullable=True, required=False,
+        ),
+    ),
+)
+
+EDIT = Payload(
+    name="edit",
+    description="Replace a message's body. Author only.",
+    strict=False,
+    fields=(
+        Field("message_id", "string", "Message to edit.", format=UUID),
+        Field("body", "string", "New non-empty body; trimmed."),
+    ),
+)
+
+DELETE = Payload(
+    name="delete",
+    description="Delete a message, leaving a tombstone. Author only.",
+    strict=False,
+    fields=(Field("message_id", "string", "Message to delete.", format=UUID),),
+)
+
+READ = Payload(
+    name="read",
+    description="Move the caller's read marker forward (never backwards).",
+    strict=False,
+    fields=(
+        Field(
+            "upto_seq", "integer",
+            "Message seq (payload seq, not the envelope seq). Absent means 0, which moves nothing.",
+            minimum=0, required=False,
+        ),
+    ),
+)
+
+DELIVERED = Payload(
+    name="delivered",
+    description="Move the caller's delivery marker forward (never backwards).",
+    strict=False,
+    fields=(
+        Field(
+            "upto_seq", "integer",
+            "Message seq. Absent means 0, which moves nothing.",
+            minimum=0, required=False,
+        ),
+    ),
+)
+
+ACTIVITY_FRAME = Payload(
+    name="activity",
+    description="Announce an activity state; re-send no faster than its ttl_s.",
+    strict=False,
+    fields=(Field("state", "string", "A name from the activity-state registry."),),
+)
+
+#: Client frame type -> payload, for the frames chat adds to the substrate's.
+CLIENT_PAYLOADS: dict[str, Payload] = {
+    "send": SEND,
+    "edit": EDIT,
+    "delete": DELETE,
+    "read": READ,
+    "delivered": DELIVERED,
+    "activity": ACTIVITY_FRAME,
+}
+
+#: What each substrate close code means on a chat socket, keyed by the
+#: substrate's own name for it (stapel_realtime.close_codes.CLOSE_CODE_NAMES).
+CLOSE_MEANINGS: dict[str, str] = {
+    "protocol_error": "Repeated frames that are not v1 envelopes.",
+    "unauthenticated": (
+        "No valid credential at the handshake, or the token expired on an "
+        "open socket. Not terminal: refresh the token and reconnect."
+    ),
+    "forbidden": (
+        "Not a participant of this conversation (or, for a room, no longer a "
+        "member of its scope), at connect or on a re-check; also a "
+        "cookie handshake from an origin not on the allowlist."
+    ),
+    "stream_unknown": "The URL does not name a conversation this socket can serve.",
+    "heartbeat_timeout": "No pong within the heartbeat window.",
+    "revoked": "Membership ended while connected; preceded by a kick frame naming why.",
+    "overflow": "The client read too slowly and the per-socket send queue overflowed.",
+    "data_home_unavailable": "The tenant's data home could not be resolved.",
+}
+
+#: Explanation of the two sequences, rendered into the artifact.
+SEQUENCES = {
+    "envelope_seq": (
+        "Present on journal frames (replay, live) only. It is the message's "
+        "rev_seq: the conversation's revision journal position, bumped by "
+        "every post, edit and delete. It is the resume cursor: send the "
+        "highest one held as hello.last_seq."
+    ),
+    "payload_seq": (
+        "message.seq: the message's immutable place in the thread. Sort by "
+        "it; read/delivered markers and upto_seq are in this sequence."
+    ),
+    "server_seq": (
+        "welcome.server_seq on the conversation socket is the conversation's "
+        "revision counter: the highest envelope seq persisted."
+    ),
+    "client_loop": (
+        "Upsert by message_id, order by payload seq, remember envelope seq "
+        "as the cursor. A signal never carries seq."
+    ),
+}
+
+
+__all__ = [
+    "ACTIVITY",
+    "CLEARED",
+    "CLIENT_PAYLOADS",
+    "CLOSE_MEANINGS",
+    "DELIVERED_RECEIPT",
+    "Field",
+    "INBOX",
+    "MESSAGE",
+    "PRESENCE",
+    "Payload",
+    "READ_RECEIPT",
+    "SEND_ERROR",
+    "SEQUENCES",
+]

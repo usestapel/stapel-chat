@@ -22,6 +22,6 @@ def revoke_on_participant_delete(sender, instance, **kwargs):
     conversation_id, user_id = instance.conversation_id, instance.user_id
     transaction.on_commit(
         lambda: realtime.revoke_participant(
-            conversation_id, user_id, reason="removed_from_conversation"
+            conversation_id, user_id, reason=realtime.KICK_REMOVED
         )
     )

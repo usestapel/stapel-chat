@@ -234,6 +234,27 @@ async def test_empty_send_answers_an_error_frame():
     await sock.send("send", {"body": "   "})
     err = await sock.expect(wire.ERROR)
     assert err.payload["code"] == "empty"
+    assert err.payload["client_msg_id"] is None  # the send carried none
+    await sock.communicator.disconnect()
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_refused_send_echoes_its_client_msg_id():
+    """The error names the outbox entry it refuses, so a client with several
+    sends in flight marks the right bubble failed."""
+    a, b, conv = await database_sync_to_async(_setup_direct)()
+    sock = await _open(conv.id, a)
+    await sock.send("send", {"body": "ok", "client_msg_id": "c-1"})
+    await sock.send("send", {"body": "", "client_msg_id": "c-2"})
+    await sock.send("send", {"body": "x", "reply_to": 42, "client_msg_id": "c-3"})
+    await sock.send("edit", {"message_id": "not-a-uuid", "body": "y"})
+    frames = [f for f in await sock.drain(timeout=0.5) if f.type == wire.ERROR]
+    assert [(f.payload["code"], f.payload.get("client_msg_id", "absent")) for f in frames] == [
+        ("empty", "c-2"),
+        (wire.ERROR_BAD_ENVELOPE, "c-3"),
+        # Only a send's error carries the key; an edit's never did.
+        (wire.ERROR_BAD_ENVELOPE, "absent"),
+    ]
     await sock.communicator.disconnect()
 
 

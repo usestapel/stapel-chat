@@ -591,11 +591,36 @@ Three rules that do not bend:
 | Signal | `chat.activity` | `{conversation_id, user_id, state, ttl_s}` | ephemeral |
 | Signal | `chat.inbox` | `{conversation_id, conversation_kind, last_seq, message{…}}` | ephemeral, on `chat:user:<id>` |
 | Signal | `chat.conversation.cleared` | `{conversation_id, user_id, cleared_at}` | ephemeral, on `chat:user:<id>` — the clearer's OWN tabs, never the counterpart's |
+| Signal | `chat.presence.changed` | `{conversation_id, user_id, online, last_seen_at, online_until}` | ephemeral, on `chat:conv:<id>` |
+
+Every signal's payload, field by field with types and nullability, is in
+`docs/wire.json` (below).
 
 Signals are **not** Actions: no outbox, no retry, no history. Delivering
 "typing…" five minutes late is worse than not delivering it.
 
 ### The wire contract (`consumers.py`, `realtime.py`)
+
+**Machine-readable: `docs/wire.json`** (0.14.0). Both sockets, every client
+frame with the fields its handler reads and the error codes it can answer,
+every server frame with its payload schema, whether it is durable (journal,
+carries `seq`) or a signal, the stream key and path of each socket, the
+handshake auth channels, the close codes, and where the socket message differs
+from REST's `MessageResponse` (`message_id` is REST's `id`). The envelope and
+the protocol frames are referenced from stapel-realtime's
+`schemas/wire/envelope.v1.json`, not restated. Generate a client's socket
+types from it instead of from this section.
+
+It is rendered by `python -m stapel_chat._wire` (part of `make contract`) from
+the code, not written next to it: every payload is built by
+`stapel_chat.wire.Payload.build`, which refuses a key its declaration lacks;
+the signal table is `realtime.SIGNALS`; sockets come from `routing.py`; the
+client frames, the keys each handler reads and its error codes are read from
+the consumers' own handlers, and emission aborts if they disagree with the
+declarations. `tests/test_wire_artifact.py` then drives both sockets end to
+end and checks every frame against the committed artifact in both directions
+(a frame sent but not listed, or listed but never sent, fails), including that
+each nullable field is seen both null and non-null.
 
 Everything below is `stapel-realtime` wire **v1**. Every frame, both
 directions:
@@ -659,13 +684,14 @@ an `error` frame.
 | `replay_done` | `{up_to_seq}` | — |
 | `live` | a message | ✔ |
 | `resync` | `{gap, window, server_seq}` | — — a normal instruction to re-hydrate over REST history, **not** an error; the socket stays open |
-| `kick` | `{reason}` | — — followed by close `4410` |
-| `error` | `{code, message}` | — |
+| `kick` | `{reason}` — `left_conversation`, `removed_from_conversation` or `account_deleted` | — — followed by close `4410` |
+| `error` | `{code, message}`; an error answering `send` adds `client_msg_id` (as sent, or null) | — |
 | `chat.read` | `{conversation_id, user_id, last_read_seq}` | — |
 | `chat.delivered` | `{conversation_id, user_id, last_delivered_seq}` | — |
 | `chat.activity` | `{conversation_id, user_id, state, ttl_s}` | — |
 | `chat.inbox` | `{conversation_id, conversation_kind, last_seq, message}` | — (inbox stream) |
 | `chat.conversation.cleared` | `{conversation_id, user_id, cleared_at}` | — (inbox stream) |
+| `chat.presence.changed` | `{conversation_id, user_id, online, last_seen_at, online_until}` | — |
 
 #### the message payload
 
@@ -704,7 +730,14 @@ the message rather than replaying its URL.
 Substrate: `bad_envelope`, `bad_type`, `unauthorized`. Chat: `empty`,
 `too_long`, `attachments_disabled`, `invalid_attachment`,
 `attachment_not_owned` (the message names the index), `unknown_attachment_type`, `invalid_reply`, `not_found`, `not_author`,
-`not_editable`, `deleted`, `unknown_activity`.
+`not_editable`, `deleted`, `unknown_activity`, `send_refused` (a block; says
+nothing more), `unavailable` (the block store could not be asked; retry).
+`docs/wire.json` → `errors` maps each code to the frames that can draw it.
+
+An error that answers a `send` carries that send's `client_msg_id` (exactly as
+sent, or null when it had none), so a client with several sends in flight
+marks the right outbox entry failed. The substrate's own `unauthorized`, sent
+when a re-check finds the sender no longer a participant, does not carry it.
 
 #### the client loop, in full
 
@@ -1078,7 +1111,7 @@ nobody had put in front of a socket that authenticates by cookie.
   consumers this module subclasses, the way every socket in the fleet does.
 - **Don't bypass the settings namespace** with `os.getenv` at import time.
 
-## Contract emission — the `schema` + `flows` + `errors` + `capabilities` set
+## Contract emission — the `schema` + `flows` + `errors` + `capabilities` + `wire` set
 
 This module emits its **own** machine-readable API contract, per-module
 (contract-pipeline.md §2). Chat is not yet mounted in stapel-example-monolith,
@@ -1088,11 +1121,14 @@ self-contained `$ref` closure, `JWTCookieAuth` security on every protected
 operation, canonical `/chat/api/*` prefix. `tests/test_contract.py` asserts all
 of it.
 
-Regenerate after any serializer/view/url/error/axis change:
+`docs/wire.json` is the socket half (see *The wire contract*), emitted by
+`python -m stapel_chat._wire` and gated by `tests/test_wire_artifact.py`.
+
+Regenerate after any serializer/view/url/error/axis or socket payload change:
 
     make contract        # or: python -m stapel_chat._codegen --out docs
 
-then commit `docs/{schema,flows,errors,capabilities}.json`.
+then commit `docs/{schema,schema.v2,flows,errors,capabilities,wire}.json`.
 
 ## Running the tests — the suite declares its own siblings
 

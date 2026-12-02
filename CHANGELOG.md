@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.14.0] — 2026-12-02
+
+Minor. No migration. REST is unchanged.
+
+- **Socket wire contract:** `docs/wire.json`, the machine-readable description
+  of both WebSocket consumers — every client frame with the fields its handler
+  reads and the error codes it can answer, every server frame with its payload
+  schema and whether it is durable (journal, envelope `seq` = `rev_seq`) or a
+  signal, socket paths and stream keys, handshake auth channels, close codes,
+  and the one field the socket message names differently from REST
+  (`message_id` for REST's `id`). The envelope and protocol frames are
+  referenced from stapel-realtime's `envelope.v1.json`. Emitted by
+  `python -m stapel_chat._wire` in `make contract`, drift-gated by
+  `make contract-check`, shipped in the wheel.
+- Socket payloads are built from declarations in `stapel_chat.wire`
+  (`Payload.build` refuses an undeclared key); signals are listed in
+  `realtime.SIGNALS`, kick reasons in `realtime.KICK_REASONS`.
+- An `error` frame that answers a `send` carries that send's `client_msg_id`
+  (as sent, or null), so a client can match the refusal to its outbox entry.
+- Gates: `tests/test_wire_artifact.py` drives both sockets and checks every
+  frame against the committed `docs/wire.json` in both directions, plus field
+  reads and nullability.
+
 ## [0.13.0] — 2026-11-28
 
 Minor. Migration `0009_rooms` (additive: three columns with defaults, one

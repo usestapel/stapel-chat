@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import logging
 
+from . import wire
 from .attachments import resolve_message, stored_attachments
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,32 @@ SIGNAL_CLEARED = "chat.conversation.cleared"
 #: back on every participant in the conversation body, so a subscriber that
 #: missed the flip learns it on its next read rather than being owed a replay.
 SIGNAL_PRESENCE = "chat.presence.changed"
+
+#: Stream families, as ``docs/wire.json`` names them.
+CONVERSATION = "conversation"
+INBOX = "inbox"
+
+#: Every signal this module puts on a socket: type -> (stream family, payload).
+#: ``docs/wire.json`` is rendered from this table and the payloads in
+#: :mod:`stapel_chat.wire`; the builders below send nothing that is not in it.
+SIGNALS: dict[str, tuple[str, wire.Payload]] = {
+    SIGNAL_READ: (CONVERSATION, wire.READ_RECEIPT),
+    SIGNAL_DELIVERED: (CONVERSATION, wire.DELIVERED_RECEIPT),
+    SIGNAL_ACTIVITY: (CONVERSATION, wire.ACTIVITY),
+    SIGNAL_PRESENCE: (CONVERSATION, wire.PRESENCE),
+    SIGNAL_INBOX: (INBOX, wire.INBOX),
+    SIGNAL_CLEARED: (INBOX, wire.CLEARED),
+}
+
+# ── kick reasons (the ``reason`` of the substrate's ``kick`` frame) ───────
+
+#: The participant left the thread themselves.
+KICK_LEFT = "left_conversation"
+#: The participant row was removed by somebody else (admin, merge).
+KICK_REMOVED = "removed_from_conversation"
+#: The user's account was erased.
+KICK_ACCOUNT_DELETED = "account_deleted"
+KICK_REASONS = (KICK_LEFT, KICK_REMOVED, KICK_ACCOUNT_DELETED)
 
 
 def conversation_stream(conversation_id) -> str:
@@ -102,26 +129,26 @@ def message_payload(msg, conv=None, attachments=None) -> dict:
     """
     conversation_id = conv.id if conv is not None else msg.conversation_id
     deleted = msg.deleted_at is not None
-    return {
-        "message_id": str(msg.id),
-        "conversation_id": str(conversation_id),
-        "sender_id": str(msg.sender_id) if msg.sender_id else None,
-        "seq": msg.seq,
-        "rev_seq": msg.rev_seq,
-        "kind": msg.kind,
-        "body": "" if deleted else msg.body,
-        "reply_to": str(msg.reply_to_id) if msg.reply_to_id else None,
-        "attachments": [] if deleted else (
+    return wire.MESSAGE.build(
+        message_id=str(msg.id),
+        conversation_id=str(conversation_id),
+        sender_id=str(msg.sender_id) if msg.sender_id else None,
+        seq=msg.seq,
+        rev_seq=msg.rev_seq,
+        kind=msg.kind,
+        body="" if deleted else msg.body,
+        reply_to=str(msg.reply_to_id) if msg.reply_to_id else None,
+        attachments=[] if deleted else (
             list(attachments) if attachments is not None
             else stored_attachments(msg)
         ),
-        "client_msg_id": msg.client_msg_id or None,
-        "edited": msg.edited_at is not None,
-        "edited_at": msg.edited_at.isoformat() if msg.edited_at else None,
-        "deleted": deleted,
-        "deleted_at": msg.deleted_at.isoformat() if msg.deleted_at else None,
-        "created_at": msg.created_at.isoformat(),
-    }
+        client_msg_id=msg.client_msg_id or None,
+        edited=msg.edited_at is not None,
+        edited_at=msg.edited_at.isoformat() if msg.edited_at else None,
+        deleted=deleted,
+        deleted_at=msg.deleted_at.isoformat() if msg.deleted_at else None,
+        created_at=msg.created_at.isoformat(),
+    )
 
 
 # ── delivery ─────────────────────────────────────────────────────────────
@@ -145,6 +172,12 @@ def _signal(stream: str, type_: str, payload: dict) -> None:
         logger.debug("chat: signal %s skipped on %s", type_, stream, exc_info=True)
 
 
+def _emit(stream: str, type_: str, **values) -> None:
+    """Build ``type_``'s payload from its declaration and signal it."""
+    _family, payload = SIGNALS[type_]
+    _signal(stream, type_, payload.build(**values))
+
+
 def broadcast_message(msg, conv, participant_ids=()) -> None:
     """Push a created/edited/deleted message to the conversation journal, then
     nudge every participant's inbox.
@@ -155,42 +188,36 @@ def broadcast_message(msg, conv, participant_ids=()) -> None:
     payload = message_payload(msg, conv, attachments=resolve_message(msg))
     _deliver_frame(conversation_stream(conv.id), payload, seq=msg.rev_seq)
     for user_id in participant_ids:
-        _signal(
+        _emit(
             user_stream(user_id),
             SIGNAL_INBOX,
-            {
-                "conversation_id": str(conv.id),
-                "conversation_kind": conv.kind,
-                "last_seq": conv.last_seq,
-                "message": payload,
-            },
+            conversation_id=str(conv.id),
+            conversation_kind=conv.kind,
+            last_seq=conv.last_seq,
+            message=payload,
         )
 
 
 def broadcast_read(conv, user_id, last_read_seq: int) -> None:
     """A read receipt — ephemeral, because ``last_read_seq`` is on the
     participant row and comes back with the conversation over REST."""
-    _signal(
+    _emit(
         conversation_stream(conv.id),
         SIGNAL_READ,
-        {
-            "conversation_id": str(conv.id),
-            "user_id": str(user_id),
-            "last_read_seq": int(last_read_seq),
-        },
+        conversation_id=str(conv.id),
+        user_id=str(user_id),
+        last_read_seq=int(last_read_seq),
     )
 
 
 def broadcast_delivered(conv, user_id, last_delivered_seq: int) -> None:
     """A delivery receipt. Same reasoning as :func:`broadcast_read`."""
-    _signal(
+    _emit(
         conversation_stream(conv.id),
         SIGNAL_DELIVERED,
-        {
-            "conversation_id": str(conv.id),
-            "user_id": str(user_id),
-            "last_delivered_seq": int(last_delivered_seq),
-        },
+        conversation_id=str(conv.id),
+        user_id=str(user_id),
+        last_delivered_seq=int(last_delivered_seq),
     )
 
 
@@ -209,14 +236,12 @@ def broadcast_cleared(conversation_id, user_id, cleared_at) -> None:
     ``cleared_at`` travels with it so an open thread can drop the bubbles it
     is already holding without re-fetching the page to find out where to cut.
     """
-    _signal(
+    _emit(
         user_stream(user_id),
         SIGNAL_CLEARED,
-        {
-            "conversation_id": str(conversation_id),
-            "user_id": str(user_id),
-            "cleared_at": cleared_at.isoformat() if cleared_at else None,
-        },
+        conversation_id=str(conversation_id),
+        user_id=str(user_id),
+        cleared_at=cleared_at.isoformat() if cleared_at else None,
     )
 
 
@@ -224,15 +249,13 @@ def broadcast_activity(conversation_id, user_id, state: str, ttl_s: int) -> None
     """"typing…" and its siblings. Nothing is written; nothing is owed to
     anyone who was not watching. ``ttl_s`` is the client's expiry hint, so no
     "stopped typing" frame is required for the indicator to disappear."""
-    _signal(
+    _emit(
         conversation_stream(conversation_id),
         SIGNAL_ACTIVITY,
-        {
-            "conversation_id": str(conversation_id),
-            "user_id": str(user_id),
-            "state": state,
-            "ttl_s": int(ttl_s),
-        },
+        conversation_id=str(conversation_id),
+        user_id=str(user_id),
+        state=state,
+        ttl_s=int(ttl_s),
     )
 
 
@@ -260,20 +283,18 @@ def broadcast_presence(
     own clock, with no extra traffic, no poll, and no event that would have to
     be invented for a non-happening.
     """
-    _signal(
+    _emit(
         conversation_stream(conversation_id),
         SIGNAL_PRESENCE,
-        {
-            "conversation_id": str(conversation_id),
-            "user_id": str(user_id),
-            "online": bool(online),
-            "last_seen_at": last_seen_at.isoformat() if last_seen_at else None,
-            "online_until": online_until.isoformat() if online_until else None,
-        },
+        conversation_id=str(conversation_id),
+        user_id=str(user_id),
+        online=bool(online),
+        last_seen_at=last_seen_at.isoformat() if last_seen_at else None,
+        online_until=online_until.isoformat() if online_until else None,
     )
 
 
-def revoke_participant(conversation_id, user_id, reason: str = "left_conversation") -> None:
+def revoke_participant(conversation_id, user_id, reason: str = KICK_LEFT) -> None:
     """End an open subscription now, when membership ends mid-socket."""
     try:
         from stapel_realtime.delivery import revoke
@@ -283,10 +304,18 @@ def revoke_participant(conversation_id, user_id, reason: str = "left_conversatio
 
 
 __all__ = [
+    "CONVERSATION",
+    "INBOX",
+    "KICK_ACCOUNT_DELETED",
+    "KICK_LEFT",
+    "KICK_REASONS",
+    "KICK_REMOVED",
+    "SIGNALS",
     "SIGNAL_ACTIVITY",
     "SIGNAL_CLEARED",
     "SIGNAL_DELIVERED",
     "SIGNAL_INBOX",
+    "SIGNAL_PRESENCE",
     "SIGNAL_READ",
     "STREAM_MODULE",
     "broadcast_activity",

@@ -40,7 +40,7 @@ DOCS = REPO / "docs"
 TRIAD = ("schema.json", "flows.json", "errors.json")
 # The fifth artifact: docs/llms.txt (badge-canon §3, stapel_tools.llms_txt) —
 # an agent-sized slice of capabilities.json (+ this triad), same discipline.
-ARTIFACTS = TRIAD + ("schema.v2.json", "capabilities.json", "llms.txt")
+ARTIFACTS = TRIAD + ("schema.v2.json", "capabilities.json", "wire.json", "llms.txt")
 
 
 def _llms_budget() -> str:
@@ -55,7 +55,7 @@ LLMS_BUDGET = _llms_budget()
 
 
 def _emit(out_dir: Path) -> None:
-    for module in ("stapel_chat._codegen", "stapel_chat._capabilities"):
+    for module in ("stapel_chat._codegen", "stapel_chat._capabilities", "stapel_chat._wire"):
         subprocess.run(
             [sys.executable, "-m", module, "--out", str(out_dir)],
             cwd=str(REPO),
