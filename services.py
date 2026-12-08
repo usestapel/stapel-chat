@@ -1887,6 +1887,12 @@ def drawn_last_line(*, kind: str, body: str, deleted: bool) -> str | None:
     return (body or "").strip() or None
 
 
+#: Every value :func:`last_line_reason` can return besides ``None``: the
+#: closed set ``LastMessageResponse.preview_reason`` declares in the schema.
+#: A new reason is added here, in the function and in the changelog together.
+PREVIEW_REASONS = ("deleted", "hidden", "attachment", "system")
+
+
 def last_line_reason(
     *, kind: str, body: str, deleted: bool, has_attachments: bool,
     hidden: bool = False,
@@ -2124,8 +2130,8 @@ def last_message_of(conversation: Conversation, *, cleared_at=None):
     )
 
 
-def _subject_title_matches(qs, *, needle: str):
-    """``(ids whose subject card matches, {(type, key): resolution})``.
+def _subject_title_matches(qs, *, needle: str, viewer=None):
+    """``(ids whose subject card matches, {(type, key, scope): resolution})``.
 
     A subject's title is not in this database — it belongs to whoever owns the
     subject — so matching it means resolving cards, which is a batched comm
@@ -2150,7 +2156,9 @@ def _subject_title_matches(qs, *, needle: str):
         .order_by("-updated_at")
         # updated_at rides along because this queryset is DISTINCT and Postgres
         # refuses to order a DISTINCT select by a column that is not in it.
-        .values_list("id", "subject_type", "subject_key", "updated_at")[: limit + 1]
+        .values_list(
+            "id", "subject_type", "subject_key", "updated_at", "scope_key"
+        )[: limit + 1]
     )
     truncated = len(rows) > limit
     if truncated:
@@ -2161,13 +2169,18 @@ def _subject_title_matches(qs, *, needle: str):
             "(raise STAPEL_CHAT['SEARCH_SUBJECT_SCAN'] if that is too few)",
             limit,
         )
-    resolved = resolve_cards({(row[1], row[2]) for row in rows})
+    resolved = resolve_cards(
+        {(row[1], row[2], row[4]) for row in rows}, viewer_id=_card_viewer_id(viewer)
+    )
     types = get_subject_types()
     ids = [
         row[0]
         for row in rows
         if card_matches(
-            row[1], (resolved.get((row[1], row[2])) or {}).get("card"), needle, types
+            row[1],
+            (resolved.get((row[1], row[2], row[4])) or {}).get("card"),
+            needle,
+            types,
         )
     ]
     return ids, resolved
@@ -2220,7 +2233,9 @@ def _search_inbox(qs, *, viewer, needle: str):
     if "last_message_seq" not in qs.query.annotations:
         qs = with_last_message(qs, viewer=viewer)
     matched |= _last_line_q(needle=needle)
-    subject_ids, resolutions = _subject_title_matches(qs, needle=needle)
+    subject_ids, resolutions = _subject_title_matches(
+        qs, needle=needle, viewer=viewer
+    )
     if subject_ids:
         matched |= Q(id__in=subject_ids)
     return qs.filter(matched), resolutions
@@ -2229,7 +2244,7 @@ def _search_inbox(qs, *, viewer, needle: str):
 def filter_inbox(qs, *, viewer, search: str = "", unread_only: bool = False):
     """The conversation list's two filters, applied BEFORE pagination.
 
-    Returns ``(queryset, {(subject_type, subject_key): resolution})`` — the
+    Returns ``(queryset, {(subject_type, subject_key, scope_key): resolution})`` — the
     second is whatever the search already resolved, handed to
     :func:`subject_cards_for` so one request asks a card provider once.
     """
@@ -2622,36 +2637,44 @@ def presence_for(conversations, viewer=None) -> dict:
     return snapshot(user_ids)
 
 
-def subject_cards_for(conversations, resolved=None) -> dict:
+def _card_viewer_id(viewer):
+    """The ``viewer_id`` a scoped card call carries, or ``None`` for nobody."""
+    if viewer is None or not getattr(viewer, "is_authenticated", False):
+        return None
+    return str(viewer.pk)
+
+
+def subject_cards_for(conversations, resolved=None, viewer=None) -> dict:
     """``[Conversation, …] -> {conversation_id: resolution}`` — one call per
-    subject type for the whole list, never one per conversation.
+    subject type for the whole list, never one per conversation (one per
+    scope for a ``card_scoped`` type, see :func:`subjects.resolve_cards`).
 
     A conversation with no subject is simply absent from the answer; that is
     not a degradation, it is a thread about nothing in particular.
 
-    ``resolved`` is a ``{(type, key): resolution}`` map a caller already has —
-    the inbox search resolves cards to match titles, and asking the same
-    provider for the same keys again in the same request would be a second
-    round trip for an answer already in hand. Only the pairs it does not cover
-    are fetched.
+    ``resolved`` is a ``{(type, key, scope_key): resolution}`` map a caller
+    already has — the inbox search resolves cards to match titles, and asking
+    the same provider for the same keys again in the same request would be a
+    second round trip for an answer already in hand. Only the subjects it does
+    not cover are fetched. ``viewer`` is who the cards are read for; every
+    HTTP path passes the request's user.
     """
     from .subjects import resolve_cards
 
-    pairs = {
-        (c.subject_type, c.subject_key)
-        for c in conversations
-        if c.subject_type and c.subject_key
-    }
-    if not pairs:
+    def subject(c):
+        return (c.subject_type, c.subject_key, c.scope_key)
+
+    wanted = {subject(c) for c in conversations if c.subject_type and c.subject_key}
+    if not wanted:
         return {}
-    known = {pair: resolution for pair, resolution in (resolved or {}).items()}
-    missing = pairs - set(known)
+    known = dict(resolved or {})
+    missing = wanted - set(known)
     if missing:
-        known.update(resolve_cards(missing))
+        known.update(resolve_cards(missing, viewer_id=_card_viewer_id(viewer)))
     return {
-        str(c.id): known[(c.subject_type, c.subject_key)]
+        str(c.id): known[subject(c)]
         for c in conversations
-        if (c.subject_type, c.subject_key) in known
+        if subject(c) in known
     }
 
 

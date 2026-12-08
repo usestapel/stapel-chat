@@ -41,6 +41,8 @@ def _clean_subject_registry():
     # A function name has exactly one provider, process-wide. Leave the
     # registry as we found it or the next test inherits this one's stand-in.
     function_registry._providers.pop("classified.subject_cards", None)
+    function_registry._providers.pop("posts.subject_cards", None)
+    function_registry._schemas.pop("posts.subject_cards", None)
 
 
 @pytest.fixture
@@ -286,3 +288,196 @@ class TestCards:
     ):
         conv = services.create_direct(owner=user, other_user_id=other_user.id)
         assert services.subject_cards_for([conv]) == {}
+
+
+# ── Scoped cards (card_scoped opt-in) ────────────────────────────────────
+
+
+def _strict_provider(name, calls):
+    """A provider whose request schema is ``{keys}`` and nothing else — the
+    shape of every card provider before stapel-posts 0.2.3."""
+    from stapel_core.comm import function
+
+    @function(
+        name,
+        schema={
+            "type": "object",
+            "required": ["keys"],
+            "properties": {"keys": {"type": "array", "items": {"type": "string"}}},
+            "additionalProperties": False,
+        },
+    )
+    def _cards(payload):
+        calls.append(dict(payload))
+        if set(payload) != {"keys"}:
+            raise ValueError(f"unexpected fields {sorted(set(payload) - {'keys'})}")
+        return {"cards": {k: {"title": k} for k in payload["keys"]}}
+
+
+def _narrowing_provider(calls):
+    """posts.subject_cards as 0.2.3 serves it: optional scope_key and
+    viewer_id narrow the answer to `gone` only when sent."""
+    from stapel_core.comm import function
+
+    home = {"p1": "s-a", "p2": "s-b"}
+
+    @function("posts.subject_cards")
+    def _cards(payload):
+        calls.append(dict(payload))
+        scope = payload.get("scope_key")
+        viewer = payload.get("viewer_id")
+        out = {}
+        for k in payload["keys"]:
+            visible = (scope is None or home.get(k) == scope) and viewer != "blocked"
+            out[k] = {"id": k, "gone": not visible}
+        return {"cards": out}
+
+
+class TestScopedCards:
+    def test_by_default_the_call_is_keys_alone_whatever_the_caller_knows(self):
+        """Byte-identical to 0.15.1 for a host that does not opt in: one call
+        per type across scopes, `{keys}` only, even with a viewer at hand."""
+        calls = []
+        _strict_provider("classified.subject_cards", calls)
+        register_subject_type("listing", {"card_function": "classified.subject_cards"})
+
+        out = resolve_cards(
+            [("listing", "a", "s-a"), ("listing", "b", "s-b"), ("listing", "a", "s-b")],
+            viewer_id="42",
+        )
+
+        assert calls == [{"keys": ["a", "b"]}]
+        assert out[("listing", "a", "s-a")]["card"] == {"title": "a"}
+        assert out[("listing", "a", "s-b")]["card"] == {"title": "a"}
+        assert get_subject_types()["listing"]["card_scoped"] is False
+
+    def test_an_opted_in_type_is_asked_once_per_scope_with_scope_and_viewer(self):
+        calls = []
+        _narrowing_provider(calls)
+        register_subject_type(
+            "post", {"card_function": "posts.subject_cards", "card_scoped": True}
+        )
+
+        out = resolve_cards(
+            [("post", "p1", "s-a"), ("post", "p2", "s-a"), ("post", "p1", "s-b")],
+            viewer_id="42",
+        )
+
+        assert sorted(calls, key=lambda c: c["scope_key"]) == [
+            {"keys": ["p1", "p2"], "scope_key": "s-a", "viewer_id": "42"},
+            {"keys": ["p1"], "scope_key": "s-b", "viewer_id": "42"},
+        ]
+        # The same key in two rooms is two answers: p1 lives in s-a.
+        assert out[("post", "p1", "s-a")]["card"]["gone"] is False
+        assert out[("post", "p1", "s-b")]["card"]["gone"] is True
+        assert out[("post", "p2", "s-a")]["card"]["gone"] is True
+
+    def test_no_reader_means_no_viewer_id_not_a_null_one(self):
+        calls = []
+        _narrowing_provider(calls)
+        register_subject_type(
+            "post", {"card_function": "posts.subject_cards", "card_scoped": True}
+        )
+        resolve_cards([("post", "p1", "s-a")])
+        assert calls == [{"keys": ["p1"], "scope_key": "s-a"}]
+
+    def test_inversion_opting_a_strict_provider_in_fails_closed(self):
+        """The reason the flag is opt-in: a provider that forbids extra
+        fields refuses the narrowing call. The header degrades to
+        `card_function_failed` with no card — never to an unnarrowed one."""
+        calls = []
+        _strict_provider("classified.subject_cards", calls)
+        register_subject_type(
+            "listing",
+            {"card_function": "classified.subject_cards", "card_scoped": True},
+        )
+
+        out = resolve_cards([("listing", "a", "s-a")], viewer_id="42")
+
+        assert out[("listing", "a", "s-a")] == {
+            "card": None,
+            "meta_status": META_PARTIAL,
+            "meta_reason": REASON_FAILED,
+        }
+
+    def test_a_failed_scope_does_not_borrow_another_scopes_answer(self):
+        from stapel_core.comm import function
+
+        @function("posts.subject_cards")
+        def _cards(payload):
+            if payload["scope_key"] == "s-b":
+                raise RuntimeError("down")
+            return {"cards": {k: {"id": k, "gone": False} for k in payload["keys"]}}
+
+        register_subject_type(
+            "post", {"card_function": "posts.subject_cards", "card_scoped": True}
+        )
+        out = resolve_cards([("post", "p1", "s-a"), ("post", "p1", "s-b")], viewer_id="1")
+        assert out[("post", "p1", "s-a")]["meta_status"] == META_OK
+        assert out[("post", "p1", "s-b")]["card"] is None
+        assert out[("post", "p1", "s-b")]["meta_reason"] == REASON_FAILED
+
+    def test_the_conversation_endpoint_sends_its_scope_and_its_reader(
+        self, auth_client, user, other_user
+    ):
+        calls = []
+        _narrowing_provider(calls)
+        register_subject_type(
+            "post", {"card_function": "posts.subject_cards", "card_scoped": True}
+        )
+        conv = services.create_direct(
+            owner=user, other_user_id=other_user.id,
+            subject_type="post", subject_key="p1",
+        )
+
+        resp = auth_client.get(f"/chat/api/v1/conversations/{conv.id}")
+
+        assert resp.status_code == 200, resp.content
+        assert calls == [
+            {"keys": ["p1"], "scope_key": conv.scope_key, "viewer_id": str(user.pk)}
+        ]
+
+    def test_inversion_the_same_endpoint_without_the_flag_sends_keys_alone(
+        self, auth_client, user, other_user
+    ):
+        calls = []
+        _narrowing_provider(calls)
+        register_subject_type("post", {"card_function": "posts.subject_cards"})
+        conv = services.create_direct(
+            owner=user, other_user_id=other_user.id,
+            subject_type="post", subject_key="p1",
+        )
+
+        resp = auth_client.get(f"/chat/api/v1/conversations/{conv.id}")
+
+        assert resp.status_code == 200, resp.content
+        assert calls == [{"keys": ["p1"]}]
+        assert resp.json()["subject"]["card"] == {"id": "p1", "gone": False}
+
+    def test_an_inbox_search_reads_the_narrowed_title(
+        self, auth_client, user, other_user
+    ):
+        """The search matches card titles; a scoped type is matched on the
+        card this reader may see, and that answer is reused for the page."""
+        calls = []
+        from stapel_core.comm import function
+
+        @function("posts.subject_cards")
+        def _cards(payload):
+            calls.append(dict(payload))
+            return {"cards": {k: {"title": "Bicycle"} for k in payload["keys"]}}
+
+        register_subject_type(
+            "post", {"card_function": "posts.subject_cards", "card_scoped": True}
+        )
+        services.create_direct(
+            owner=user, other_user_id=other_user.id,
+            subject_type="post", subject_key="p9",
+        )
+
+        resp = auth_client.get("/chat/api/v1/conversations", {"search": "bicycle"})
+
+        assert resp.status_code == 200, resp.content
+        assert len(calls) == 1
+        assert calls[0]["viewer_id"] == str(user.pk)
+        assert "scope_key" in calls[0]

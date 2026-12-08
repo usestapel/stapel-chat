@@ -517,6 +517,28 @@ Two rules a provider must honour, and chat holds it to both:
   in the attachment vocabulary. A conversation never fails to open because a
   catalogue blinked.
 
+**Scoped cards — opt in with `card_scoped: True` (0.15.2).** A provider that
+can narrow its answer to the room and the reader (stapel-posts 0.2.3+
+`posts.subject_cards`: a post of another scope, or one the reader may not
+read, comes back `gone`) is declared so:
+
+```python
+STAPEL_CHAT["SUBJECT_TYPES"] = {
+    "post": {"card_function": "posts.subject_cards", "card_scoped": True},
+}
+```
+
+Chat then asks `{keys, scope_key, viewer_id}`: `scope_key` is the
+conversation's scope, `viewer_id` the requesting user's id (omitted for a
+call with no signed-in reader), and the page costs one call per scope instead
+of one per type. A failed call is still `card_function_failed` with no card —
+never an unnarrowed one. The default is `False`, and it stays the right one
+for every provider whose request schema forbids extra fields
+(`additionalProperties: false`, e.g. `classified.subject_cards`): such a type
+is asked `{keys}` alone, exactly as before 0.15.2. A host that serves
+`posts.subject_cards` without the flag gets the 0.2.2 answer — cards narrowed
+by neither scope nor reader.
+
 **For a DIRECT thread the subject is part of the thread's identity.** See the
 0.6.0 CHANGELOG: the same two people asking about a different subject get a
 different thread, where before they were folded into the single thread they
@@ -665,6 +687,11 @@ managing one are different capabilities. The caller must also read the room
   words in `SYSTEM_LINE_LABELS`).
 - **hidden** takes a room off the default list (`?hidden=true` lists only
   hidden ones); it stays readable by id. Archive = hide (+ close).
+- **Hidden and closed rooms stay readable by id for their readers.** Neither
+  flag is an access rule: `GET /conversations/{id}`, its message history and
+  its attachment links answer every caller the room's read gate (§10) admits,
+  exactly as for an open, listed room. Restricting who reads a room is the
+  access policy's job (`access_mode`), never `hidden`'s.
 - **pinned**: `?pinned=true` lists pinned rooms — a "general chat on top,
   topics below" screen is two calls (`?pinned=true` and `?membership=scope&
   pinned=false`). Other list filters: `membership=scope|explicit`,
@@ -712,7 +739,13 @@ mandate on the default provider) names the scope's moderators.
   send and two opposite moves neither deadlock nor let a stale instance win.
   PostgreSQL tests: `tests/test_concurrency_postgres.py` (marker `postgres`).
 
-Where a message body leaves the server, and what a hidden one does there:
+**Who receives the body of a hidden message: its author and holders of the
+moderation capability (`ScopeProvider.can_moderate` for the conversation's
+scope), over REST only. Every other reader receives a tombstone** — the same
+`id` and `seq`, `body` "", `attachments` [], `hidden: true`, `deleted: false`.
+`hidden: true` with a body therefore means the caller is the author or a
+moderator, never a leak. Where a message body leaves the server, and what a
+hidden one does there:
 
 | exit | hidden message |
 |---|---|

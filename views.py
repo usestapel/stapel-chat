@@ -8,6 +8,7 @@ on ``seq`` — the canonical anchor case — and supports both directions.
 """
 from django.core.exceptions import ValidationError
 from django.http import HttpResponseRedirect
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import permissions, status
 from rest_framework.views import APIView
@@ -122,6 +123,56 @@ __all__ = [
     "SupportResolveView",
     "SupportReopenView",
 ]
+
+
+# ── Path parameters ───────────────────────────────────────────────────────
+# Declared once and attached at class level, so every method of a view
+# documents the ids in its path the same way.
+
+CONVERSATION_ID = OpenApiParameter(
+    name="conversation_id",
+    type=OpenApiTypes.UUID,
+    location=OpenApiParameter.PATH,
+    description=(
+        "The conversation's `id`. Resolved inside the caller's scope and "
+        "through the same read gate as the conversation itself: a "
+        "conversation the caller may not read answers 404 "
+        "`error.404.chat_conversation_not_found` or 403 "
+        "`error.403.chat_not_participant`, never its content. A hidden or "
+        "closed room stays readable by id for its readers."
+    ),
+)
+MESSAGE_ID = OpenApiParameter(
+    name="message_id",
+    type=OpenApiTypes.UUID,
+    location=OpenApiParameter.PATH,
+    description=(
+        "The message's `id`. Looked up inside `conversation_id` only, after "
+        "that conversation's read gate; an id from another conversation "
+        "answers 404 `error.404.chat_message_not_found`, and so does a "
+        "message the caller cleared from their own history (the moderation "
+        "routes excepted)."
+    ),
+)
+SUPPORT_CONVERSATION_ID = OpenApiParameter(
+    name="conversation_id",
+    type=OpenApiTypes.UUID,
+    location=OpenApiParameter.PATH,
+    description=(
+        "The support conversation's `id`, resolved inside the caller's scope. "
+        "Only a support operator may act on it: anyone else gets 403 "
+        "`error.403.chat_not_operator`."
+    ),
+)
+ATTACHMENT_INDEX = OpenApiParameter(
+    name="index",
+    type=OpenApiTypes.INT,
+    location=OpenApiParameter.PATH,
+    description=(
+        "Zero-based position of the attachment in the message's "
+        "`attachments` list."
+    ),
+)
 
 
 # ── Pagination ────────────────────────────────────────────────────────────
@@ -611,13 +662,21 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
                 description="`true`: only pinned rooms; `false`: only unpinned. Anything else: no filter.",
             ),
             OpenApiParameter(
-                name="membership", type=str, location=OpenApiParameter.QUERY,
-                enum=["explicit", "scope"],
+                name="membership", location=OpenApiParameter.QUERY,
+                type={
+                    "type": "string",
+                    "enum": ["explicit", "scope"],
+                    "description": "Which kind of membership a listed conversation has: `scope` (a room) or `explicit` (a participant thread).",
+                },
                 description="`scope`: only rooms; `explicit`: only participant threads. Anything else: no filter.",
             ),
             OpenApiParameter(
-                name="subject", type=str, location=OpenApiParameter.QUERY,
-                enum=["none", "any"],
+                name="subject", location=OpenApiParameter.QUERY,
+                type={
+                    "type": "string",
+                    "enum": ["none", "any"],
+                    "description": "Whether a listed conversation is about a subject: `any` (about one) or `none` (about nothing).",
+                },
                 description="`none`: only threads about no subject (general rooms); `any`: only threads about one.",
             ),
             OpenApiParameter(
@@ -712,7 +771,9 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
         # is why the provider contract is a batch in the first place. A search
         # that already resolved these cards hands them over rather than making
         # the same provider answer the same keys twice in one request.
-        cards = services.subject_cards_for(page, resolved=resolved_subjects)
+        cards = services.subject_cards_for(
+            page, resolved=resolved_subjects, viewer=request.user
+        )
         # Same batching rule for presence: one query for every participant on
         # the page, never one per row.
         presence = services.presence_for(page, viewer=request.user)
@@ -824,7 +885,7 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
             .filter(id=conv.id)
             .first()
         )
-        cards = services.subject_cards_for([conv])
+        cards = services.subject_cards_for([conv], viewer=request.user)
         response_cls = self.get_response_serializer_class()
         return StapelResponse(
             response_cls(
@@ -840,7 +901,7 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
         )
 
 
-@extend_schema(tags=["Chat"])
+@extend_schema(tags=["Chat"], parameters=[CONVERSATION_ID])
 class ConversationDetailView(SerializerSeamMixin, APIView):
     """Retrieve a single conversation, or LEAVE it (participant-only).
 
@@ -870,7 +931,7 @@ class ConversationDetailView(SerializerSeamMixin, APIView):
         participant, denied = _gate(conv, request.user)
         if denied is not None:
             return denied
-        cards = services.subject_cards_for([conv])
+        cards = services.subject_cards_for([conv], viewer=request.user)
         response_cls = self.get_response_serializer_class()
         return StapelResponse(
             response_cls(
@@ -930,7 +991,9 @@ class ConversationDetailView(SerializerSeamMixin, APIView):
                 conversation_to_dto(
                     conv,
                     participant,
-                    services.subject_cards_for([conv]).get(str(conv.id)),
+                    services.subject_cards_for([conv], viewer=request.user).get(
+                        str(conv.id)
+                    ),
                     services.presence_for([conv], viewer=request.user),
                     services.room_states([conv], viewer=request.user).get(conv.pk),
                 )
@@ -959,7 +1022,7 @@ class ConversationDetailView(SerializerSeamMixin, APIView):
         return StapelResponse(status=status.HTTP_204_NO_CONTENT)
 
 
-@extend_schema(tags=["Chat"])
+@extend_schema(tags=["Chat"], parameters=[CONVERSATION_ID])
 class RejoinConversationView(SerializerSeamMixin, APIView):
     """Take back a departure — ``POST /conversations/{id}/rejoin`` -> ``204``.
 
@@ -997,7 +1060,7 @@ class RejoinConversationView(SerializerSeamMixin, APIView):
         return StapelResponse(status=status.HTTP_204_NO_CONTENT)
 
 
-@extend_schema(tags=["Chat"])
+@extend_schema(tags=["Chat"], parameters=[CONVERSATION_ID])
 class ClearConversationView(SerializerSeamMixin, APIView):
     """Clear your own history of a thread — ``POST /conversations/{id}/clear``
     -> ``204``.
@@ -1047,7 +1110,7 @@ class ClearConversationView(SerializerSeamMixin, APIView):
         return StapelResponse(status=status.HTTP_204_NO_CONTENT)
 
 
-@extend_schema(tags=["Chat"])
+@extend_schema(tags=["Chat"], parameters=[CONVERSATION_ID])
 class MessageListCreateView(SerializerSeamMixin, APIView):
     """History (anchor by seq, both directions) or send a message."""
 
@@ -1167,7 +1230,7 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
         )
 
 
-@extend_schema(tags=["Chat"])
+@extend_schema(tags=["Chat"], parameters=[CONVERSATION_ID, MESSAGE_ID])
 class MessageDetailView(SerializerSeamMixin, APIView):
     """Edit or delete one message. Author only.
 
@@ -1279,7 +1342,7 @@ class _ModerationView(SerializerSeamMixin, APIView):
         )
 
 
-@extend_schema(tags=["Chat"])
+@extend_schema(tags=["Chat"], parameters=[CONVERSATION_ID, MESSAGE_ID])
 class HideMessageView(_ModerationView):
     """Hide a message, keeping its content (``ScopeProvider.can_moderate``).
 
@@ -1305,7 +1368,7 @@ class HideMessageView(_ModerationView):
         return self._answer(request, msg)
 
 
-@extend_schema(tags=["Chat"])
+@extend_schema(tags=["Chat"], parameters=[CONVERSATION_ID, MESSAGE_ID])
 class UnhideMessageView(_ModerationView):
     """Lift a hide (moderators): re-delivered whole to every reader."""
 
@@ -1318,7 +1381,7 @@ class UnhideMessageView(_ModerationView):
         return self._answer(request, msg)
 
 
-@extend_schema(tags=["Chat"])
+@extend_schema(tags=["Chat"], parameters=[CONVERSATION_ID, MESSAGE_ID])
 class MoveMessageView(_ModerationView):
     """Move a message to another room of the same scope (moderators of that
     scope who read both rooms). Answers ``201`` with the COPY; the original
@@ -1384,7 +1447,7 @@ def _open_url(attachment: dict):
     return attachment.get("poster_url") or None
 
 
-@extend_schema(tags=["Chat"])
+@extend_schema(tags=["Chat"], parameters=[CONVERSATION_ID, MESSAGE_ID, ATTACHMENT_INDEX])
 class MessageAttachmentView(SerializerSeamMixin, APIView):
     """Open one attachment: a redirect to a URL resolved for this request.
 
@@ -1437,7 +1500,7 @@ class MessageAttachmentView(SerializerSeamMixin, APIView):
         return response
 
 
-@extend_schema(tags=["Chat"])
+@extend_schema(tags=["Chat"], parameters=[CONVERSATION_ID])
 class MarkReadView(SerializerSeamMixin, APIView):
     """Advance the requesting user's read and delivery markers.
 
@@ -1476,7 +1539,7 @@ class MarkReadView(SerializerSeamMixin, APIView):
         return StapelResponse({"updated": moved, "delivered": delivered})  # noqa: R006
 
 
-@extend_schema(tags=["Chat"])
+@extend_schema(tags=["Chat"], parameters=[CONVERSATION_ID])
 class ActivityView(SerializerSeamMixin, APIView):
     """Announce "typing…" (or any registered activity) to the conversation.
 
@@ -1536,7 +1599,7 @@ class SupportQueueView(SerializerSeamMixin, APIView):
         # ONE card call per subject type for the whole page. Resolving per
         # conversation would make a fifty-row inbox fifty round trips, which
         # is why the provider contract is a batch in the first place.
-        cards = services.subject_cards_for(page)
+        cards = services.subject_cards_for(page, viewer=request.user)
         # Same batching rule for presence: one query for every participant on
         # the page, never one per row.
         presence = services.presence_for(page, viewer=request.user)
@@ -1552,7 +1615,7 @@ class SupportQueueView(SerializerSeamMixin, APIView):
         return paginator.get_paginated_response(items)
 
 
-@extend_schema(tags=["Chat support"])
+@extend_schema(tags=["Chat support"], parameters=[SUPPORT_CONVERSATION_ID])
 class SupportAssignView(SerializerSeamMixin, APIView):
     """Assign the requesting user (as operator) to a support conversation."""
 
@@ -1634,7 +1697,10 @@ class _SupportTransitionView(SerializerSeamMixin, APIView):
         )
 
 
-@extend_schema(tags=["Chat support"], request=None, responses={200: ConversationResponseSerializer})
+@extend_schema(
+    tags=["Chat support"], parameters=[SUPPORT_CONVERSATION_ID],
+    request=None, responses={200: ConversationResponseSerializer},
+)
 class SupportResolveView(_SupportTransitionView):
     """Mark a support conversation resolved."""
 
@@ -1642,7 +1708,10 @@ class SupportResolveView(_SupportTransitionView):
         return services.resolve_support(conversation=conv)
 
 
-@extend_schema(tags=["Chat support"], request=None, responses={200: ConversationResponseSerializer})
+@extend_schema(
+    tags=["Chat support"], parameters=[SUPPORT_CONVERSATION_ID],
+    request=None, responses={200: ConversationResponseSerializer},
+)
 class SupportReopenView(_SupportTransitionView):
     """Reopen a resolved support conversation."""
 

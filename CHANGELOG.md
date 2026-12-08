@@ -1,5 +1,85 @@
 # Changelog
 
+## [0.15.2] — 2026-12-09
+
+Patch. No migration. One opt-in behaviour (scoped subject cards); a host that
+does not set it gets byte-for-byte what 0.15.1 does, on the wire and in every
+card call. The contract documents say more, and say it in whole sentences.
+`docs/wire.json` is unchanged but for its version.
+
+### Added — scoped subject cards (`card_scoped`, opt-in)
+
+- A subject-type policy may set **`card_scoped: True`** (default `False`).
+  Its card calls then carry `{keys, scope_key, viewer_id}` — the
+  conversation's scope and the requesting user's id (`viewer_id` omitted when
+  there is no signed-in reader) — one call per scope on the page instead of
+  one per type, so a provider that narrows by room and reader can. This is
+  what stapel-posts 0.2.3 `posts.subject_cards` accepts: a host serving
+  `post` subjects sets the flag to stop a card leaking a post of another
+  scope, or one the reader may not read (MODULE.md §8).
+- The flag is opt-in because every other card provider's request schema is
+  `additionalProperties: false`: such a type is still asked `{keys}` alone.
+  A failed scoped call stays `card_function_failed` with no card, never an
+  unnarrowed answer. The inbox search matches titles on the narrowed card.
+- `subjects.resolve_cards` takes `(type, key[, scope_key])` tuples and a
+  `viewer_id` keyword; `services.subject_cards_for` takes `viewer`, and every
+  HTTP path passes the request's user.
+
+### Fixed — the contract
+
+- **Every path parameter is described.** `conversation_id`, `message_id` and
+  the attachment `index` had no description anywhere (25 parameters; seven of
+  them new in 0.15.0, on `PATCH /conversations/{id}`, `…/hide`, `…/unhide`
+  and `…/move`). The description says what the id is resolved through: the
+  conversation's read gate (a conversation the caller may not read answers
+  404 or 403, never its content; a hidden or closed room stays readable by
+  id), and for a message, its conversation only.
+- `HideMessageRequest.reason` and `SendMessageRequest.mention_ids` (and
+  `SendMessageRequest.attachments`) carry their descriptions; the
+  `membership` and `subject` list filters' enums carry one too.
+- **Descriptions no longer stop mid-sentence.** stapel-core's DTO docstring
+  parser keeps only the first line of an `Attributes:` entry, so 55
+  descriptions reached the schema cut off (`state` ended "…Always",
+  `access_mode` "…(every scope member),", `can_post` "…False when a", and
+  `MessageResponse.hidden` lost who still reads the body). Every wrapped
+  entry now opens with a complete statement of its contract.
+- Stated explicitly (schema and MODULE.md §11/§12): **the body of a hidden
+  message goes to its author and to holders of the moderation capability
+  (`ScopeProvider.can_moderate`), over REST only; every other reader gets a
+  tombstone** (`body` "", `attachments` [], `hidden: true`, `deleted:
+  false`). **A hidden or closed room stays readable by id for every reader its
+  read gate admits** — neither flag is an access rule.
+
+### Changed — closed value sets declared in the schema
+
+Four string fields whose values were listed only in prose are now `enum`s in
+`docs/schema.json` and `docs/schema.v2.json`. The values are exactly those the
+code already produced or accepted, and the wire type stays `string`, so an
+existing client reads and sends exactly what it did; a client generator now
+emits a closed type instead of a free string.
+
+| field | values | producer |
+|---|---|---|
+| `LastMessageResponse.preview_reason` | `deleted`, `hidden`, `attachment`, `system`, `null` | `services.last_line_reason` (`services.PREVIEW_REASONS`) |
+| `ConversationResponse.access_mode` | `""`, `scope`, `restricted`, `staff` | `services.room_states` over `access.MODES` |
+| `ConversationResponse.state` | `open`, `closed` | `models.RoomState` |
+| `PATCH /conversations/{id}` `state` | `open`, `closed`, `null` | declared only: any other value still answers `error.400.chat_invalid_room_state` from the view, as before |
+
+`preview_reason` is a closed set from this release: a new value is a contract
+change and will be announced here. Open registries stay strings on purpose —
+`attachment_types`, attachment `type`, activity `state`, subject `type`.
+
+### Gates
+
+- `tests/test_contract_docs.py`: the documentation ratchet over
+  `docs/schema.v2.json` — undocumented parameters 0 (25 at 0.15.1), properties
+  2 (5), types 3 (5), the rules a native client generator counts by; what is
+  left is stapel-core's anchor pagination (`direction`, the page envelopes).
+  A wrapped DTO attribute must open with a whole sentence; no description in
+  either schema may end on a dangling word; the enums above must equal what
+  the code produces (`last_line_reason` over every input combination).
+  Each rule has an inversion test.
+
 ## [0.15.1] — 2026-12-02
 
 Patch. Both chat sockets now really close when their access token expires.

@@ -7,6 +7,7 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from stapel_core.django.api.serializers import StapelDataclassSerializer
 
+from .access import MODES as ACCESS_MODES
 from .dto import (
     ActivityRequest,
     AttachmentResponse,
@@ -23,6 +24,8 @@ from .dto import (
     HideMessageRequest,
     MoveMessageRequest,
 )
+from .models import RoomState
+from .services import PREVIEW_REASONS
 
 
 @extend_schema_field(
@@ -68,6 +71,29 @@ class _AttachmentInputField(serializers.Field):
         return value
 
 
+def closed_set(field, values):
+    """Declare ``field``'s closed value set in the schema, and nothing else.
+
+    The field keeps its class, so what it accepts and emits is unchanged: a
+    request field still answers an unknown value with the view's own error
+    code, not a serializer one. The schema gains ``enum`` (``null`` too where
+    the field is nullable).
+
+    The enum sits inline under a one-part ``allOf`` and carries the field's
+    own description. A bare inline ``enum`` would be hoisted by
+    drf-spectacular into a shared ``<Name>Enum`` component that can carry
+    only a list of values, never a sentence — an undocumented type to every
+    client generator that reads the schema.
+    """
+    enum = {"type": "string", "enum": list(values)}
+    if field.allow_null:
+        enum["enum"].append(None)
+        enum["nullable"] = True
+    if field.help_text:
+        enum["description"] = str(field.help_text)
+    return extend_schema_field({"allOf": [enum]})(field)
+
+
 class ParticipantResponseSerializer(StapelDataclassSerializer):
     class Meta:
         dataclass = ParticipantResponse
@@ -100,10 +126,29 @@ class LastMessageResponseSerializer(StapelDataclassSerializer):
     class Meta:
         dataclass = LastMessageResponse
 
+    def get_fields(self):
+        fields = super().get_fields()
+        closed_set(fields["preview_reason"], PREVIEW_REASONS)
+        return fields
+
 
 class ConversationResponseSerializer(StapelDataclassSerializer):
     class Meta:
         dataclass = ConversationResponse
+
+    def get_fields(self):
+        fields = super().get_fields()
+        # Blank on an explicit thread, and on a room whose policy did not
+        # resolve (that room is never served, so blank is all it can say).
+        closed_set(fields["access_mode"], ("",) + ACCESS_MODES)
+        closed_set(fields["state"], RoomState.values)
+        # The nested line is built by this module's own serializer, so the
+        # closed set it declares reaches the schema here too.
+        fields["last_message"] = LastMessageResponseSerializer(
+            required=False, allow_null=True,
+            help_text=fields["last_message"].help_text,
+        )
+        return fields
 
 
 class CreateConversationRequestSerializer(StapelDataclassSerializer):
@@ -139,6 +184,9 @@ class UpdateRoomRequestSerializer(StapelDataclassSerializer):
         for name in ("state", "hidden", "pinned"):
             fields[name].required = False
             fields[name].allow_null = True
+        # Declared, not enforced here: any other value still answers
+        # `error.400.chat_invalid_room_state` from the view.
+        closed_set(fields["state"], RoomState.values)
         return fields
 
 
@@ -164,12 +212,16 @@ class SendMessageRequestSerializer(StapelDataclassSerializer):
         # per-field serializer here would be a second, staler answer to what an
         # attachment is — and it would reject a sticker the host registered.
         # Bare ref strings (the pre-0.3 form) pass through for the same reason.
+        # Both replacements keep the help text the DTO docstring gave the
+        # field they replace.
         fields["attachments"] = serializers.ListField(
-            child=_AttachmentInputField(), required=False, allow_empty=True
+            child=_AttachmentInputField(), required=False, allow_empty=True,
+            help_text=fields["attachments"].help_text,
         )
         fields["mention_ids"] = serializers.ListField(
             child=serializers.CharField(max_length=64), required=False,
             allow_empty=True, max_length=50,
+            help_text=fields["mention_ids"].help_text,
         )
         return fields
 

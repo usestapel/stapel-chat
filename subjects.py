@@ -26,7 +26,9 @@ wins, ``None`` removes, exactly like the attachment and activity registries.
 existed; a key whose subject was deleted comes back as a ``gone`` card rather
 than being dropped, because the caller is rendering a conversation that still
 exists. Chat holds the provider to the same rule: a key the provider omits is
-reported as a degraded card, never as a silently absent one.
+reported as a degraded card, never as a silently absent one. A type whose
+policy sets ``card_scoped`` is asked ``{keys, scope_key, viewer_id}`` instead,
+once per scope, so a provider that narrows by room and reader can.
 
 **Degradation is data.** Every resolution carries ``meta_status`` /
 ``meta_reason``, so a header that could not be built says WHY —
@@ -55,6 +57,13 @@ POLICY_DEFAULTS: dict[str, Any] = {
     # point at a provider that spells them differently without forking.
     "request_field": "keys",
     "response_field": "cards",
+    # Opt-in: the provider narrows its answer to the room's scope and the
+    # reader (stapel-posts' ``posts.subject_cards`` does). When True every
+    # card call also carries ``scope_key`` (the conversation's) and
+    # ``viewer_id`` (the reader's, omitted when there is none), one call per
+    # scope; when False the call is ``{keys}`` alone, because a provider
+    # whose schema forbids extra fields would refuse the narrowing ones.
+    "card_scoped": False,
     # i18n key for a rendered label ("Listing"), never a rendered string.
     "label": "",
     # Which card fields an inbox SEARCH may match on. This is the one place
@@ -160,40 +169,91 @@ def _empty(reason: str, status: str = META_PARTIAL) -> dict:
     return {"card": None, "meta_status": status, "meta_reason": reason}
 
 
-def resolve_cards(pairs: Iterable[tuple]) -> dict[tuple, dict]:
-    """``[(subject_type, subject_key), …] -> {(type, key): resolution}``.
+def _fetch_cards(name: str, policy: dict, payload: dict, keys, timeout: float):
+    """One card call -> ``{key: resolution}`` for every key in ``keys``."""
+    from stapel_core.comm import call
+
+    try:
+        answer = call(name, payload, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 — a header is never worth a 500
+        logger.warning("stapel_chat: subject card function %r failed: %s", name, exc)
+        return {key: _empty(REASON_FAILED) for key in keys}
+
+    cards = (answer or {}).get(policy["response_field"]) or {}
+    if not isinstance(cards, dict):
+        cards = {}
+    out = {}
+    for key in keys:
+        card = cards.get(key)
+        if card is None:
+            # The provider's own contract says a key it cannot serve comes
+            # back as a `gone` card rather than being omitted. An omission is
+            # therefore a provider defect, and it is reported as one instead
+            # of rendering as "no subject".
+            out[key] = _empty(REASON_CARD_MISSING)
+        else:
+            out[key] = {"card": card, "meta_status": META_OK, "meta_reason": None}
+    return out
+
+
+def resolve_cards(
+    pairs: Iterable[tuple], *, viewer_id: Optional[str] = None
+) -> dict[tuple, dict]:
+    """``[(subject_type, subject_key[, scope_key]), …] -> {tuple: resolution}``.
+
+    The answer is keyed by the tuples exactly as given. A third element is the
+    conversation's scope; ``viewer_id`` is who the cards are read for.
 
     **One call per subject type, not one per conversation.** A page of fifty
     conversations about fifty listings costs one round trip, which is the
-    whole reason the provider contract is a batch.
+    whole reason the provider contract is a batch. A type whose policy sets
+    ``card_scoped`` is the exception, by one dimension: it costs one call per
+    scope on the page, each carrying ``scope_key`` and ``viewer_id`` (omitted
+    when ``None``) so the provider narrows its answer to what that reader may
+    see in that room. A type without it is asked ``{keys}`` alone and the
+    scope and viewer are ignored.
 
     Each resolution is ``{"card", "meta_status", "meta_reason"}``. The card is
     whatever the provider answered, passed through untouched — this module
     does not know what a listing is and never will.
     """
-    from stapel_core.comm import call, function_unreachable_reason
+    from stapel_core.comm import function_unreachable_reason
 
     from .conf import chat_settings
 
-    wanted: dict[str, set] = {}
-    for subject_type, subject_key in pairs:
+    # type -> scope (None when the tuple carries none) -> keys
+    wanted: dict[str, dict[Optional[str], set]] = {}
+    asked: list[tuple] = []
+    for pair in pairs:
+        subject_type, subject_key = pair[0], pair[1]
         if not subject_type or not subject_key:
             continue
-        wanted.setdefault(str(subject_type), set()).add(str(subject_key))
+        scope = str(pair[2]) if len(pair) > 2 and pair[2] is not None else None
+        wanted.setdefault(str(subject_type), {}).setdefault(scope, set()).add(
+            str(subject_key)
+        )
+        asked.append(pair)
     if not wanted:
         return {}
 
     types = get_subject_types()
     timeout = float(chat_settings.SUBJECT_CARD_TIMEOUT_S)
-    out: dict[tuple, dict] = {}
+    # (type, scope or None, key) -> resolution; scope is None for every key
+    # of a type that is not card_scoped, because its answer is scope-blind.
+    found: dict[tuple, dict] = {}
+    # Types whose answers in `found` are keyed by their scope.
+    scoped_types: set[str] = set()
 
-    for subject_type, keys in wanted.items():
+    for subject_type, by_scope in wanted.items():
         policy = types.get(subject_type)
+        all_keys = set().union(*by_scope.values())
         if policy is None:
             # The type is on rows in the database and in no registry — a
             # deployment that removed it, or a row that predates it.
-            for key in keys:
-                out[(subject_type, key)] = _empty(REASON_UNREGISTERED, META_MISSING)
+            for key in all_keys:
+                found[(subject_type, None, key)] = _empty(
+                    REASON_UNREGISTERED, META_MISSING
+                )
             continue
 
         name = policy["card_function"]
@@ -204,37 +264,41 @@ def resolve_cards(pairs: Iterable[tuple]) -> dict[tuple, dict]:
                 name,
                 unreachable,
             )
-            for key in keys:
-                out[(subject_type, key)] = _empty(REASON_UNREACHABLE)
+            for key in all_keys:
+                found[(subject_type, None, key)] = _empty(REASON_UNREACHABLE)
             continue
 
-        try:
-            answer = call(name, {policy["request_field"]: sorted(keys)}, timeout=timeout)
-        except Exception as exc:  # noqa: BLE001 — a header is never worth a 500
-            logger.warning(
-                "stapel_chat: subject card function %r failed: %s", name, exc
+        request_field = policy["request_field"]
+        if not policy.get("card_scoped"):
+            answers = _fetch_cards(
+                name, policy, {request_field: sorted(all_keys)}, all_keys, timeout
             )
-            for key in keys:
-                out[(subject_type, key)] = _empty(REASON_FAILED)
+            for key, resolution in answers.items():
+                found[(subject_type, None, key)] = resolution
             continue
 
-        cards = (answer or {}).get(policy["response_field"]) or {}
-        if not isinstance(cards, dict):
-            cards = {}
-        for key in keys:
-            card = cards.get(key)
-            if card is None:
-                # The provider's own contract says a key it cannot serve
-                # comes back as a `gone` card rather than being omitted. An
-                # omission is therefore a provider defect, and it is reported
-                # as one instead of rendering as "no subject".
-                out[(subject_type, key)] = _empty(REASON_CARD_MISSING)
-            else:
-                out[(subject_type, key)] = {
-                    "card": card,
-                    "meta_status": META_OK,
-                    "meta_reason": None,
-                }
+        scoped_types.add(subject_type)
+        for scope in sorted(by_scope, key=lambda s: (s is None, s or "")):
+            keys = by_scope[scope]
+            payload: dict[str, Any] = {request_field: sorted(keys)}
+            if scope is not None:
+                payload["scope_key"] = scope
+            if viewer_id is not None:
+                payload["viewer_id"] = str(viewer_id)
+            for key, resolution in _fetch_cards(
+                name, policy, payload, keys, timeout
+            ).items():
+                found[(subject_type, scope, key)] = resolution
+
+    out: dict[tuple, dict] = {}
+    for pair in asked:
+        subject_type, key = str(pair[0]), str(pair[1])
+        scope = str(pair[2]) if len(pair) > 2 and pair[2] is not None else None
+        resolution = found.get(
+            (subject_type, scope if subject_type in scoped_types else None, key)
+        )
+        if resolution is not None:
+            out[pair] = resolution
     return out
 
 
