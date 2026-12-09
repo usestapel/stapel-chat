@@ -293,9 +293,16 @@ _AUTHORITATIVE_NULLS = (
 
 #: ``meta_reason`` values that mean the CDN has not finished with the object
 #: yet (stapel-cdn ``metadata.REASON_NOT_GENERATED``: the duration, waveform,
-#: preview or variant pass is still queued). A snapshot in this state is never
-#: cached, so the read after the CDN's worker finishes sees the result.
+#: preview or variant pass is still queued). A snapshot in this state is
+#: cached for :data:`PENDING_CACHE_S` at most, so the first read after that
+#: window, once the CDN's worker has finished, sees the result.
 PENDING_REASONS = frozenset({"not_generated"})
+
+#: Ceiling, in seconds, on how long a pending snapshot is reused (never longer
+#: than ``ATTACHMENT_URL_CACHE_S``). Short enough that a voice note settles a
+#: few seconds after the worker; long enough that a burst of readers in a
+#: busy thread costs one describe per ref per window, not one per read.
+PENDING_CACHE_S = 3
 
 
 def is_pending(snapshot) -> bool:
@@ -563,8 +570,23 @@ def reference_form(attachment) -> dict:
     if not isinstance(attachment, dict):
         return {}
     if not _is_media(attachment):
-        return dict(attachment)
-    return {k: v for k, v in attachment.items() if not _is_url_field(k)}
+        return _without_ok_reason(dict(attachment))
+    return _without_ok_reason(
+        {k: v for k, v in attachment.items() if not _is_url_field(k)}
+    )
+
+
+def _without_ok_reason(attachment: dict) -> dict:
+    """``meta_reason`` is ``None`` whenever ``meta_status`` is ``ok``.
+
+    Rows written before 0.15.4 stored the placeholder reason next to the
+    CDN's ``ok`` (``not_described``, ``not_generated``); readers that make no
+    CDN call (:func:`stored_attachments`, ``ATTACHMENT_METADATA = "client"``)
+    would serve it as is.
+    """
+    if attachment.get("meta_status") == "ok" and attachment.get("meta_reason") is not None:
+        attachment["meta_reason"] = None
+    return attachment
 
 
 def _cache_seconds() -> int:
@@ -582,9 +604,10 @@ def _fetch_snapshots(refs: list[str]) -> tuple[dict, set, set]:
     Cached snapshots are served first; the rest go to ``cdn.describe_many`` in
     pages of :data:`DESCRIBE_BATCH_LIMIT`. A page whose call fails leaves its
     refs in ``unanswered`` and does not stop the other pages. A pending
-    snapshot (:func:`is_pending`) is returned but not cached: a voice note
-    sent a second after its upload is described again on the next read
-    instead of answering "not generated" for the whole cache TTL.
+    snapshot (:func:`is_pending`) is cached for ``min(ttl, PENDING_CACHE_S)``
+    only: a voice note sent a second after its upload is described again a
+    few seconds later instead of answering "not generated" for the whole
+    cache TTL, and readers inside that window share one describe.
     """
     from django.core.cache import cache
 
@@ -633,10 +656,17 @@ def _fetch_snapshots(refs: list[str]) -> tuple[dict, set, set]:
             else:
                 unanswered.add(ref)
     snapshots.update(fresh)
-    settled = {r: s for r, s in fresh.items() if not is_pending(s)}
-    if ttl and settled:
+    if ttl and fresh:
+        settled = {r: s for r, s in fresh.items() if not is_pending(s)}
+        waiting = {r: s for r, s in fresh.items() if r not in settled}
         try:
-            cache.set_many({_CACHE_PREFIX + r: s for r, s in settled.items()}, ttl)
+            if settled:
+                cache.set_many({_CACHE_PREFIX + r: s for r, s in settled.items()}, ttl)
+            if waiting:
+                cache.set_many(
+                    {_CACHE_PREFIX + r: s for r, s in waiting.items()},
+                    min(ttl, PENDING_CACHE_S),
+                )
         except Exception:
             logger.debug("chat: attachment snapshot cache unavailable", exc_info=True)
     return snapshots, missing, unanswered
@@ -767,7 +797,7 @@ def normalize_stored(raw) -> dict:
     """A stored attachment as a dict, tolerating the pre-0.3 bare string."""
     if isinstance(raw, str):
         return {"key": raw, "type": "file"}
-    return dict(raw)
+    return _without_ok_reason(dict(raw))
 
 
 __all__ = [
@@ -776,6 +806,7 @@ __all__ = [
     "InvalidAttachment",
     "UnknownAttachmentType",
     "DESCRIBE_BATCH_LIMIT",
+    "PENDING_CACHE_S",
     "PENDING_REASONS",
     "REASON_CDN_UNAVAILABLE",
     "URL_FIELDS",

@@ -13,18 +13,32 @@ Patch. No migration, no new setting, no wire change.
   the history page and every other read in that window kept serving it after
   the CDN had the duration and the waveform.
 - A snapshot whose `meta_reason` is still pending
-  (`attachments.PENDING_REASONS`, the CDN's `not_generated`) is no longer
-  cached. The next read describes it again in the same batched
-  `cdn.describe_many` call that already runs for uncached refs; settled
-  snapshots are cached as before. Images whose preview pass is still queued
-  are covered by the same rule.
-- `meta_reason: null` from the CDN now overwrites the reason stored at send
-  time. A read after the worker finished answered `meta_status: "ok"` beside
-  the stale `meta_reason: "not_generated"`, for as long as the message lived.
-- Nothing is pushed when the CDN finishes: a client holding a pending
-  attachment (`meta_reason: "not_generated"`) reads the message again.
+  (`attachments.PENDING_REASONS`, the CDN's `not_generated`) is now cached
+  for `min(ATTACHMENT_URL_CACHE_S, attachments.PENDING_CACHE_S)` = 3 s, then
+  described again in the batched `cdn.describe_many` call that already runs
+  for uncached refs. Readers inside that window share one describe per ref,
+  so a busy thread does not turn a pending attachment into one CDN call per
+  read. Settled snapshots are cached for the full TTL as before. Images
+  whose preview pass is still queued follow the same rule.
+- `meta_reason: null` from the CDN now overwrites the reason stored on the
+  attachment. The defect was wider than pending media: every media
+  attachment described at send time stored the placeholder
+  `meta_reason: "not_described"` beside the CDN's `meta_status: "ok"`, and a
+  pending one kept `"not_generated"` beside `ok` once the CDN had settled.
+  New rows store `null`.
+- Rows written before 0.15.4 still hold those values. Reads that ask the CDN
+  overwrite them. The paths that make no CDN call — `stored_attachments`
+  (the `chat.message` Action) and `ATTACHMENT_METADATA = "client"` — now
+  serve `meta_reason: null` whenever `meta_status` is `ok`; the stored row is
+  not rewritten.
+- Nothing is pushed when the CDN finishes. A client holding an attachment
+  with `meta_reason: "not_generated"` reads the message again with a
+  backoff (for example after 1, 2, 4 and 8 s) and stops after about 60 s;
+  an attachment still pending then is drawn from its placeholder until the
+  next ordinary read. Do not poll without a ceiling.
 - `tests/test_attachment_settles.py` walks upload, send, the CDN worker and
-  the read against the real stapel-cdn.
+  the read against the real stapel-cdn, and bounds the describe calls a
+  burst of readers makes.
 
 ## [0.15.3] — 2026-12-09
 
