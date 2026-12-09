@@ -1458,6 +1458,12 @@ class MessageAttachmentView(SerializerSeamMixin, APIView):
     the history's own checks (participant, the caller's cleared mark, not a
     tombstone) before anything is resolved, and answers ``302`` to the fresh
     URL with ``Cache-Control: private, no-store``.
+
+    The conversation is found by id, not through the request's scope: a
+    browser opens this link without the active-scope header, so a reader of a
+    conversation in any scope they belong to is admitted by the same read
+    gate as everywhere else. Refused outside the request's scope, the answer
+    is ``404``, as for a conversation that does not exist.
     """
 
     permission_classes = [permissions.IsAuthenticated]
@@ -1467,11 +1473,22 @@ class MessageAttachmentView(SerializerSeamMixin, APIView):
         responses={302: OpenApiResponse(description="Redirect to a freshly resolved URL")},
     )
     def get(self, request, conversation_id, message_id, index):  # noqa: R007
-        conv = _get_conversation(request, conversation_id)
+        # Looked up by id alone: a browser opens this link from <img>/<audio>/
+        # <a>, which sends the session but never the active-scope header, so
+        # the request's scope is not the conversation's. `_gate` is the access.
+        conv = (
+            Conversation.objects.prefetch_related("participants")
+            .filter(id=conversation_id)
+            .first()
+        )
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
         participant, denied = _gate(conv, request.user)
         if denied is not None:
+            if not _scoped(request).filter(pk=conv.pk).exists():
+                # Outside the caller's scope a refusal must not tell a
+                # conversation that exists from one that does not.
+                return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
             return denied
         msg = services.visible_messages(
             Message.objects.filter(pk=message_id, conversation=conv),

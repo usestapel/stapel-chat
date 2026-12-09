@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.15.3] — 2026-12-09
+
+Patch. No migration, no new setting. One route changes how it finds its
+conversation; every other route answers as in 0.15.2.
+
+### Fixed — the attachment link opens outside the active scope
+
+- `GET /conversations/{id}/messages/{message_id}/attachments/{index}` (the
+  `href` on every attachment) found its conversation through the scope
+  provider's `filter(queryset, request)`. A browser opens `href` from
+  `<img src>`, `<audio src>` and `<a href>`, which send the session and never
+  a header a workspace-aware provider reads to choose the active scope. A
+  reader in two or more scopes then got `404` for every conversation outside
+  the fallback scope — and for all of them when the provider resolves no
+  scope at all.
+- The link now finds the conversation by id and admits through the same read
+  gate as every other door: the participant row for an explicit thread, scope
+  membership and the access policy for a room (asked on every open), then the
+  caller's cleared mark, tombstones and hidden messages, unchanged. The
+  conversation socket already looked conversations up this way.
+- A refusal for a conversation outside the request's scope answers
+  `404 chat_conversation_not_found`, the answer for one that does not exist,
+  so the link does not disclose conversations in other scopes. Inside the
+  request's scope the answers are those of 0.15.2 (`403 chat_not_participant`
+  to a non-participant).
+
 ## [0.15.2] — 2026-12-09
 
 Patch. No migration. One opt-in behaviour (scoped subject cards); a host that

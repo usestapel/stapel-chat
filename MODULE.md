@@ -341,7 +341,11 @@ read resolves.
 the history's checks (participant, the caller's cleared mark, not a tombstone)
 on every request and answers `302` to a URL resolved for that request
 (`Cache-Control: private, no-store`; `404 chat_attachment_not_found`,
-`503 chat_attachment_unavailable` when the CDN did not answer). Anything kept
+`503 chat_attachment_unavailable` when the CDN did not answer). A browser
+opens it without the active-scope header, so it finds the conversation by id,
+not through `SCOPE_PROVIDER.filter`: the read gate alone admits (participant
+row; scope membership and access policy for a room), and a refusal outside the
+request's scope is `404`, as for a missing conversation. Anything kept
 longer than a page view — a download button, an e-mail, a push notification, a
 webhook — uses `href`, never a `variants[].url`. Chat owns this route rather
 than linking to the app's message screen because it does not know the host's
