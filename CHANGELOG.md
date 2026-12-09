@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.15.4] — 2026-12-09
+
+Patch. No migration, no new setting, no wire change.
+
+### Fixed — an attachment sent before the CDN finished with it stays pending
+
+- A voice note sent within a second of its upload was described while the
+  CDN's worker had not measured it yet (`meta_status: "missing"`,
+  `meta_reason: "not_generated"`, `duration_ms: null`, no waveform). That
+  answer was cached for `ATTACHMENT_URL_CACHE_S` (60 s), so the live frame,
+  the history page and every other read in that window kept serving it after
+  the CDN had the duration and the waveform.
+- A snapshot whose `meta_reason` is still pending
+  (`attachments.PENDING_REASONS`, the CDN's `not_generated`) is no longer
+  cached. The next read describes it again in the same batched
+  `cdn.describe_many` call that already runs for uncached refs; settled
+  snapshots are cached as before. Images whose preview pass is still queued
+  are covered by the same rule.
+- `meta_reason: null` from the CDN now overwrites the reason stored at send
+  time. A read after the worker finished answered `meta_status: "ok"` beside
+  the stale `meta_reason: "not_generated"`, for as long as the message lived.
+- Nothing is pushed when the CDN finishes: a client holding a pending
+  attachment (`meta_reason: "not_generated"`) reads the message again.
+- `tests/test_attachment_settles.py` walks upload, send, the CDN worker and
+  the read against the real stapel-cdn.
+
 ## [0.15.3] — 2026-12-09
 
 Patch. No migration, no new setting. One route changes how it finds its

@@ -284,7 +284,23 @@ _DESCRIBE_FIELDS = (
 #: unmeasured one are different things a UI draws differently. If a sender's
 #: optimistic guess survived a CDN ``null``, that distinction would be lost at
 #: exactly the moment the authority said it did not know.
-_AUTHORITATIVE_NULLS = ("duration_ms", "preview_b64", "preview_kind", "poster_url")
+#:
+#: ``meta_reason: null`` is the CDN saying nothing is wrong any more; the
+#: reason stored at send time (``not_generated``) must not outlive it.
+_AUTHORITATIVE_NULLS = (
+    "duration_ms", "preview_b64", "preview_kind", "poster_url", "meta_reason",
+)
+
+#: ``meta_reason`` values that mean the CDN has not finished with the object
+#: yet (stapel-cdn ``metadata.REASON_NOT_GENERATED``: the duration, waveform,
+#: preview or variant pass is still queued). A snapshot in this state is never
+#: cached, so the read after the CDN's worker finishes sees the result.
+PENDING_REASONS = frozenset({"not_generated"})
+
+
+def is_pending(snapshot) -> bool:
+    """Whether a CDN snapshot describes an object still being processed."""
+    return isinstance(snapshot, dict) and snapshot.get("meta_reason") in PENDING_REASONS
 
 #: ``cdn.describe_many`` refuses more than this per call, because each snapshot
 #: may inline a preview and so the batch size IS the response size. Mirrored
@@ -565,7 +581,10 @@ def _fetch_snapshots(refs: list[str]) -> tuple[dict, set, set]:
 
     Cached snapshots are served first; the rest go to ``cdn.describe_many`` in
     pages of :data:`DESCRIBE_BATCH_LIMIT`. A page whose call fails leaves its
-    refs in ``unanswered`` and does not stop the other pages.
+    refs in ``unanswered`` and does not stop the other pages. A pending
+    snapshot (:func:`is_pending`) is returned but not cached: a voice note
+    sent a second after its upload is described again on the next read
+    instead of answering "not generated" for the whole cache TTL.
     """
     from django.core.cache import cache
 
@@ -614,9 +633,10 @@ def _fetch_snapshots(refs: list[str]) -> tuple[dict, set, set]:
             else:
                 unanswered.add(ref)
     snapshots.update(fresh)
-    if ttl and fresh:
+    settled = {r: s for r, s in fresh.items() if not is_pending(s)}
+    if ttl and settled:
         try:
-            cache.set_many({_CACHE_PREFIX + r: s for r, s in fresh.items()}, ttl)
+            cache.set_many({_CACHE_PREFIX + r: s for r, s in settled.items()}, ttl)
         except Exception:
             logger.debug("chat: attachment snapshot cache unavailable", exc_info=True)
     return snapshots, missing, unanswered
@@ -756,6 +776,7 @@ __all__ = [
     "InvalidAttachment",
     "UnknownAttachmentType",
     "DESCRIBE_BATCH_LIMIT",
+    "PENDING_REASONS",
     "REASON_CDN_UNAVAILABLE",
     "URL_FIELDS",
     "attachment_href",
@@ -763,6 +784,7 @@ __all__ = [
     "describe_attachment",
     "describe_attachments",
     "get_attachment_types",
+    "is_pending",
     "normalize_attachment",
     "normalize_stored",
     "prepare_attachments",

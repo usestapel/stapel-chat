@@ -329,7 +329,14 @@ decided the reader may see those messages. A row written before 0.12.0 still
 carries a snapshot's URLs; the read drops them and resolves like any other, so
 it needs no migration to work (`chat_strip_attachment_urls` removes them at
 rest, below). Snapshots are cached `ATTACHMENT_URL_CACHE_S` (60 s) per
-ref; keep it well under the CDN's TTL. A ref the CDN did not answer about on
+ref; keep it well under the CDN's TTL. A snapshot the CDN still marks pending
+(`meta_reason: "not_generated"`, `attachments.PENDING_REASONS`: a voice note
+sent a second after its upload, an image whose preview pass is queued) is
+never cached, so the first read after the CDN's worker finishes carries the
+duration, waveform, preview and variants; the stored `not_generated` is
+overwritten by the CDN's `meta_reason: null`, never left beside `ok`. There is
+no push when the CDN finishes: a client holding a pending attachment reads the
+message again. A ref the CDN did not answer about on
 this read is `meta_reason: "cdn_unavailable"` with empty `variants` and its
 stored facts intact — that item degrades, the thread does not. Works the same
 against a CDN that still hands out permanent URLs: nothing is detected, every
