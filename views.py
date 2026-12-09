@@ -11,6 +11,7 @@ from django.http import HttpResponseRedirect
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import permissions, status
+from rest_framework.exceptions import APIException
 from rest_framework.views import APIView
 from stapel_core.django.api.errors import StapelErrorResponse, StapelResponse
 from stapel_core.django.api.pagination import (
@@ -1462,8 +1463,11 @@ class MessageAttachmentView(SerializerSeamMixin, APIView):
     The conversation is found by id, not through the request's scope: a
     browser opens this link without the active-scope header, so a reader of a
     conversation in any scope they belong to is admitted by the same read
-    gate as everywhere else. Refused outside the request's scope, the answer
-    is ``404``, as for a conversation that does not exist.
+    gate as everywhere else. Outside the request's scope an explicit thread
+    also requires the caller to still be a member of its scope (the scope
+    provider's ``is_scope_member``), and every refusal there, a provider that
+    could not answer included, is ``404``, as for a conversation that does not
+    exist.
     """
 
     permission_classes = [permissions.IsAuthenticated]
@@ -1483,13 +1487,33 @@ class MessageAttachmentView(SerializerSeamMixin, APIView):
         )
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        participant, denied = _gate(conv, request.user)
+
+        def in_scope():
+            return _scoped(request).filter(pk=conv.pk).exists()
+
+        # Outside the caller's scope every refusal, including a provider that
+        # could not answer, reads as a conversation that does not exist.
+        not_found = StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
+        try:
+            participant, denied = _gate(conv, request.user)
+        except APIException:
+            if not in_scope():
+                return not_found
+            raise
         if denied is not None:
-            if not _scoped(request).filter(pk=conv.pk).exists():
-                # Outside the caller's scope a refusal must not tell a
-                # conversation that exists from one that does not.
-                return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-            return denied
+            return denied if in_scope() else not_found
+        if not services.is_room(conv) and not in_scope():
+            # An explicit thread's row outlives the scope: one found outside
+            # the request's scope opens only while the caller still belongs
+            # to the conversation's scope.
+            try:
+                member = get_scope_provider().is_scope_member(
+                    request.user, conv.scope_key
+                )
+            except APIException:
+                member = False
+            if not member:
+                return not_found
         msg = services.visible_messages(
             Message.objects.filter(pk=message_id, conversation=conv),
             cleared_at=participant.cleared_at,

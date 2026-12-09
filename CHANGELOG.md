@@ -20,11 +20,18 @@ conversation; every other route answers as in 0.15.2.
   membership and the access policy for a room (asked on every open), then the
   caller's cleared mark, tombstones and hidden messages, unchanged. The
   conversation socket already looked conversations up this way.
-- A refusal for a conversation outside the request's scope answers
+- Outside the request's scope an explicit thread (direct, group, support)
+  also asks the scope provider `is_scope_member(user, conv.scope_key)`: a
+  participant removed from that scope keeps their participant row but no
+  longer opens the thread's links. A provider that does not override
+  `is_scope_member` (base answer `False`) gets the 0.15.2 answer there.
+- Every refusal for a conversation outside the request's scope answers
   `404 chat_conversation_not_found`, the answer for one that does not exist,
-  so the link does not disclose conversations in other scopes. Inside the
-  request's scope the answers are those of 0.15.2 (`403 chat_not_participant`
-  to a non-participant).
+  so the link does not disclose conversations in other scopes. That includes
+  a scope provider that could not answer (`MandateUnavailable` or any other
+  `APIException`): `404` outside the scope, never `503`. Inside the request's
+  scope the answers are those of 0.15.2 (`403 chat_not_participant` to a
+  non-participant, `503` when the provider is down).
 
 ## [0.15.2] — 2026-12-09
 
