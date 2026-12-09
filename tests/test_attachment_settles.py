@@ -8,10 +8,11 @@ then cached for ``ATTACHMENT_URL_CACHE_S`` and the stored ``meta_reason``
 outlived the CDN's ``null``, so reads kept saying "not generated" after the
 row was ready.
 
-A pending snapshot is cached for ``min(ttl, PENDING_CACHE_S)`` (3 s): the
-real-path tests shrink that window to a fraction of a second so they can
-wait it out; :func:`test_the_pending_window_is_three_seconds` pins the
-shipped value.
+A pending snapshot is cached for ``min(ttl, PENDING_CACHE_S)`` (3 s). The
+tests keep the shipped window and move the cache's clock instead of
+sleeping (``cache_clock``), so no assertion depends on how fast the machine
+runs: reads "inside the window" happen at one frozen instant, and "after the
+window" is the clock advanced past it.
 
 The real-path half runs against the real stapel-cdn: HTTP upload with the
 worker held back, send, the worker runs, HTTP read. The worker's
@@ -20,7 +21,7 @@ ffmpeg); everything between the upload view and the chat read is real.
 """
 from __future__ import annotations
 
-import time
+from types import SimpleNamespace
 
 import pytest
 from django.core.cache import cache
@@ -43,20 +44,46 @@ pytestmark = pytest.mark.django_db
 #: The shipped defaults, named so the test does not pass on a coincidence.
 CACHE_S = 60
 PENDING_S = 3
-#: The pending window inside these tests, and how long to wait it out.
-TEST_PENDING_S = 0.2
-WAIT_S = 0.3
 DURATION_MS = 2008
 WAVEFORM = "data:image/webp;base64,UklGRg=="
 
 
+class CacheClock:
+    """The clock Django's local-memory cache reads, frozen and advanced by
+    hand. Expiry is decided by ``time.time()`` in two places — the expiry
+    stamp (``BaseCache.get_backend_timeout``) and the check
+    (``LocMemCache._has_expired``) — and both read it from their module's
+    ``time``, which is what is replaced."""
+
+    def __init__(self, start: float):
+        self.now = start
+
+    def time(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
 @pytest.fixture
-def short_pending(monkeypatch):
-    monkeypatch.setattr(attachments, "PENDING_CACHE_S", TEST_PENDING_S)
+def cache_clock(monkeypatch):
+    import time as real_time
+
+    from django.core.cache import caches
+    from django.core.cache.backends import base, locmem
+
+    assert isinstance(caches["default"], locmem.LocMemCache), (
+        "the clock drives the local-memory backend only"
+    )
+    clock = CacheClock(real_time.time())
+    fake = SimpleNamespace(time=clock.time)
+    monkeypatch.setattr(base, "time", fake)
+    monkeypatch.setattr(locmem, "time", fake)
+    return clock
 
 
-def _after_the_pending_window():
-    time.sleep(WAIT_S)
+def _past_the_pending_window(clock):
+    clock.advance(PENDING_S + 1)
 
 
 @pytest.fixture
@@ -114,7 +141,7 @@ def _only_attachment(client, conv):
 
 @requires_cdn
 def test_a_voice_note_sent_before_its_worker_ran_settles_on_read(
-    real_cdn, short_pending, held_worker, user, other_user  # noqa: F811
+    real_cdn, cache_clock, held_worker, user, other_user  # noqa: F811
 ):
     real_cdn.STAPEL_CHAT = {"ATTACHMENT_URL_CACHE_S": CACHE_S}
 
@@ -126,7 +153,7 @@ def test_a_voice_note_sent_before_its_worker_ran_settles_on_read(
     assert before["meta_reason"] == "not_generated"
 
     _run_worker(held_worker)
-    _after_the_pending_window()
+    _past_the_pending_window(cache_clock)
 
     for reader in (user, other_user):
         after = _only_attachment(_client(reader), conv)
@@ -140,7 +167,7 @@ def test_a_voice_note_sent_before_its_worker_ran_settles_on_read(
 
 @requires_cdn
 def test_the_realtime_frame_settles_too(
-    real_cdn, short_pending, held_worker, user, other_user  # noqa: F811
+    real_cdn, cache_clock, held_worker, user, other_user  # noqa: F811
 ):
     """The journal frame and the socket replay resolve through
     ``resolve_message``; a frame built after the worker carries the result."""
@@ -155,7 +182,7 @@ def test_the_realtime_frame_settles_too(
     assert pending["meta_reason"] == "not_generated"
 
     _run_worker(held_worker)
-    _after_the_pending_window()
+    _past_the_pending_window(cache_clock)
 
     [attachment] = message_payload(msg, conv, attachments=resolve_message(msg))["attachments"]
     assert attachment["duration_ms"] == DURATION_MS
@@ -164,35 +191,43 @@ def test_the_realtime_frame_settles_too(
 
 @requires_cdn
 def test_readers_inside_the_pending_window_share_one_describe(
-    real_cdn, short_pending, held_worker, describe_calls, user, other_user  # noqa: F811
+    real_cdn, cache_clock, held_worker, describe_calls, user, other_user  # noqa: F811
 ):
     """The load stays bounded while the CDN works: a burst of reads of a
-    pending voice note costs one describe per window, not one per read."""
+    pending voice note costs one describe per window, not one per read; the
+    first read after the window describes it again."""
     real_cdn.STAPEL_CHAT = {"ATTACHMENT_URL_CACHE_S": CACHE_S}
     conv, _sent = _send_voice(user, other_user)
     ref = _only_attachment(_client(user), conv)["key"]
-    asked = [refs for refs in describe_calls if ref in refs]
 
+    def asked():
+        return sum(1 for refs in describe_calls if ref in refs)
+
+    assert asked() == 1, "the send's describe primes the window"
     for _ in range(10):
         for reader in (user, other_user):
             assert _only_attachment(_client(reader), conv)["meta_reason"] == "not_generated"
-    assert [refs for refs in describe_calls if ref in refs] == asked
-    assert len(asked) == 1, "the send's describe primes the window"
+    assert asked() == 1
+
+    _past_the_pending_window(cache_clock)
+    for reader in (user, other_user):
+        assert _only_attachment(_client(reader), conv)["meta_reason"] == "not_generated"
+    assert asked() == 2, "one describe per window, the window having passed once"
 
 
 @requires_cdn
 def test_a_settled_snapshot_is_still_cached(
-    real_cdn, short_pending, held_worker, describe_calls, user, other_user  # noqa: F811
+    real_cdn, cache_clock, held_worker, describe_calls, user, other_user  # noqa: F811
 ):
     """Once the CDN is done, reads within the TTL make no describe call."""
     real_cdn.STAPEL_CHAT = {"ATTACHMENT_URL_CACHE_S": CACHE_S}
     conv, _sent = _send_voice(user, other_user)
     _run_worker(held_worker)
-    _after_the_pending_window()
+    _past_the_pending_window(cache_clock)
 
     _only_attachment(_client(user), conv)
     settled_at = len(describe_calls)
-    _after_the_pending_window()
+    _past_the_pending_window(cache_clock)
     _only_attachment(_client(other_user), conv)
     _only_attachment(_client(user), conv)
     assert len(describe_calls) == settled_at
@@ -254,7 +289,7 @@ def flipping_cdn(settings):
 
 
 def test_a_pending_snapshot_is_cached_for_the_window_then_described_again(
-    flipping_cdn, short_pending
+    flipping_cdn, cache_clock
 ):
     ref = "product/" + "a" * 64
     snapshots, _missing, _unanswered = _fetch_snapshots([ref])
@@ -264,12 +299,12 @@ def test_a_pending_snapshot_is_cached_for_the_window_then_described_again(
 
     flipping_cdn.ready = True
     assert _fetch_snapshots([ref])[0][ref]["meta_reason"] == "not_generated"
-    _after_the_pending_window()
+    _past_the_pending_window(cache_clock)
     snapshots, _missing, _unanswered = _fetch_snapshots([ref])
     assert snapshots[ref]["meta_status"] == "ok"
     assert flipping_cdn.calls == 2
 
-    _after_the_pending_window()
+    _past_the_pending_window(cache_clock)
     _fetch_snapshots([ref])
     assert flipping_cdn.calls == 2, "a settled snapshot is served from the cache"
 
@@ -301,7 +336,7 @@ def test_the_pending_window_never_exceeds_the_cache_ttl(flipping_cdn, settings, 
 
 
 def test_an_image_sent_before_its_ladder_settles_on_read(
-    flipping_cdn, short_pending, user, other_user
+    flipping_cdn, cache_clock, user, other_user
 ):
     """The image half of the same rule: the variant ladder and the blur
     preview arrive with the first read after the CDN's pass."""
@@ -315,7 +350,7 @@ def test_an_image_sent_before_its_ladder_settles_on_read(
     assert first["meta_reason"] == "not_generated" and first["variants"] == []
 
     flipping_cdn.ready = True
-    _after_the_pending_window()
+    _past_the_pending_window(cache_clock)
     after = _only_attachment(_client(other_user), conv)
     assert after["meta_status"] == "ok"
     assert after["meta_reason"] is None
