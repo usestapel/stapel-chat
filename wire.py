@@ -131,6 +131,39 @@ ATTACHMENT_ITEM = {
         "signed at push time on a live frame and at replay time on a replay. "
         "href is the module's own non-expiring link."
     ),
+    "properties": {
+        "key": {
+            "type": ["string", "null"],
+            "description": "Opaque CDN ref; null for a location.",
+        },
+        "type": {"type": "string", "description": "Open registry name."},
+        "href": {
+            "type": ["string", "null"],
+            "description": "Stable link; null for a type with no CDN object.",
+        },
+        "lat": {
+            "type": ["number", "null"],
+            "minimum": -90,
+            "maximum": 90,
+            "description": "Latitude of a location, degrees.",
+        },
+        "lon": {
+            "type": ["number", "null"],
+            "minimum": -180,
+            "maximum": 180,
+            "description": "Longitude of a location, degrees.",
+        },
+        "accuracy_radius_m": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "description": "Reported accuracy of a location, metres.",
+        },
+        "title": {
+            "type": ["string", "null"],
+            "maxLength": 200,
+            "description": "Short label of a location.",
+        },
+    },
 }
 
 MESSAGE = Payload(

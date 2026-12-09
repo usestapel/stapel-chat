@@ -1170,11 +1170,12 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "Opaque CDN ref (``<type>/<hash>``) — the only field this module stores by itself; the bytes are never here"
+            "nullable": true,
+            "description": "Opaque CDN ref (``<type>/<hash>``) — the only field this module stores by itself; the bytes are never here; ``null`` for a ``location``, which is not a CDN object"
           },
           "type": {
             "type": "string",
-            "description": "Registry type, and the CDN's media ``kind``: ``image`` / ``gif`` / ``video`` / ``audio`` / ``file`` out of the box, plus whatever the host registered in both (an open set, not an enum)"
+            "description": "Registry type, and the CDN's media ``kind``: ``image`` / ``gif`` / ``video`` / ``audio`` / ``file`` out of the box, ``location`` when ``LOCATION_ATTACHMENTS`` is on, plus whatever the host registered (an open set, not an enum)"
           },
           "mime": {
             "type": "string",
@@ -1263,6 +1264,29 @@
             "type": "string",
             "nullable": true,
             "description": "This module's stable link to the attachment (``…/messages/<id>/attachments/<index>``), which does not expire: every request re-checks the caller's access and redirects to a freshly resolved URL; ``null`` for a non-media type or when no CDN metadata is configured"
+          },
+          "lat": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Latitude of a ``location`` in degrees, -90..90 (stapel-geo's name); ``null`` on every other type"
+          },
+          "lon": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Longitude of a ``location`` in degrees, -180..180; ``null`` on every other type"
+          },
+          "accuracy_radius_m": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "How far from the point the sender may be, in metres, as the device reported it; ``null`` when not reported or not a ``location``"
+          },
+          "title": {
+            "type": "string",
+            "nullable": true,
+            "description": "A short label for the point (a place or address, at most 200 characters); ``null`` when none was given or not a ``location``"
           }
         },
         "required": [

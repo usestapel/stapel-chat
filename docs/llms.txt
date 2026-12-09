@@ -1,8 +1,8 @@
-# stapel-chat 0.15.4
+# stapel-chat 0.16.0
 
 Conversations and messaging over WebSocket: direct (1:1, idempotent by participant pair), group and support threads on one model; realtime send/edit/delete with a monotonic per-conversation seq for order and a separate revision sequence for resume, so an edit or a deletion made while a client was offline reaches it on reconnect; deletion is a tombstone the id keeps arriving under, so client caches and offline databases learn what to purge; attachments carry the render metadata a bubble needs on first paint (aspect, byte size, a 16px base64 thumbnail, voice duration and waveform, document mime and extension) behind an OPEN type registry; typing and activity states, read and delivery receipts as ephemeral signals; a live inbox stream so the conversation list does not poll either; anchor-paginated history and lists; leaving a thread, which hides it for the person who left and takes nothing away from anybody else (their messages, the other party's copy and their own history by id all stay), un-hides on the next message written there, and is undoable (the left threads are listed by ?left=true and put back by POST /conversations/{id}/rejoin, which clears the departure and nothing else); and a support layer (queue, first-come assignment, open/pending/resolved with reopen).
 
-Contract: axes 15 · surface 55 · extension points 9 · operations 21 · error codes 80.
+Contract: axes 16 · surface 55 · extension points 9 · operations 21 · error codes 80.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -14,7 +14,7 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
 - ATTACHMENT_METADATA [enum, default "cdn"] — Where attachment previews come from
   "cdn" (the default) asks the CDN to describe a message's attachments in one call as it is sent, so thumbnails, aspect ratios, durations and waveforms are computed once by the service that owns the file. "client" trusts what the sender's app supplied and makes no call — faster, and only sound where the sender is trusted.
 - ATTACHMENT_TYPES [enum, default {}] — Which kinds of attachment exist
-  The catalogue of attachment kinds this deployment accepts. Out of the box: photos, animated GIFs, video, voice/audio and documents — named exactly as stapel-cdn names them, so the two never drift into two vocabularies for one thing. It is an open list: a product that wants stickers, locations or contact cards adds them in configuration and the API accepts them the same day.
+  The catalogue of attachment kinds this deployment accepts. Out of the box: photos, animated GIFs, video, voice/audio and documents — named exactly as stapel-cdn names them, so the two never drift into two vocabularies for one thing. It is an open list for files: a product that wants stickers registers the kind here and in stapel-cdn, and the API accepts them the same day. A shared location is built in and switched on by LOCATION_ATTACHMENTS. A kind that is not a stored file and carries fields of its own (a contact card) needs a release: every other attachment must name a file, and the REST answer carries only the fields it declares.
 - BLOCK_ENFORCEMENT [enum, default "auto"] — Whether a blocked user can still send
   Whether a block stops a send into an EXISTING direct thread. "auto" enforces when a block provider is reachable and does not when there is none (announced at every boot by W003). "required" is for a deployment that has blocks and refuses to run without them: an unreachable provider is a boot error and a 503 at send. "off" is a deliberate decision on the record (W004). Blocking elsewhere in the fleet only stops NEW conversations — a block that does not reach the send path is half a block.
 - BLOCK_FUNCTION [enum, default "profiles.relationships"] — Who is asked whether two users are blocked
@@ -25,6 +25,8 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
   The enabled subset of direct (1:1), group and support threads. Drop "support" to run a pure peer-to-peer chat with no operator queue or assignment; drop "group" to allow only 1:1 direct threads. Creating (or, for support, operating on) a kind that is not enabled is refused. Values: any non-empty subset of direct, group, support.
 - EDIT_WINDOW_S [enum, default 0] — How long a message stays editable
   Seconds after posting during which the author may still correct their own message. Zero — the default — means there is no deadline. Deleting is unaffected: a message can always be taken back, and taking it back leaves a tombstone rather than a hole.
+- LOCATION_ATTACHMENTS [bool, default false] — Allow sharing a location
+  When on, a message may carry a map point: type "location" with lat and lon in degrees, and optionally how accurate the device said it was (accuracy_radius_m, metres) and a short title such as a place name. It is not a file, so nothing is uploaded and no download link exists. Off by default.
 - MAX_ATTACHMENTS [enum, default 10] — Attachments per message
   How many files one message may carry.
 - MAX_BODY_LENGTH [enum, default 4000] — Maximum message length

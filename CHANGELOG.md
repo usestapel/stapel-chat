@@ -1,5 +1,49 @@
 # Changelog
 
+## [0.16.0] — 2026-12-10
+
+Minor: an additive wire change and a new setting, off by default. No
+migration. `AttachmentResponse.key` becomes nullable, so a typed client
+regenerated from `docs/schema.json` must handle `key: null`.
+
+### Added — a shared location attachment
+
+- `STAPEL_CHAT["LOCATION_ATTACHMENTS"]` (bool, default `False`) adds the
+  builtin attachment type `location`: a map point, not a file. A project
+  turns it on; `ATTACHMENT_TYPES = {"location": None}` still removes it.
+  The axis is in `docs/capabilities.json` (group `chat.attachments`).
+- Wire shape, the same on REST (`AttachmentResponse`), the socket frame and
+  the `chat.message` / `chat.message.edited` Actions: `type: "location"`,
+  `key: null`, `href: null`, `lat` (number, -90..90) and `lon` (number,
+  -180..180) required, `accuracy_radius_m` (number >= 0, metres) and `title`
+  (string, at most 200 characters, trimmed, blank is null) optional,
+  `meta_status: "ok"`. `lat` / `lon` are stapel-geo's names for the same
+  numbers. Every other `AttachmentResponse` field is null for it, and the
+  four new fields are null on every other type.
+- A non-number, non-finite or out-of-range coordinate, a negative accuracy,
+  an over-long title or a `key` on a location answer
+  `400 error.400.chat_invalid_attachment` (socket `invalid_attachment`). Any
+  other key the sender adds is dropped. With the axis off a location is
+  `400 error.400.chat_unknown_attachment_type`.
+- A host may register its own point type with `"point": True` in its
+  registry spec and gets the same validation.
+- The inbox row's `last_message.attachment_types` names it `location`; the
+  ownership check, `cdn.describe_many` and the CDN ref claim skip it, and
+  `chat.moderation_content` lists no media entry for it.
+
+### Changed
+
+- The `ATTACHMENT_TYPES` capability said a product could add "stickers,
+  locations or contact cards" in configuration. Only file kinds can be added
+  that way: every non-point attachment needs a CDN key, and REST returns only
+  the fields `AttachmentResponse` declares. The text now says so.
+- `href` is set by this module on every attachment it serves and is `null`
+  for a type with no CDN object; a stored or client-sent `href` on such a
+  type is no longer passed through. The socket frame now always carries
+  `href`, as `docs/wire.json` requires.
+- `docs/wire.json` declares `key`, `type`, `href` and the four point fields
+  on the attachment item.
+
 ## [0.15.4] — 2026-12-09
 
 Patch. No migration, no new setting, no wire change.

@@ -24,10 +24,10 @@ pip install stapel-chat
 
 | Fact | Value |
 |---|---|
-| Version | `0.15.4` |
+| Version | `0.16.0` |
 | Python | `>=3.11` (3.11, 3.12, 3.13, 3.14) |
 | HTTP operations | 21 |
-| Config axes | 15 |
+| Config axes | 16 |
 | Usage surface | 55 |
 | Extension points | 9 |
 | Error codes | 80 |

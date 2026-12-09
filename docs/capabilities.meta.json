@@ -403,8 +403,13 @@
     },
     "ATTACHMENT_TYPES": {
       "business_label": "Which kinds of attachment exist",
-      "summary": "The catalogue of attachment kinds this deployment accepts. Out of the box: photos, animated GIFs, video, voice/audio and documents — named exactly as stapel-cdn names them, so the two never drift into two vocabularies for one thing. It is an open list: a product that wants stickers, locations or contact cards adds them in configuration and the API accepts them the same day.",
-      "behavior": "Merged over the builtins; a value of None removes a builtin. A message naming an unregistered type is rejected (400)."
+      "summary": "The catalogue of attachment kinds this deployment accepts. Out of the box: photos, animated GIFs, video, voice/audio and documents — named exactly as stapel-cdn names them, so the two never drift into two vocabularies for one thing. It is an open list for files: a product that wants stickers registers the kind here and in stapel-cdn, and the API accepts them the same day. A shared location is built in and switched on by LOCATION_ATTACHMENTS. A kind that is not a stored file and carries fields of its own (a contact card) needs a release: every other attachment must name a file, and the REST answer carries only the fields it declares.",
+      "behavior": "Merged over the builtins (and over location when LOCATION_ATTACHMENTS is on); a value of None removes one. A message naming an unregistered type is rejected (400); an attachment without a file key is rejected (400) unless its type is a map point."
+    },
+    "LOCATION_ATTACHMENTS": {
+      "business_label": "Allow sharing a location",
+      "summary": "When on, a message may carry a map point: type \"location\" with lat and lon in degrees, and optionally how accurate the device said it was (accuracy_radius_m, metres) and a short title such as a place name. It is not a file, so nothing is uploaded and no download link exists. Off by default.",
+      "behavior": "off: a location attachment is rejected (400, unknown attachment type). on: lat must be a finite number in -90..90 and lon in -180..180, accuracy_radius_m a non-negative number, title a string of at most 200 characters, and no key may be given; anything else is rejected (400, invalid attachment). Other keys the sender adds are dropped."
     },
     "ACTIVITY_STATES": {
       "business_label": "Which live activity indicators exist",

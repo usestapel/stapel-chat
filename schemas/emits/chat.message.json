@@ -98,8 +98,11 @@
         ],
         "properties": {
           "key": {
-            "type": "string",
-            "description": "Opaque CDN ref, <type>/<hash>"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Opaque CDN ref, <type>/<hash>; null for a location, which is not a CDN object"
           },
           "type": {
             "type": "string",
@@ -210,6 +213,40 @@
               "null"
             ],
             "description": "Named reason whenever meta_status is not ok (ffmpeg_missing, not_generated, preview_over_budget, unknown_ref, ...). A degraded attachment stays renderable."
+          },
+          "lat": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": -90,
+            "maximum": 90,
+            "description": "Latitude of a location in degrees (stapel-geo's name)"
+          },
+          "lon": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": -180,
+            "maximum": 180,
+            "description": "Longitude of a location in degrees"
+          },
+          "accuracy_radius_m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Reported accuracy of a location in metres"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200,
+            "description": "Short label of a location"
           }
         },
         "additionalProperties": true,

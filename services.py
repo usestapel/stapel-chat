@@ -2449,7 +2449,13 @@ def moderation_content(message_id) -> dict:
         # — empty rather than invented (the family's convention).
         "title": "",
         "language": "",
-        "media": [str(a.get("key") or "") for a in (message.attachments or []) if a],
+        # A location has no CDN object behind it, so no media entry.
+        "media": [
+            key for key in (
+                a if isinstance(a, str) else (a.get("key") if isinstance(a, dict) else None)
+                for a in (message.attachments or [])
+            ) if isinstance(key, str) and key
+        ],
         # Null for a system line, which is exactly what makes "you cannot
         # report your own content" and "sanction the right person"
         # answerable — and unanswerable for a line nobody wrote.

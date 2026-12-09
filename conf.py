@@ -35,6 +35,8 @@ CTO-facing config axes (capability-config.md §16):
 - ``ATTACHMENT_TYPES`` — the OPEN attachment-type registry (merge over
   builtins, ``None`` removes). Stickers are the named next type; adding one is
   a settings line, not a release here.
+- ``LOCATION_ATTACHMENTS`` — whether the builtin ``location`` type (a map
+  point with ``lat``/``lon``, no CDN key) is accepted. Off by default.
 - ``ACTIVITY_STATES`` — the OPEN activity registry ("typing", "recording
   audio", …), same merge semantics. "Choosing a sticker" is a settings line.
 - ``EDIT_WINDOW_S`` — how long after posting an author may still edit their
@@ -91,6 +93,12 @@ DEFAULTS = {
     # entry declares `fields` — what a UI may expect populated for the type —
     # and `media` — whether the ref resolves to a CDN asset worth describing.
     "ATTACHMENT_TYPES": {},
+    # Whether the builtin `location` attachment type (a shared map point:
+    # `lat`, `lon`, optional `accuracy_radius_m` and `title`, no CDN key)
+    # exists. A "bool" behavior axis, off by default: a deployment that wants
+    # people to share where they are turns it on. ATTACHMENT_TYPES is merged
+    # over it, so {"location": None} there still removes it.
+    "LOCATION_ATTACHMENTS": False,
     # OPEN activity-state registry (activity.py). Merged OVER the builtins
     # {idle, typing, recording_audio, sending_video, uploading_file}; None
     # removes one. Each entry carries a `ttl_s` expiry hint for the client.

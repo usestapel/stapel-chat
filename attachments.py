@@ -43,10 +43,16 @@ voice message and an unmeasured one are different facts.
 
 The bytes never travel through this module (models.py: no file storage). An
 attachment is an opaque CDN ref plus the snapshot the CDN computed for it.
+
+A shared location is the one builtin that is not a CDN object
+(``LOCATION_ATTACHMENTS``, off by default): ``type: "location"``, ``key``
+null, and the point itself in ``lat`` / ``lon`` (stapel-geo's names), with
+optional ``accuracy_radius_m`` and ``title``.
 """
 from __future__ import annotations
 
 import logging
+import math
 import mimetypes
 import os
 from typing import Optional
@@ -135,6 +141,28 @@ BUILTIN_ATTACHMENT_TYPES: dict[str, Optional[dict]] = {
     },
 }
 
+#: The builtin type for a shared map point, present only when
+#: ``STAPEL_CHAT["LOCATION_ATTACHMENTS"]`` is on. It is not a CDN kind and
+#: has no ``key``: the coordinates are the whole attachment.
+LOCATION_TYPE = "location"
+
+#: The fields a point carries. ``lat``/``lon`` are stapel-geo's names for the
+#: same two numbers (one vocabulary across libraries); ``accuracy_radius_m``
+#: follows its ``accuracy_radius_km`` in the unit a device reports.
+POINT_FIELDS = ("lat", "lon", "accuracy_radius_m", "title")
+
+#: Longest ``title`` a point may carry, in characters (the room title's bound).
+MAX_POINT_TITLE_LENGTH = 200
+
+#: ``point: True`` makes :func:`normalize_attachment` validate the coordinates
+#: and refuse a ``key``. A host may register its own point type the same way.
+LOCATION_SPEC: dict = {
+    "fields": POINT_FIELDS,
+    "preview_kind": None,
+    "media": False,
+    "point": True,
+}
+
 #: Runtime overrides, kept out of the settings layer so a test resets without
 #: touching Django settings.
 _runtime_types: dict[str, Optional[dict]] = {}
@@ -176,10 +204,15 @@ def reset_attachment_types() -> None:
 
 
 def get_attachment_types() -> dict[str, dict]:
-    """Effective registry: builtins <- settings <- runtime, ``None`` removes."""
+    """Effective registry: builtins <- settings <- runtime, ``None`` removes.
+
+    ``location`` joins the builtins when ``LOCATION_ATTACHMENTS`` is on.
+    """
     from .conf import chat_settings
 
     merged: dict[str, Optional[dict]] = dict(BUILTIN_ATTACHMENT_TYPES)
+    if chat_settings.LOCATION_ATTACHMENTS:
+        merged[LOCATION_TYPE] = LOCATION_SPEC
     for source in (chat_settings.ATTACHMENT_TYPES or {}, _runtime_types):
         for name, spec in source.items():
             merged[name] = spec
@@ -220,12 +253,66 @@ def _check_data_uri(value, field: str, limit: int):
     return value
 
 
+def _finite_number(value, field: str, *, bound: float | None = None) -> float:
+    # bool is an int in Python and never a coordinate.
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise InvalidAttachment(f"{field} must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise InvalidAttachment(f"{field} must be finite")
+    if bound is not None and not -bound <= number <= bound:
+        raise InvalidAttachment(f"{field} must be within -{bound:g}..{bound:g}")
+    return number
+
+
+def _normalize_point(raw: dict, kind: str) -> dict:
+    """A point attachment: validated coordinates and nothing the sender added.
+
+    Only :data:`POINT_FIELDS` are taken from the sender; every other key is
+    dropped, so a shared location cannot carry a URL or a client-asserted
+    status. There is no CDN object behind it, hence no ``key`` and no
+    ``href``, and nothing to describe later: ``meta_status`` is ``ok``.
+    """
+    if raw.get("key") not in (None, ""):
+        raise InvalidAttachment(f"a {kind!r} attachment has no 'key'")
+    lat = _finite_number(raw.get("lat"), "lat", bound=90)
+    lon = _finite_number(raw.get("lon"), "lon", bound=180)
+    accuracy = raw.get("accuracy_radius_m")
+    if accuracy is not None:
+        accuracy = _finite_number(accuracy, "accuracy_radius_m")
+        if accuracy < 0:
+            raise InvalidAttachment("accuracy_radius_m must not be negative")
+    title = raw.get("title")
+    if title is not None:
+        if not isinstance(title, str):
+            raise InvalidAttachment("title must be a string")
+        title = title.strip() or None
+        if title is not None and len(title) > MAX_POINT_TITLE_LENGTH:
+            raise InvalidAttachment(
+                f"title exceeds {MAX_POINT_TITLE_LENGTH} characters"
+            )
+    out: dict = {field: None for field in BASE_FIELDS}
+    out.update(
+        type=kind,
+        meta_status="ok",
+        variants=[],
+        lat=lat,
+        lon=lon,
+        accuracy_radius_m=accuracy,
+        title=title,
+    )
+    return out
+
+
 def normalize_attachment(raw) -> dict:
     """One inbound attachment -> the canonical dict every response carries.
 
     Accepts the pre-0.3 bare-string form (``"product/<hash>"``) and treats it
     as ``{"key": ..., "type": "file"}``: an old client keeps sending, it just
     does not get a typed render.
+
+    A type whose spec says ``point: True`` (the builtin ``location``) has no
+    ``key``; its coordinates are validated instead (:func:`_normalize_point`).
     """
     from .conf import chat_settings
 
@@ -234,16 +321,21 @@ def normalize_attachment(raw) -> dict:
     if not isinstance(raw, dict):
         raise InvalidAttachment("an attachment must be an object or a ref string")
 
+    kind = raw.get("type") or "file"
+    if not isinstance(kind, str):
+        raise InvalidAttachment("an attachment's 'type' must be a string")
+    types = get_attachment_types()
+    if kind not in types:
+        raise UnknownAttachmentType(kind)
+    spec = types[kind] or {}
+    if spec.get("point"):
+        return _normalize_point(raw, kind)
+
     key = raw.get("key")
     if not isinstance(key, str) or not key.strip():
         raise InvalidAttachment("an attachment needs a non-empty 'key'")
 
-    kind = raw.get("type") or "file"
-    if kind not in get_attachment_types():
-        raise UnknownAttachmentType(kind)
-
     limit = int(chat_settings.MAX_PREVIEW_B64_BYTES)
-    spec = get_attachment_types()[kind] or {}
     out = dict(raw)
     out["key"] = key.strip()
     out["type"] = kind
@@ -719,8 +811,10 @@ def stored_attachments(message) -> list[dict]:
         item = reference_form(raw)
         if not item:
             continue
-        if _is_media(item) and _cdn_metadata():
-            item["href"] = attachment_href(message.conversation_id, message.pk, index)
+        item["href"] = (
+            attachment_href(message.conversation_id, message.pk, index)
+            if _is_media(item) and _cdn_metadata() else None
+        )
         out.append(item)
     return out
 
@@ -757,6 +851,9 @@ def resolve_messages(messages) -> dict[str, list[dict]]:
                 item["href"] = attachment_href(
                     message.conversation_id, message.pk, index
                 )
+            else:
+                # href is this module's own link, never a stored value.
+                item["href"] = None
             items.append(item)
         stored[str(message.pk)] = items
 
@@ -804,6 +901,10 @@ __all__ = [
     "BASE_FIELDS",
     "BUILTIN_ATTACHMENT_TYPES",
     "InvalidAttachment",
+    "LOCATION_SPEC",
+    "LOCATION_TYPE",
+    "MAX_POINT_TITLE_LENGTH",
+    "POINT_FIELDS",
     "UnknownAttachmentType",
     "DESCRIBE_BATCH_LIMIT",
     "PENDING_CACHE_S",

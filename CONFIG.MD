@@ -24,6 +24,7 @@ deployment that shipped "updates every few seconds" never chose it either.
 | ATTACHMENTS | env | axis: whether messages may carry attachments (opaque CDN key + render metadata; no files stored). When off, an attachment-bearing message is rejected. | no | true |
 | MAX_BODY_LENGTH | env | axis: hard cap on a text message body (characters). | no | 4000 |
 | ATTACHMENT_TYPES | env | OPEN registry, merged over the builtins {image, gif, video, audio, file} — the SAME names as stapel-cdn's media kinds; `None` removes one. Where a host adds stickers (in both). | no | {} |
+| LOCATION_ATTACHMENTS | env | axis: whether the builtin `location` attachment type exists — a map point (`lat` -90..90, `lon` -180..180, optional `accuracy_radius_m` ≥ 0 and `title` ≤ 200 characters), no CDN key, `href` null. When off, a location is an unknown attachment type. `ATTACHMENT_TYPES` merges over it. | no | false |
 | ACTIVITY_STATES | env | OPEN registry, merged over the builtins {idle, typing, recording_audio, sending_video, uploading_file}; `None` removes one. | no | {} |
 | ATTACHMENT_METADATA | env | axis: `cdn` asks `cdn.describe_many` by comm (one call per message, paged at 50 refs) and merges its answer over the client's; `client` trusts the sender and makes no call. | no | cdn |
 | MAX_ATTACHMENTS | env | axis: attachments per message. | no | 10 |

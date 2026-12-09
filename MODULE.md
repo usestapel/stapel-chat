@@ -209,6 +209,7 @@ environment variable -> default. Read lazily at call time.
 | `ATTACHMENTS` | `True` | Whether messages may carry attachments | **axis** (bool) |
 | `MAX_BODY_LENGTH` | `4000` | Hard cap on a text body (chars) | **axis** (int) |
 | `ATTACHMENT_TYPES` | `{}` | The attachment-type registry | **merge over builtins** (`None` removes) |
+| `LOCATION_ATTACHMENTS` | `False` | Whether the builtin `location` type (a map point, no CDN key) exists | **axis** (bool) |
 | `ACTIVITY_STATES` | `{}` | The activity-state registry | **merge over builtins** (`None` removes) |
 | `ATTACHMENT_METADATA` | `"cdn"` | `cdn` asks `cdn.describe`; `client` trusts the sender | **axis** (enum) |
 | `MAX_ATTACHMENTS` | `10` | Attachments per message | **axis** (int) |
@@ -251,8 +252,34 @@ registries stay one vocabulary.
 An **unregistered** type is refused (400 / `error.400.chat_unknown_attachment_type`).
 An open registry is not a free-for-all: the point of registering a type is that
 every subscriber knows what it may be asked to render. **Unknown *fields*, by
-contrast, are carried through verbatim** — that is what lets the CDN add a
-`blurhash` without a release here.
+contrast, are carried through verbatim** on the socket and the bus — that is
+what lets the CDN add a `blurhash` without a release here. REST returns only
+the fields `AttachmentResponse` declares, so a host type whose fields are its
+own (a sticker's `pack_id`) reaches REST readers without them.
+
+**`location` — a map point, not a file.** `LOCATION_ATTACHMENTS = True` adds
+the builtin `location` (`attachments.LOCATION_SPEC`) to the registry; it is
+off by default and `ATTACHMENT_TYPES = {"location": None}` still removes it.
+On the wire (REST `AttachmentResponse`, socket frame, `chat.message` Action —
+the same keys everywhere):
+
+| Field | Type | |
+|---|---|---|
+| `type` | `"location"` | |
+| `key` | `null` | not a CDN object; a sent `key` is refused |
+| `lat` | number, -90..90 | required; stapel-geo's name |
+| `lon` | number, -180..180 | required; stapel-geo's name |
+| `accuracy_radius_m` | number ≥ 0 or `null` | optional; metres, as the device reports it |
+| `title` | string ≤ 200 chars or `null` | optional; trimmed, blank is `null` |
+| `href` | `null` | there is nothing to download |
+| `meta_status` / `meta_reason` | `"ok"` / `null` | nothing to describe |
+
+Non-finite or out-of-range numbers, a non-number coordinate, or a `key` answer
+`400 error.400.chat_invalid_attachment` (socket `invalid_attachment`). Every
+other key the sender adds is dropped, and the ownership check and
+`cdn.describe_many` skip it. A host may register its own point type with
+`"point": True` in the spec and gets the same validation. The inbox row's
+`last_message.attachment_types` names it `location`.
 
 ### 5. Activity states — an OPEN registry (`activity.py`)
 

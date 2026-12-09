@@ -58,8 +58,8 @@ class AttachmentResponse:
     same things and two vocabularies for one thing is how a seam rots.
 
     Attributes:
-        key: Opaque CDN ref (``<type>/<hash>``) — the only field this module stores by itself; the bytes are never here.
-        type: Registry type, and the CDN's media ``kind``: ``image`` / ``gif`` / ``video`` / ``audio`` / ``file`` out of the box, plus whatever the host registered in both (an open set, not an enum).
+        key: Opaque CDN ref (``<type>/<hash>``) — the only field this module stores by itself; the bytes are never here; ``null`` for a ``location``, which is not a CDN object.
+        type: Registry type, and the CDN's media ``kind``: ``image`` / ``gif`` / ``video`` / ``audio`` / ``file`` out of the box, ``location`` when ``LOCATION_ATTACHMENTS`` is on, plus whatever the host registered (an open set, not an enum).
         mime: Content type.
         bytes: Byte size of the original.
         name: Original filename (documents).
@@ -86,9 +86,13 @@ class AttachmentResponse:
         href: This module's stable link to the attachment (``…/messages/<id>/attachments/<index>``), which does not expire: every request re-checks the caller's access and redirects to a freshly resolved URL; ``null`` for a non-media type or when no CDN metadata is configured.
             Use it for anything kept past a page view — a download link, an
             e-mail, a push notification.
+        lat: Latitude of a ``location`` in degrees, -90..90 (stapel-geo's name); ``null`` on every other type.
+        lon: Longitude of a ``location`` in degrees, -180..180; ``null`` on every other type.
+        accuracy_radius_m: How far from the point the sender may be, in metres, as the device reported it; ``null`` when not reported or not a ``location``.
+        title: A short label for the point (a place or address, at most 200 characters); ``null`` when none was given or not a ``location``.
     """
 
-    key: str
+    key: Optional[str]
     type: str
     mime: Optional[str] = None
     bytes: Optional[int] = None
@@ -107,6 +111,10 @@ class AttachmentResponse:
     meta_reason: Optional[str] = None
     variants: List[Dict[str, Any]] = field(default_factory=list)
     href: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    accuracy_radius_m: Optional[float] = None
+    title: Optional[str] = None
 
 
 @dataclass

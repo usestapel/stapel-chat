@@ -234,7 +234,7 @@ def attachment_to_dto(raw: dict) -> AttachmentResponse:
     if isinstance(raw, str):  # pre-0.3 rows before the data migration
         raw = {"key": raw, "type": "file"}
     return AttachmentResponse(
-        key=raw.get("key") or "",
+        key=raw.get("key") or None,
         type=raw.get("type") or "file",
         mime=raw.get("mime"),
         bytes=raw.get("bytes"),
@@ -253,6 +253,10 @@ def attachment_to_dto(raw: dict) -> AttachmentResponse:
         meta_reason=raw.get("meta_reason"),
         variants=list(raw.get("variants") or []),
         href=raw.get("href"),
+        lat=raw.get("lat"),
+        lon=raw.get("lon"),
+        accuracy_radius_m=raw.get("accuracy_radius_m"),
+        title=raw.get("title"),
     )
 
 

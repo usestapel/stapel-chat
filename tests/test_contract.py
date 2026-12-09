@@ -174,9 +174,13 @@ def test_capabilities_axes():
         "BLOCK_ENFORCEMENT",
         "BLOCK_FUNCTION",
         "BLOCK_TIMEOUT_S",
+        # 0.16.0 — the builtin `location` attachment, off by default.
+        "LOCATION_ATTACHMENTS",
     }
     assert axes["CHAT_KINDS"]["kind"] == "list"
     assert axes["ATTACHMENTS"]["kind"] == "bool"
+    assert axes["LOCATION_ATTACHMENTS"]["kind"] == "bool"
+    assert axes["LOCATION_ATTACHMENTS"]["default"] is False
     # Behavioral, not gating: they change what endpoints accept, not which exist.
     for axis in axes.values():
         assert axis["gates"]["operations"] == []

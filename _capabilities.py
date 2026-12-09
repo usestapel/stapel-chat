@@ -18,6 +18,8 @@ def main(argv=None):
     #   MAX_BODY_LENGTH       (int)  — hard cap on a text body
     #   ATTACHMENT_TYPES      (open registry) — image/gif/video/audio/file +
     #                                 whatever the host adds (stickers)
+    #   LOCATION_ATTACHMENTS  (bool) — whether the builtin `location` type
+    #                                 (a map point, no CDN key) exists
     #   ACTIVITY_STATES       (open registry) — typing/recording/uploading + …
     #   ATTACHMENT_METADATA   (enum) — cdn.describe, or trust the client
     #   MAX_ATTACHMENTS / MAX_PREVIEW_B64_BYTES / EDIT_WINDOW_S (int limits)
@@ -40,6 +42,7 @@ def main(argv=None):
         "ATTACHMENTS",
         "MAX_BODY_LENGTH",
         "ATTACHMENT_TYPES",
+        "LOCATION_ATTACHMENTS",
         "ACTIVITY_STATES",
         "ATTACHMENT_METADATA",
         "MAX_ATTACHMENTS",
@@ -64,6 +67,7 @@ def main(argv=None):
                 "CHAT_KINDS": "chat.kinds",
                 "ATTACHMENTS": "chat.attachments",
                 "ATTACHMENT_TYPES": "chat.attachments",
+                "LOCATION_ATTACHMENTS": "chat.attachments",
                 "ATTACHMENT_METADATA": "chat.attachments",
                 "MAX_ATTACHMENTS": "chat.attachments",
                 "ACTIVITY_STATES": "chat.realtime",
