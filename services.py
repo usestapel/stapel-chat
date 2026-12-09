@@ -2657,7 +2657,10 @@ def subject_cards_for(conversations, resolved=None, viewer=None) -> dict:
     the same provider for the same keys again in the same request would be a
     second round trip for an answer already in hand. Only the subjects it does
     not cover are fetched. ``viewer`` is who the cards are read for; every
-    HTTP path passes the request's user.
+    HTTP path passes the request's user. ``viewer=None`` (or an anonymous
+    user) means no reader: a ``card_scoped`` type is then asked without
+    ``viewer_id`` and its cards are narrowed by scope only, so a server-side
+    caller without a viewer must not render them to a person.
     """
     from .subjects import resolve_cards
 

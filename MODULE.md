@@ -505,7 +505,8 @@ STAPEL_CHAT = {
 database, and a policy without one is refused at registration and
 `stapel_chat.E020` at boot. It names a **batched** comm Function:
 `{keys: [...]} -> {cards: {key: card}}`, one call per subject type for a whole
-page. The card is passed through untouched.
+page (a `card_scoped` type: `{keys, scope_key, viewer_id}`, one call per
+scope — see below). The card is passed through untouched.
 
 Two rules a provider must honour, and chat holds it to both:
 
@@ -538,6 +539,15 @@ for every provider whose request schema forbids extra fields
 is asked `{keys}` alone, exactly as before 0.15.2. A host that serves
 `posts.subject_cards` without the flag gets the 0.2.2 answer — cards narrowed
 by neither scope nor reader.
+
+**Who the reader is.** Every HTTP path passes the requesting user, so a card a
+client receives is narrowed to that user. A server-side caller of
+`services.subject_cards_for` / `subjects.resolve_cards` that passes no viewer
+asks with no `viewer_id` at all, and gets cards narrowed by **scope only**:
+stapel-posts 0.2.3 then applies no reader rule, so a published post of that
+scope comes back whole even if some member could not read it. Such a call
+must not render cards to a user; pass `viewer=` / `viewer_id=` for anything a
+person will see.
 
 **For a DIRECT thread the subject is part of the thread's identity.** See the
 0.6.0 CHANGELOG: the same two people asking about a different subject get a
@@ -794,7 +804,7 @@ chars; `description`, `creator_id` for a topic); dedup key
 | Function | `chat.post_system_message` | in `{conversation_id, body, client_msg_id?}` → out `{message_id, seq, conversation_id}` — appends ONE system line (`sender=null`, `kind=system`) on behalf of no user. The only WRITE on this surface, and narrow on purpose: there is no way for a caller to name an author, because a bus-reachable "post as this person" is a forgery tool in a product where the thread is the record of a deal. `body` is a marker key the reader renders (`video.call.ended:188`), never a rendered sentence. An unknown conversation raises `ConversationNotFound` (a `LookupError`) rather than answering a quiet success | `schemas/functions/chat.post_system_message.json` |
 | Function | `chat.open_subject_room` | in `{scope_key, subject_type, subject_key, title?, creator_id?}` → out `{conversation_id, created}` — get-or-create THE room about a subject in a scope. The caller answers "may this person open that discussion"; chat answers scope membership on every later read and write | `schemas/functions/chat.open_subject_room.json` |
 | Call | `profiles.relationships` | out `{pairs: [[a, b], …]}` → in `{blocked: [[a, b], …]}` — consulted on every send into a direct thread and before a NEW direct thread is opened (never when an existing one is returned), **by name, never imported** | owned by stapel-profiles |
-| Call | *(a subject type's `card_function`)* | out `{keys: [...]}` → in `{cards: {key: card}}` — batched, one call per subject type per page | owned by the provider, e.g. `classified.subject_cards` |
+| Call | *(a subject type's `card_function`)* | out `{keys: [...]}` → in `{cards: {key: card}}` — batched, one call per subject type per page; a `card_scoped` type gets `{keys, scope_key, viewer_id?}`, one call per scope (§8) | owned by the provider, e.g. `classified.subject_cards`, `posts.subject_cards` |
 | Signal | `chat.read` | `{conversation_id, user_id, last_read_seq}` | ephemeral — no schema, no outbox |
 | Signal | `chat.delivered` | `{conversation_id, user_id, last_delivered_seq}` | ephemeral |
 | Signal | `chat.activity` | `{conversation_id, user_id, state, ttl_s}` | ephemeral |

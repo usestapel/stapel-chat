@@ -158,7 +158,7 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   A body as ONE plain line of at most 140 characters — what a row has space for. The whole body is paid for by every row on every page load and rendered by none of them.
 - subject_cards_for — stapel_chat.services.subject_cards_for
   instead of: stapel_core.comm.call
-  Resolve the subject cards for a whole list of conversations in ONE call per subject type, by asking each type's registered card_function. Reach for it whenever you render more than one conversation: resolving per conversation turns a fifty-row inbox into fifty round trips, which is the entire reason the provider contract is a batch.
+  Resolve the subject cards for a whole list of conversations in ONE call per subject type (per scope for a card_scoped type, which also sends scope_key and viewer_id; pass viewer=), by asking each type's registered card_function. Reach for it whenever you render more than one conversation: resolving per conversation turns a fifty-row inbox into fifty round trips, which is the entire reason the provider contract is a batch.
 - support_queue — stapel_chat.services.support_queue
   The operator queue as a queryset: unassigned support threads still open or pending, oldest first. Pass qs= to pre-scope it rather than re-deriving the filter — a second copy of "what is still waiting" drifts from the one assign_operator enforces.
 - system_line_label — stapel_chat.services.system_line_label

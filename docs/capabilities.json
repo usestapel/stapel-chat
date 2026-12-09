@@ -624,7 +624,7 @@
       "name": "subject_cards_for",
       "kind": "factory",
       "path": "stapel_chat.services.subject_cards_for",
-      "intent": "Resolve the subject cards for a whole list of conversations in ONE call per subject type, by asking each type's registered card_function. Reach for it whenever you render more than one conversation: resolving per conversation turns a fifty-row inbox into fifty round trips, which is the entire reason the provider contract is a batch.",
+      "intent": "Resolve the subject cards for a whole list of conversations in ONE call per subject type (per scope for a card_scoped type, which also sends scope_key and viewer_id; pass viewer=), by asking each type's registered card_function. Reach for it whenever you render more than one conversation: resolving per conversation turns a fifty-row inbox into fifty round trips, which is the entire reason the provider contract is a batch.",
       "instead_of": [
         "stapel_core.comm.call"
       ]

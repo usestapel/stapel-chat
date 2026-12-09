@@ -69,6 +69,11 @@ emits a closed type instead of a free string.
 change and will be announced here. Open registries stay strings on purpose —
 `attachment_types`, attachment `type`, activity `state`, subject `type`.
 
+**Generated KMP clients:** regenerated against this schema, `state`,
+`access_mode` and `preview_reason` become Kotlin enums (an unrecognised value
+decodes to `Unknown`) instead of `String`, a source change for code that
+compared strings. stapel-kmp re-pins chat 0.15.2 for that, as planned.
+
 ### Gates
 
 - `tests/test_contract_docs.py`: the documentation ratchet over

@@ -213,6 +213,11 @@ def resolve_cards(
     see in that room. A type without it is asked ``{keys}`` alone and the
     scope and viewer are ignored.
 
+    ``viewer_id=None`` means "no reader": the field is not sent, and a
+    provider narrows by scope only (stapel-posts applies no reader rule
+    then). Every HTTP path passes the requesting user; a server-side caller
+    without one must not render the answer to a person.
+
     Each resolution is ``{"card", "meta_status", "meta_reason"}``. The card is
     whatever the provider answered, passed through untouched — this module
     does not know what a listing is and never will.

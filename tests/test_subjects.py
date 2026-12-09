@@ -454,6 +454,75 @@ class TestScopedCards:
         assert calls == [{"keys": ["p1"]}]
         assert resp.json()["subject"]["card"] == {"id": "p1", "gone": False}
 
+    # Every HTTP path that renders a card must pass the reader. Each test
+    # below fails if its view drops `viewer=request.user`: the call then
+    # carries no viewer_id.
+
+    def _scoped_post(self, calls):
+        _narrowing_provider(calls)
+        register_subject_type(
+            "post", {"card_function": "posts.subject_cards", "card_scoped": True}
+        )
+
+    def test_the_inbox_page_without_search_sends_its_reader(
+        self, auth_client, user, other_user
+    ):
+        calls = []
+        self._scoped_post(calls)
+        conv = services.create_direct(
+            owner=user, other_user_id=other_user.id,
+            subject_type="post", subject_key="p1",
+        )
+
+        resp = auth_client.get("/chat/api/v1/conversations")
+
+        assert resp.status_code == 200, resp.content
+        assert calls == [
+            {"keys": ["p1"], "scope_key": conv.scope_key, "viewer_id": str(user.pk)}
+        ]
+
+    def test_creating_a_thread_sends_its_reader(self, auth_client, user, other_user):
+        calls = []
+        self._scoped_post(calls)
+
+        resp = auth_client.post(
+            "/chat/api/v1/conversations",
+            {
+                "kind": "direct",
+                "participant_ids": [str(other_user.id)],
+                "subject_type": "post",
+                "subject_key": "p1",
+            },
+            format="json",
+        )
+
+        assert resp.status_code == 201, resp.content
+        assert len(calls) == 1
+        assert calls[0]["viewer_id"] == str(user.pk)
+        assert calls[0]["keys"] == ["p1"]
+
+    def test_the_support_queue_sends_its_reader(
+        self, api_client, user, operator_user
+    ):
+        calls = []
+        self._scoped_post(calls)
+        conv = services.create_support(customer=user)
+        Conversation.objects.filter(pk=conv.pk).update(
+            subject_type="post", subject_key="p1"
+        )
+        api_client.force_authenticate(user=operator_user)
+
+        resp = api_client.get("/chat/api/v1/support/queue")
+
+        assert resp.status_code == 200, resp.content
+        assert calls == [
+            {
+                "keys": ["p1"],
+                "scope_key": conv.scope_key,
+                "viewer_id": str(operator_user.pk),
+            }
+        ]
+
     def test_an_inbox_search_reads_the_narrowed_title(
         self, auth_client, user, other_user
     ):

@@ -77,6 +77,36 @@ def test_create_carries_a_description(actors):
 
 
 @pytest.mark.django_db
+def test_patch_renders_the_card_for_its_reader(actors):
+    """PATCH answers with the room's card; a card_scoped type is asked for the
+    manager who sent it. Fails if the view drops ``viewer=request.user``."""
+    from stapel_core.comm import function, function_registry
+
+    from stapel_chat.subjects import register_subject_type, reset_subject_types
+
+    calls = []
+
+    @function("posts.subject_cards")
+    def _cards(payload):
+        calls.append(dict(payload))
+        return {"cards": {k: {"id": k, "gone": False} for k in payload["keys"]}}
+
+    register_subject_type(
+        "post", {"card_function": "posts.subject_cards", "card_scoped": True}
+    )
+    try:
+        room = _room(actors, subject_type="post", subject_key="p1")
+        r = _patch(actors["staff"], room, title="Lights")
+        assert r.status_code == 200, r.content
+        assert calls == [
+            {"keys": ["p1"], "scope_key": SCOPE, "viewer_id": str(actors["staff"].pk)}
+        ]
+    finally:
+        reset_subject_types()
+        function_registry._providers.pop("posts.subject_cards", None)
+
+
+@pytest.mark.django_db
 def test_creating_and_managing_are_distinct_authorities(actors):
     room = _room(actors)
     # The author may create topics but not manage them in this deployment.
