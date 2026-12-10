@@ -26,31 +26,10 @@ from .dto import (
 )
 from .models import RoomState
 from .services import PREVIEW_REASONS
+from .wire import attachment_input_schema
 
 
-@extend_schema_field(
-    {
-        "oneOf": [
-            {
-                "type": "object",
-                "required": ["key", "type"],
-                "properties": {
-                    "key": {"type": "string"},
-                    "type": {
-                        "type": "string",
-                        "description": (
-                            "Attachment type from the OPEN registry — image / "
-                            "gif / video / audio / file out of the box, plus "
-                            "whatever STAPEL_CHAT['ATTACHMENT_TYPES'] adds."
-                        ),
-                    },
-                },
-                "additionalProperties": True,
-            },
-            {"type": "string", "description": "Bare CDN ref (pre-0.3 form)."},
-        ]
-    }
-)
+@extend_schema_field(attachment_input_schema(openapi=True))
 class _AttachmentInputField(serializers.Field):
     """One inbound attachment: a descriptor object, or a bare CDN ref string.
 

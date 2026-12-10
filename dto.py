@@ -402,7 +402,7 @@ class SendMessageRequest:
 
     Attributes:
         body: Message text (required unless attachments are supplied).
-        attachments: Render descriptors, or bare CDN ref strings for the pre-0.3 form.
+        attachments: Render descriptors, or bare CDN ref strings for the pre-0.3 form; a ``location`` carries ``lat``/``lon`` (and optionally ``accuracy_radius_m``, ``title``) and no ``key``.
         reply_to: Message id being replied to (must be in this conversation).
         mention_ids: User ids this message mentions (at most 50); the readers of the conversation among them are notified when the deployment enabled ``NOTIFICATION_TYPES["mention"]``, and the rest (and malformed entries) are ignored.
             The body's own rendering of a mention is the client's.

@@ -2961,20 +2961,77 @@
               "oneOf": [
                 {
                   "type": "object",
+                  "title": "KeyedAttachmentInput",
                   "required": [
                     "key",
                     "type"
                   ],
                   "properties": {
                     "key": {
-                      "type": "string"
+                      "type": "string",
+                      "description": "Opaque CDN ref (<type>/<hash>)."
                     },
                     "type": {
                       "type": "string",
                       "description": "Attachment type from the OPEN registry — image / gif / video / audio / file out of the box, plus whatever STAPEL_CHAT['ATTACHMENT_TYPES'] adds."
                     }
                   },
+                  "not": {
+                    "required": [
+                      "type"
+                    ],
+                    "properties": {
+                      "type": {
+                        "enum": [
+                          "location"
+                        ]
+                      }
+                    }
+                  },
                   "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "title": "LocationAttachmentInput",
+                  "description": "A map point, accepted when STAPEL_CHAT['LOCATION_ATTACHMENTS'] is on. Not a CDN object: no key.",
+                  "required": [
+                    "type",
+                    "lat",
+                    "lon"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "location"
+                      ]
+                    },
+                    "lat": {
+                      "type": "number",
+                      "minimum": -90,
+                      "maximum": 90,
+                      "description": "Latitude in degrees (stapel-geo's name)."
+                    },
+                    "lon": {
+                      "type": "number",
+                      "minimum": -180,
+                      "maximum": 180,
+                      "description": "Longitude in degrees (stapel-geo's name)."
+                    },
+                    "accuracy_radius_m": {
+                      "type": "number",
+                      "minimum": 0,
+                      "description": "Reported accuracy, metres.",
+                      "nullable": true
+                    },
+                    "title": {
+                      "type": "string",
+                      "maxLength": 200,
+                      "description": "Short label (a place or address); trimmed.",
+                      "nullable": true
+                    }
+                  },
+                  "additionalProperties": false
                 },
                 {
                   "type": "string",
@@ -2982,7 +3039,7 @@
                 }
               ]
             },
-            "description": "Render descriptors, or bare CDN ref strings for the pre-0.3 form"
+            "description": "Render descriptors, or bare CDN ref strings for the pre-0.3 form; a ``location`` carries ``lat``/``lon`` (and optionally ``accuracy_radius_m``, ``title``) and no ``key``"
           },
           "reply_to": {
             "type": "string",

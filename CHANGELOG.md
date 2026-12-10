@@ -25,6 +25,13 @@ regenerated from `docs/schema.json` must handle `key: null`.
   `400 error.400.chat_invalid_attachment` (socket `invalid_attachment`). Any
   other key the sender adds is dropped. With the axis off a location is
   `400 error.400.chat_unknown_attachment_type`.
+- The request side: `SendMessageRequest.attachments[]` in `docs/schema.json`
+  and the socket `send` payload in `docs/wire.json` take one of three shapes
+  (`oneOf`): `KeyedAttachmentInput` (`key` + `type`, open; `type` is never
+  `location`), `LocationAttachmentInput` (`type: "location"`, `lat`, `lon`
+  required, `accuracy_radius_m` and `title` optional and nullable, no other
+  keys) and the bare ref string. Both artifacts are built from one
+  declaration, `wire.attachment_input_schema`.
 - A host may register its own point type with `"point": True` in its
   registry spec and gets the same validation.
 - The inbox row's `last_message.attachment_types` names it `location`; the

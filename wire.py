@@ -119,6 +119,79 @@ def _choices(path: str) -> list[str]:
     return [str(v) for v in getattr(import_module(module), name).values]
 
 
+# ── attachment inputs (REST SendMessageRequest and the socket send) ─────
+
+
+def _nullable(schema: dict, openapi: bool) -> dict:
+    if openapi:
+        return {**schema, "nullable": True}
+    return {**schema, "type": [schema["type"], "null"]}
+
+
+def attachment_input_schema(*, openapi: bool) -> dict:
+    """One inbound attachment, as REST and the socket take it.
+
+    Three shapes: a keyed descriptor (a CDN object), a ``location`` (a map
+    point, no key) and the pre-0.3 bare ref string. ``openapi`` renders the
+    nullable fields in OpenAPI 3.0's dialect (``nullable``) instead of JSON
+    Schema's (a ``null`` type), the one difference between the two artifacts.
+    The location shape closes its properties, so a body with a ``key`` is
+    never a location and the shapes do not overlap.
+    """
+    keyed = {
+        "type": "object",
+        "title": "KeyedAttachmentInput",
+        "required": ["key", "type"],
+        "properties": {
+            "key": {"type": "string", "description": "Opaque CDN ref (<type>/<hash>)."},
+            "type": {
+                "type": "string",
+                "description": (
+                    "Attachment type from the OPEN registry — image / gif / "
+                    "video / audio / file out of the box, plus whatever "
+                    "STAPEL_CHAT['ATTACHMENT_TYPES'] adds."
+                ),
+            },
+        },
+        # A location is never keyed; the server refuses one with a key.
+        "not": {"required": ["type"], "properties": {"type": {"enum": ["location"]}}},
+        "additionalProperties": True,
+    }
+    location = {
+        "type": "object",
+        "title": "LocationAttachmentInput",
+        "description": (
+            "A map point, accepted when STAPEL_CHAT['LOCATION_ATTACHMENTS'] "
+            "is on. Not a CDN object: no key."
+        ),
+        "required": ["type", "lat", "lon"],
+        "properties": {
+            "type": {"type": "string", "enum": ["location"]},
+            "lat": {
+                "type": "number", "minimum": -90, "maximum": 90,
+                "description": "Latitude in degrees (stapel-geo's name).",
+            },
+            "lon": {
+                "type": "number", "minimum": -180, "maximum": 180,
+                "description": "Longitude in degrees (stapel-geo's name).",
+            },
+            "accuracy_radius_m": _nullable(
+                {"type": "number", "minimum": 0,
+                 "description": "Reported accuracy, metres."},
+                openapi,
+            ),
+            "title": _nullable(
+                {"type": "string", "maxLength": 200,
+                 "description": "Short label (a place or address); trimmed."},
+                openapi,
+            ),
+        },
+        "additionalProperties": False,
+    }
+    bare = {"type": "string", "description": "Bare CDN ref (pre-0.3 form)."}
+    return {"oneOf": [keyed, location, bare]}
+
+
 # ── server → client ──────────────────────────────────────────────────────
 
 ATTACHMENT_ITEM = {
@@ -423,7 +496,7 @@ SEND = Payload(
             "attachments", "array",
             "Attachment inputs, as REST's SendMessageRequest takes them.",
             nullable=True, required=False,
-            items={"type": "object", "required": ["key", "type"]},
+            items=attachment_input_schema(openapi=False),
         ),
         Field("reply_to", "string", "Message id in this thread to quote.", nullable=True, format=UUID, required=False),
         Field(

@@ -343,3 +343,86 @@ async def test_the_socket_carries_what_rest_carries():
 
 def _attachment_item(artifact):
     return artifact["$defs"]["message"]["properties"]["attachments"]["items"]
+
+
+# ── the published REQUEST contract admits what the server accepts ────────
+
+
+def _request_item_schemas():
+    """The attachment item of REST SendMessageRequest (both OpenAPI files)
+    and of the socket's client `send` payload (docs/wire.json)."""
+    out = {}
+    for name in ("schema.json", "schema.v2.json"):
+        doc = json.loads((REPO / "docs" / name).read_text(encoding="utf-8"))
+        props = doc["components"]["schemas"]["SendMessageRequest"]["properties"]
+        out[name] = props["attachments"]["items"]
+    wire_doc = json.loads((REPO / "docs" / "wire.json").read_text(encoding="utf-8"))
+    out["wire.json"] = wire_doc["$defs"]["client.send"]["properties"]["attachments"]["items"]
+    return out
+
+
+def _variant_matches(schema, body):
+    """Indexes of the oneOf variants ``body`` validates against."""
+    return [
+        i for i, variant in enumerate(schema["oneOf"])
+        if Draft202012Validator(variant).is_valid(body)
+    ]
+
+
+class TestRequestContract:
+    def test_every_request_schema_has_a_location_variant(self):
+        for name, schema in _request_item_schemas().items():
+            titles = [v.get("title") for v in schema["oneOf"]]
+            assert "LocationAttachmentInput" in titles, name
+            loc = schema["oneOf"][titles.index("LocationAttachmentInput")]
+            assert loc["required"] == ["type", "lat", "lon"], name
+            assert loc["properties"]["type"]["enum"] == ["location"], name
+            assert "key" not in loc["properties"], name
+            assert loc["additionalProperties"] is False, name
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            dict(POINT),
+            {"type": "location", "lat": -90, "lon": 180},
+            {"key": "file/abc", "type": "file", "name": "a.pdf"},
+            {"key": "image/abc", "type": "image", "aspect": 1.5},
+            "product/abc",
+        ],
+        ids=["location-full", "location-min", "keyed-file", "keyed-image", "bare-ref"],
+    )
+    def test_a_real_send_body_is_exactly_one_variant(self, body):
+        for name, schema in _request_item_schemas().items():
+            assert len(_variant_matches(schema, body)) == 1, (name, body)
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {**POINT, "key": "file/abc"},
+            {"type": "location", "lat": 91, "lon": 0},
+            {"type": "location", "lon": 0},
+            {**POINT, "title": "x" * 201},
+            {"type": "image"},
+        ],
+        ids=["location-with-key", "lat-out-of-range", "no-lat", "long-title", "keyed-without-key"],
+    )
+    def test_a_body_the_server_refuses_matches_no_variant(self, body):
+        for name, schema in _request_item_schemas().items():
+            assert _variant_matches(schema, body) == [], (name, body)
+
+    def test_the_socket_schema_takes_null_optionals(self):
+        schema = _request_item_schemas()["wire.json"]
+        body = {**POINT, "accuracy_radius_m": None, "title": None}
+        assert len(_variant_matches(schema, body)) == 1
+
+    def test_a_body_valid_against_the_schema_is_accepted_over_rest(
+        self, on, auth_client, user, other_user
+    ):
+        conv = services.create_direct(owner=user, other_user_id=other_user.id)
+        body = {"body": "", "attachments": [dict(POINT)]}
+        schema = _request_item_schemas()["schema.json"]
+        assert len(_variant_matches(schema, body["attachments"][0])) == 1
+        r = auth_client.post(
+            f"/chat/api/v1/conversations/{conv.id}/messages", body, format="json"
+        )
+        assert r.status_code == 201, r.content
