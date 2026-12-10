@@ -223,8 +223,10 @@ environment variable -> default. Read lazily at call time.
 **There is no realtime key.** See *Why there is no realtime switch*.
 
 **The client reads them at runtime: `GET /chat/api/v1/capabilities`**
-(0.17.0, public like stapel-auth's `capabilities/` — it describes the
-deployment, not a person). `ChatCapabilitiesResponse` carries the axes a
+(0.17.0; any signed-in user, no conversation needed — unlike stapel-auth's
+anonymous `capabilities/`, a chat UI only runs signed in, and an anonymous
+caller has no business learning subject-type names or the moderation
+target). `ChatCapabilitiesResponse` carries the axes a
 client shapes its UI by, with this deployment's values, read at request
 time (runtime registrations included): `chat_kinds`, `attachments`,
 `location_attachments`, `attachment_types[]` (`{name, preview_kind, media,
@@ -235,8 +237,8 @@ point, fields[]}`, the effective registry), `attachment_metadata`,
 absent or the axis is off). Server-only axes — `SUBJECT_CARD_TIMEOUT_S` and
 the three `BLOCK_*` — are not served; `tests/test_capabilities_endpoint.py`
 fails when a new axis is neither served nor named server-only. Core has no
-shared capabilities view yet; this one has stapel-auth's stance and its own
-shape (a core extraction candidate).
+shared capabilities view yet; this one is local (a core extraction
+candidate).
 
 The axes are **behavioral, not URL gates**: they narrow what a request may
 create/operate/carry (enforced in the views), they never unmount an endpoint.
@@ -1101,7 +1103,7 @@ Everything above also exists over REST, because rehydration, history paging and
 the support lifecycle are not socket work:
 
 ```
-GET        /chat/api/v1/capabilities            (public)
+GET        /chat/api/v1/capabilities            (any signed-in user)
 GET|POST   /chat/api/v1/conversations           ?search=… &unread=true &left=true
 GET|DELETE /chat/api/v1/conversations/{id}
 GET|POST   /chat/api/v1/conversations/{id}/messages

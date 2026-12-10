@@ -42,6 +42,12 @@ SERVER_ONLY = {
 }
 
 
+@pytest.fixture
+def signed_in(api_client, user):
+    api_client.force_authenticate(user=user)
+    return api_client
+
+
 def _get(client, **extra):
     r = client.get(URL, **extra)
     assert r.status_code == 200, r.content
@@ -56,8 +62,26 @@ def test_every_axis_is_served_or_named_server_only():
 
 
 @pytest.mark.django_db
-def test_anonymous_reads_the_defaults(api_client):
-    body = _get(api_client)
+def test_anonymous_gets_the_modules_unauthenticated_answer(api_client):
+    """The same answer every other chat route gives a caller with no
+    credential (JWTCookieAuthentication declares no WWW-Authenticate, so DRF
+    answers it as 403 ``not_authenticated``), and no capability in it."""
+    r = api_client.get(URL)
+    baseline = api_client.get("/chat/api/v1/conversations")
+    assert r.status_code == baseline.status_code == 403
+    assert r.json() == baseline.json()
+    assert "chat_kinds" not in r.content.decode()
+
+
+@pytest.mark.django_db
+def test_a_bogus_credential_is_refused(api_client):
+    r = api_client.get(URL, HTTP_AUTHORIZATION="Bearer not-a-token")
+    assert r.status_code in (401, 403)
+
+
+@pytest.mark.django_db
+def test_any_signed_in_user_reads_the_defaults(signed_in):
+    body = _get(signed_in)
     assert set(body) == set(SERVED.values())
     assert body["chat_kinds"] == ["direct", "group", "support"]
     assert body["attachments"] is True and body["location_attachments"] is False
@@ -80,12 +104,7 @@ def test_anonymous_reads_the_defaults(api_client):
 
 
 @pytest.mark.django_db
-def test_a_bogus_credential_does_not_close_it(api_client):
-    _get(api_client, HTTP_AUTHORIZATION="Bearer not-a-token")
-
-
-@pytest.mark.django_db
-def test_it_answers_this_deployments_values(api_client, settings):
+def test_it_answers_this_deployments_values(signed_in, settings):
     settings.STAPEL_CHAT = {
         "CHAT_KINDS": ["direct"],
         "LOCATION_ATTACHMENTS": True,
@@ -101,7 +120,7 @@ def test_it_answers_this_deployments_values(api_client, settings):
         "SUBJECT_TYPES": {"listing": {"card_function": "classified.subject_cards"}},
         "MODERATION_TARGET_TYPE": "",
     }
-    body = _get(api_client)
+    body = _get(signed_in)
     assert body["chat_kinds"] == ["direct"]
     assert body["location_attachments"] is True
     by_name = {t["name"]: t for t in body["attachment_types"]}
@@ -120,12 +139,12 @@ def test_it_answers_this_deployments_values(api_client, settings):
 
 
 @pytest.mark.django_db
-def test_a_type_registered_at_runtime_is_served(api_client):
+def test_a_type_registered_at_runtime_is_served(signed_in):
     attachments.register_attachment_type(
         "sticker", {"fields": ("mime",), "preview_kind": "blur", "media": True}
     )
     try:
-        names = [t["name"] for t in _get(api_client)["attachment_types"]]
+        names = [t["name"] for t in _get(signed_in)["attachment_types"]]
     finally:
         attachments.reset_attachment_types()
     assert "sticker" in names

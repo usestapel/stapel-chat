@@ -9,12 +9,17 @@
     "/chat/api/v1/capabilities": {
       "get": {
         "operationId": "chat_api_v1_capabilities_retrieve",
-        "description": "The client-facing axes of this deployment: conversation kinds, attachment switches, the attachment-type and activity-state registries, and the limits a composer enforces before sending.\n\n**Permissions:** `AllowAny`",
+        "description": "The client-facing axes of this deployment: conversation kinds, attachment switches, the attachment-type and activity-state registries, and the limits a composer enforces before sending.\n\n**Permissions:** `IsAuthenticated`",
         "tags": [
           "Chat"
         ],
         "security": [
-          {}
+          {
+            "JWTCookieAuth": []
+          },
+          {
+            "JWTBearerAuth": []
+          }
         ],
         "responses": {
           "200": {

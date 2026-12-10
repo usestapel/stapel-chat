@@ -687,14 +687,13 @@ class CapabilitiesView(SerializerSeamMixin, APIView):
     """What this deployment's chat accepts — the runtime half of
     ``docs/capabilities.json``.
 
-    Public, like stapel-auth's ``capabilities/``: it describes the deployment,
-    not a person or a conversation, and a client shapes its composer from it
-    before it holds anything else. Read at request time, so a host that
-    registers a type at runtime is answered with it.
+    Any signed-in user, no conversation needed: a chat UI only runs signed
+    in, and an anonymous caller has no business learning subject-type names
+    or the moderation target. Read at request time, so a host that registers
+    a type at runtime is answered with it.
     """
 
-    permission_classes = [permissions.AllowAny]
-    authentication_classes = []
+    permission_classes = [permissions.IsAuthenticated]
     response_serializer_class = ChatCapabilitiesResponseSerializer
 
     @extend_schema(

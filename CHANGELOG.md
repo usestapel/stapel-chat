@@ -3,7 +3,7 @@
 ## [0.17.0] — 2026-12-10
 
 Minor, additive: a new nullable field on every message, a new read and a
-public capabilities endpoint. No migration, no setting.
+capabilities endpoint. No migration, no setting.
 
 ### Added — `reply_preview`: the quote a reply draws
 
@@ -37,7 +37,8 @@ public capabilities endpoint. No migration, no setting.
 
 ### Added — `GET /chat/api/v1/capabilities`
 
-- Public, like stapel-auth's `capabilities/`: the client-facing axes with
+- Any signed-in user (no conversation needed); anonymous callers get the
+  module's usual unauthenticated answer. The client-facing axes with
   this deployment's values, read at request time (`ChatCapabilitiesResponse`:
   `chat_kinds`, `attachments`, `location_attachments`, `attachment_types[]`
   `{name, preview_kind, media, point, fields[]}`, `attachment_metadata`,
