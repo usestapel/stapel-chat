@@ -41,6 +41,7 @@ import logging
 
 from . import wire
 from .attachments import resolve_message, stored_attachments
+from .replies import reply_preview
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +124,7 @@ def user_stream(user_id) -> str:
 # ── payloads ─────────────────────────────────────────────────────────────
 
 
-def message_payload(msg, conv=None, attachments=None) -> dict:
+def message_payload(msg, conv=None, attachments=None, *, cleared_at=None) -> dict:
     """The one message shape, used by the journal frame, the ``chat.message``
     Action and the REST serializer alike.
 
@@ -136,6 +137,11 @@ def message_payload(msg, conv=None, attachments=None) -> dict:
     ``created_at`` and loses everything else: ``body`` is empty,
     ``attachments`` is empty, ``deleted`` is true. That is the tombstone — the
     id keeps arriving so a client cache knows exactly which row to purge.
+
+    ``reply_preview`` is read from the original now
+    (:func:`stapel_chat.replies.reply_preview`); ``cleared_at`` is the
+    reader's own mark on a per-reader path (the replay), ``None`` on a frame
+    every subscriber shares.
     """
     conversation_id = conv.id if conv is not None else msg.conversation_id
     deleted = msg.deleted_at is not None
@@ -152,6 +158,7 @@ def message_payload(msg, conv=None, attachments=None) -> dict:
         kind=msg.kind,
         body="" if redacted else msg.body,
         reply_to=str(msg.reply_to_id) if msg.reply_to_id else None,
+        reply_preview=None if redacted else reply_preview(msg, cleared_at=cleared_at),
         attachments=[] if redacted else (
             list(attachments) if attachments is not None
             else stored_attachments(msg)

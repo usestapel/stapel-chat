@@ -26,7 +26,7 @@ from stapel_core.django.api.pagination import (
 # a host that subclassed `stapel_chat.views.SerializerSeamMixin` keeps working.
 from stapel_core.django.api.views import SerializerSeamMixin
 
-from . import services, subjects
+from . import replies, services, subjects
 from .access import AccessUnavailable
 from .activity import UnknownActivityState
 from .attachments import (
@@ -44,6 +44,7 @@ from .dto import (
     LastMessageResponse,
     MessageResponse,
     ParticipantResponse,
+    ReplyPreviewResponse,
     SubjectResponse,
 )
 from .errors import (
@@ -191,6 +192,26 @@ class MessageHistoryPagination(AnchorPagination):
     page_size = 50
     max_page_size = 200
 
+    def get_schema_operation_parameters(self, auto_schema=None):
+        params = super().get_schema_operation_parameters(auto_schema)
+        for param in params:
+            if param["name"] == self.anchor_param:
+                param["description"] = (
+                    "A message `seq` (exclusive for `next`/`prev`). To open "
+                    "the history around one message, pass its `seq` with "
+                    "`direction=center`: the page holds that message (when "
+                    "this reader may see it) and up to `limit/2` on each "
+                    "side. The `seq` of any message id comes from "
+                    "`GET …/messages/{message_id}`, and a reply carries its "
+                    "original's in `reply_preview.seq`."
+                )
+            elif param["name"] == self.direction_param:
+                param["description"] = (
+                    "`next` (default) walks older messages, `prev` newer, "
+                    "`center` a window around `anchor`."
+                )
+        return params
+
 
 class ConversationListPagination(UpdatedAtAnchorPagination):
     page_size = 50
@@ -231,37 +252,29 @@ def attachment_to_dto(raw: dict) -> AttachmentResponse:
     rides the wire frame, which is raw JSON). That is the deliberate asymmetry
     between a typed contract and a live socket.
     """
-    if isinstance(raw, str):  # pre-0.3 rows before the data migration
-        raw = {"key": raw, "type": "file"}
-    return AttachmentResponse(
-        key=raw.get("key") or None,
-        type=raw.get("type") or "file",
-        mime=raw.get("mime"),
-        bytes=raw.get("bytes"),
-        name=raw.get("name"),
-        ext=raw.get("ext"),
-        width=raw.get("width"),
-        height=raw.get("height"),
-        aspect=raw.get("aspect"),
-        square=raw.get("square"),
-        animated=raw.get("animated"),
-        duration_ms=raw.get("duration_ms"),
-        preview_b64=raw.get("preview_b64"),
-        preview_kind=raw.get("preview_kind"),
-        poster_url=raw.get("poster_url"),
-        meta_status=raw.get("meta_status") or "missing",
-        meta_reason=raw.get("meta_reason"),
-        variants=list(raw.get("variants") or []),
-        href=raw.get("href"),
-        lat=raw.get("lat"),
-        lon=raw.get("lon"),
-        accuracy_radius_m=raw.get("accuracy_radius_m"),
-        title=raw.get("title"),
+    return AttachmentResponse.from_descriptor(raw)
+
+
+def reply_preview_to_dto(preview: dict | None) -> ReplyPreviewResponse | None:
+    """:func:`replies.reply_preview`'s dict -> the response DTO, unchanged."""
+    if preview is None:
+        return None
+    thumbnail = preview.get("thumbnail")
+    return ReplyPreviewResponse(
+        **{
+            **preview,
+            "thumbnail": AttachmentResponse(**thumbnail) if thumbnail else None,
+        }
     )
 
 
 def message_to_dto(
-    msg: Message, attachments=None, *, viewer=None, moderator: bool = False
+    msg: Message,
+    attachments=None,
+    *,
+    viewer=None,
+    moderator: bool = False,
+    cleared_at=None,
 ) -> MessageResponse:
     """A message, or its tombstone — the deleted row is returned, not hidden.
 
@@ -272,6 +285,10 @@ def message_to_dto(
     A HIDDEN message is redacted for ``viewer`` unless they wrote it or
     ``moderator`` (the scope provider's ``can_moderate``) is true; who hid it
     and why is shown to moderators only. No ``viewer`` = redacted.
+
+    ``reply_preview`` is read from the original now (one query unless the
+    caller loaded ``reply_to`` with ``select_related``); ``cleared_at`` is
+    the viewer's own mark, which bounds the quote as it bounds the history.
     """
     deleted = msg.deleted_at is not None
     hidden = msg.hidden_at is not None
@@ -293,6 +310,10 @@ def message_to_dto(
         created_at=msg.created_at,
         sender_id=str(msg.sender_id) if msg.sender_id else None,
         reply_to=str(msg.reply_to_id) if msg.reply_to_id else None,
+        reply_preview=(
+            None if redacted
+            else reply_preview_to_dto(replies.reply_preview(msg, cleared_at=cleared_at))
+        ),
         attachments=(
             [] if redacted else [attachment_to_dto(a) for a in (attachments or [])]
         ),
@@ -1139,7 +1160,7 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
         qs = services.visible_messages(
             Message.objects.filter(conversation=conv),
             cleared_at=participant.cleared_at,
-        ).select_related("sender")
+        ).select_related("sender", "reply_to")
         paginator = self.pagination_class()
         page = paginator.paginate_queryset(qs, request)
         response_cls = self.get_response_serializer_class()
@@ -1150,7 +1171,8 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
         items = [
             response_cls(
                 message_to_dto(
-                    m, resolved[str(m.pk)], viewer=request.user, moderator=moderator
+                    m, resolved[str(m.pk)], viewer=request.user, moderator=moderator,
+                    cleared_at=participant.cleared_at,
                 )
             ).data
             for m in page
@@ -1165,7 +1187,7 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        _, denied = _gate(conv, request.user)
+        participant, denied = _gate(conv, request.user)
         if denied is not None:
             return denied
         ser = self.get_request_serializer_class()(data=request.data)
@@ -1230,16 +1252,31 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
             )
         response_cls = self.get_response_serializer_class()
         return StapelResponse(
-            response_cls(message_to_dto(msg, viewer=request.user)),
+            response_cls(
+                message_to_dto(
+                    msg, viewer=request.user, cleared_at=participant.cleared_at
+                )
+            ),
             status=status.HTTP_201_CREATED
         )
 
 
 @extend_schema(tags=["Chat"], parameters=[CONVERSATION_ID, MESSAGE_ID])
 class MessageDetailView(SerializerSeamMixin, APIView):
-    """Edit or delete one message. Author only.
+    """Read one message by id; edit or delete it (author only).
 
-    The HTTP twin of the socket's ``edit`` / ``delete`` frames — same service
+    ``GET`` answers exactly what the history would list for this message, to
+    exactly the callers the history admits: the conversation's read gate
+    (participant; scope membership and the access policy for a room; hidden
+    and closed rooms stay readable), the caller's own ``cleared_at`` (a
+    cleared message is ``404``, as the history does not list it), a hidden
+    message whole only for its author and the scope's moderators, a tombstone
+    as a tombstone. An id from another conversation is ``404
+    chat_message_not_found``, the answer for one that does not exist. Its
+    ``seq`` opens the history around it:
+    ``GET …/messages?anchor=<seq>&direction=center``.
+
+    ``PATCH`` / ``DELETE`` are the HTTP twin of the socket's ``edit`` / ``delete`` frames — same service
     calls, same emits, same fan-out. It exists so a client that has just
     rehydrated over REST is not obliged to open a socket to correct a typo,
     not because REST is the intended path: the socket is.
@@ -1265,20 +1302,44 @@ class MessageDetailView(SerializerSeamMixin, APIView):
         # found by its id either: 404, the same answer the history gives by
         # simply not listing it. Anything else would leave the one door open
         # through which a cleared message can still be read back.
-        msg = services.visible_messages(
-            Message.objects.filter(pk=message_id, conversation=conv),
-            cleared_at=participant.cleared_at,
-        ).first()
+        msg = (
+            services.visible_messages(
+                Message.objects.filter(pk=message_id, conversation=conv),
+                cleared_at=participant.cleared_at,
+            )
+            .select_related("conversation", "reply_to")
+            .first()
+        )
         if msg is None:
             return None, None, StapelErrorResponse(404, ERR_404_MESSAGE_NOT_FOUND)
-        return conv, msg, None
+        return participant, msg, None
+
+    @extend_schema(request=None, responses={200: MessageResponseSerializer})
+    def get(self, request, conversation_id, message_id):  # noqa: R007
+        participant, msg, err = self._load(request, conversation_id, message_id)
+        if err is not None:
+            return err
+        # The scope provider is asked only where its answer changes the
+        # payload: a hidden message's body and who hid it.
+        moderator = msg.hidden_at is not None and services.can_moderate(
+            request.user, msg.conversation.scope_key
+        )
+        response_cls = self.get_response_serializer_class()
+        return StapelResponse(
+            response_cls(
+                message_to_dto(
+                    msg, viewer=request.user, moderator=moderator,
+                    cleared_at=participant.cleared_at,
+                )
+            )
+        )
 
     @extend_schema(
         request=EditMessageRequestSerializer,
         responses={200: MessageResponseSerializer},
     )
     def patch(self, request, conversation_id, message_id):  # noqa: R007
-        _, msg, err = self._load(request, conversation_id, message_id)
+        participant, msg, err = self._load(request, conversation_id, message_id)
         if err is not None:
             return err
         ser = self.get_request_serializer_class()(data=request.data)
@@ -1303,7 +1364,13 @@ class MessageDetailView(SerializerSeamMixin, APIView):
         except services.NotEditable:
             return StapelErrorResponse(400, ERR_400_NOT_EDITABLE)
         response_cls = self.get_response_serializer_class()
-        return StapelResponse(response_cls(message_to_dto(msg, viewer=request.user)))
+        return StapelResponse(
+            response_cls(
+                message_to_dto(
+                    msg, viewer=request.user, cleared_at=participant.cleared_at
+                )
+            )
+        )
 
     @extend_schema(request=None, responses={200: MessageResponseSerializer})
     def delete(self, request, conversation_id, message_id):  # noqa: R007

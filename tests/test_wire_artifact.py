@@ -291,6 +291,19 @@ async def _drive():
         conversation=conv, sender=b, body="", attachments=[{"key": "file/x", "type": "file"}]
     )
     await _until(a_conv, rt.LIVE)
+
+    # Quotes: of a picture (a thumbnail) and of a system line (no author).
+    picture = await database_sync_to_async(services.post_message)(
+        conversation=conv, sender=b, body="",
+        attachments=[{"key": f"image/{'ab' * 32}", "type": "image", "aspect": 1.5}],
+    )
+    await _until(a_conv, rt.LIVE)
+    await a_conv.send("send", {"body": "nice", "reply_to": str(picture.pk)})
+    await _until(a_conv, rt.LIVE)
+    line = await database_sync_to_async(services.post_system_message)(conv.pk, "chat.marker")
+    await _until(a_conv, rt.LIVE)
+    await a_conv.send("send", {"body": "noted", "reply_to": str(line.pk)})
+    await _until(a_conv, rt.LIVE)
     await database_sync_to_async(services.clear_conversation)(conversation=conv, user=a)
     await _until(a_inbox, realtime.SIGNAL_CLEARED)
 
@@ -387,12 +400,18 @@ def _stream_pattern(socket: str) -> re.Pattern:
 
 def _payload_def(frame_type: str, payload: dict) -> list[tuple[str, dict]]:
     """(def name, payload) pairs a frame carries, nested message included."""
+    def message(p):
+        out = [("message", p)]
+        if p.get("reply_preview") is not None:
+            out.append(("reply_preview", p["reply_preview"]))
+        return out
+
     if frame_type in (rt.LIVE, rt.REPLAY):
-        return [("message", payload)]
+        return message(payload)
     if frame_type in realtime.SIGNALS:
         out = [(frame_type, payload)]
         if frame_type == realtime.SIGNAL_INBOX:
-            out.append(("message", payload["message"]))
+            out.extend(message(payload["message"]))
         return out
     if frame_type == rt.ERROR:
         return [("error.send" if "client_msg_id" in payload else "error", payload)]

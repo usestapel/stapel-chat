@@ -528,6 +528,33 @@ def _send_bare(call):
     )
 
 
+@recipe("GET", "/conversations/{conversation_id}/messages/{message_id}")
+def _read_one(call):
+    """A reply to a picture, read by id: ``reply_preview`` populated, its
+    author and thumbnail included."""
+    owner, other, conv = direct()
+    with describe_seam(FULL_SNAPSHOT):
+        earlier = say(
+            conv, other, "a picture",
+            attachments=[{"key": f"avatar/{'b2' * 32}", "type": "image"}],
+        )
+        reply = say(conv, owner, "a reply", reply_to=earlier, client_msg_id=_unique("c-"))
+        return call(
+            client_for(owner),
+            params={"conversation_id": conv.id, "message_id": reply.id},
+        )
+
+
+@empty_state("GET", "/conversations/{conversation_id}/messages/{message_id}")
+def _read_one_bare(call):
+    """A line that quotes nothing: null ``reply_to`` and ``reply_preview``."""
+    owner, _other, conv = direct(subject=False)
+    msg = say(conv, owner, "hello")
+    return call(
+        client_for(owner), params={"conversation_id": conv.id, "message_id": msg.id}
+    )
+
+
 @recipe("PATCH", "/conversations/{conversation_id}")
 def _update_room(call):
     """A room renamed and closed: the card the list and the header redraw."""

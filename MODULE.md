@@ -96,7 +96,8 @@ refreshes on a timer — see *Why there is no realtime switch* below.
   bounded by `PRESENCE_FANOUT_LIMIT`; the client's own transport health stays a
   separate indicator that says *reconnecting* about itself.
 - **History & lists** — anchor-paginated (core `AnchorPagination`). Message
-  history anchors on `seq`, newest-first, both directions, tombstones included;
+  history anchors on `seq`, newest-first, both directions plus `center` (a
+  window around a message, §14), tombstones included;
   the conversation list anchors on `updated_at` and reports `unread_count`.
   Every conversation carries its own `stream_key` and `socket_path`.
 - **Support layer** — the unassigned queue (`support_queue`), first-come
@@ -811,6 +812,7 @@ hidden one does there:
 | `chat.moderation_content` | whole, with `hidden: true` — the moderation module's reader is who must see it |
 | GDPR export | whole — the author's own data |
 | notifications (§13) | never for a hidden message |
+| a reply's `reply_preview` (§14) | `state: "hidden"`, no text, no attachment marks, no thumbnail — for every reader, its author and moderators included; they read it whole by id (`GET …/messages/{id}`) |
 
 ### 13. Notifications — mentions, replies, new topics (`notify.py`)
 
@@ -832,11 +834,63 @@ never the sender's response. Variables:
 chars; `description`, `creator_id` for a topic); dedup key
 `chat.<kind>.<message or room id>.<user id>`.
 
+### 14. Replies — `reply_preview`, a message by id, the window around it
+
+A reply stores only `reply_to`. **`reply_preview`** (`replies.reply_preview`)
+is what the quote draws, read from the ORIGINAL'S row at every read and never
+stored — so a quote of a message deleted, hidden or moved since says so, with
+nothing to rewrite when the original changes. ONE builder feeds REST
+(`MessageResponse.reply_preview`), the socket's message payload and the
+`chat.message` / `chat.message.edited` Actions, so the three are equal:
+
+| Field | |
+|---|---|
+| `id` | the original's id (= `reply_to`) |
+| `seq` | the original's place in the thread — the `center` anchor |
+| `kind` | `text` / `system` |
+| `sender_id` | the original's author; null for a system line or an erased author |
+| `state` | `live` / `deleted` / `hidden` / `moved` (`models.ReplyState`) |
+| `text` | the inbox line's rule (`drawn_last_line`, ≤140 chars, one line); `""` unless `live` |
+| `attachment_types`, `attachment_count` | the inbox line's rule (`last_line_attachments`); empty / `0` unless `live` |
+| `thumbnail` | the first attachment whose `preview_kind` is `blur` or `poster` (image, GIF, video), in the `AttachmentResponse` shape, **reference form**: `preview_b64`, `aspect`, `href` set, `variants` `[]`, `poster_url` null — a quote issues no signed URL and costs no CDN call; null unless `live` |
+
+`reply_preview` is `null` when `reply_to` is null, when the reply itself is a
+tombstone or hidden from this reader, when the original is gone or (defensively)
+in another conversation, and — over REST and on a socket **replay** — when the
+original is at or before the reader's own `cleared_at` (`reply_to` stays).
+A **live** frame is shared by every subscriber and carries the thread's view,
+as live frames of edits already do.
+
+Cost: history pages and replays load the original with
+`select_related("reply_to")` — no query per reply
+(`tests/test_reply_preview.py` compares a 1-reply and a 12-reply page).
+
+**Staleness is the client's to fix, cheaply.** A delivered quote does not
+change when its original does; the original's own tombstone / hidden `live`
+frame names its id, and a client redraws every quote whose
+`reply_preview.id` matches. The next REST read answers the current state.
+
+**`GET /conversations/{id}/messages/{message_id}`** answers exactly the row
+the history would list, to exactly the callers the history admits: the read
+gate (`views._gate`: participant; scope membership and access policy for a
+room — a restricted room's outsider gets 404 `chat_conversation_not_found`;
+hidden and closed rooms stay readable), the caller's `cleared_at` (404
+`chat_message_not_found`), the hidden-message rule of §12, a tombstone as a
+tombstone. An id from another conversation, or an unknown one, is 404
+`chat_message_not_found` — the same answer, so nothing leaks about whether it
+exists elsewhere.
+
+**The window around a message is `anchor=<seq>&direction=center`** on the
+existing history (`AnchorPagination`): the page holds that message (when this
+reader may see it) and up to `limit/2` on each side, newest first. No
+`around=<id>` parameter: the `seq` comes from `reply_preview.seq` for a quote
+and from the by-id read for a link, and one pagination vocabulary stays one.
+
 ### Events (comm surface)
 
 | Kind | Name | Payload | Schema |
 |---|---|---|---|
-| Emit | `chat.message` | `{message_id, conversation_id, conversation_kind, scope_key, sender_id?, seq, rev_seq, kind, body, reply_to?, attachments[], client_msg_id?, edited, deleted, created_at}` | `schemas/emits/chat.message.json` |
+| Emit | `chat.message` | `{message_id, conversation_id, conversation_kind, scope_key, sender_id?, seq, rev_seq, kind, body, reply_to?, reply_preview?, attachments[], client_msg_id?, edited, deleted, created_at}` — `reply_preview` as built when the event was (§14) | `schemas/emits/chat.message.json` |
 | Emit | `chat.message.edited` | the same shape, `edited_at` non-null, fresh `rev_seq` | `schemas/emits/chat.message.edited.json` |
 | Emit | `chat.message.deleted` | `{message_id, conversation_id, seq, rev_seq, deleted_at, …}` | `schemas/emits/chat.message.deleted.json` |
 | Emit | `chat.support.assigned` | `{conversation_id, operator_id, scope_key}` | `schemas/emits/chat.support.assigned.json` |
@@ -963,6 +1017,13 @@ an `error` frame.
   "message_id": "uuid", "conversation_id": "uuid", "sender_id": "uuid|null",
   "seq": 12, "rev_seq": 19, "kind": "text|system",
   "body": "…", "reply_to": "uuid|null",
+  "reply_preview": {
+    "id": "uuid", "seq": 7, "kind": "text", "sender_id": "uuid|null",
+    "state": "live|deleted|hidden|moved", "text": "…",
+    "attachment_types": ["image"], "attachment_count": 1,
+    "thumbnail": {"key": "…", "type": "image", "preview_b64": "…", "aspect": 1.5,
+                  "href": "…", "variants": [], "poster_url": null, "…": "…"}
+  } | null,
   "attachments": [{
     "key": "product/<hash>", "type": "image",
     "mime": "image/webp", "ext": "webp", "bytes": 91234, "name": null,
@@ -1027,7 +1088,7 @@ the support lifecycle are not socket work:
 GET|POST   /chat/api/v1/conversations           ?search=… &unread=true &left=true
 GET|DELETE /chat/api/v1/conversations/{id}
 GET|POST   /chat/api/v1/conversations/{id}/messages
-PATCH|DELETE /chat/api/v1/conversations/{id}/messages/{message_id}
+GET|PATCH|DELETE /chat/api/v1/conversations/{id}/messages/{message_id}
 POST       /chat/api/v1/conversations/{id}/rejoin
 POST       /chat/api/v1/conversations/{id}/clear
 POST       /chat/api/v1/conversations/{id}/read        {upto_seq, delivered_upto_seq?}

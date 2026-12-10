@@ -61,6 +61,146 @@
         "null"
       ]
     },
+    "reply_preview": {
+      "anyOf": [
+        {
+          "description": "What a reply quotes, as the original is NOW (computed at read time, never stored): a quote of a message deleted, hidden or moved since says so. Only a live original carries text, attachment marks and a thumbnail; a hidden one is drawn hidden for every reader.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The original's id (equals reply_to)."
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "The original's place in the thread: GET .../messages?anchor=<seq>&direction=center opens the history around it."
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "text",
+                "system"
+              ],
+              "description": "text or system."
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "live",
+                "deleted",
+                "hidden",
+                "moved"
+              ],
+              "description": "live, deleted, hidden or moved."
+            },
+            "text": {
+              "type": "string",
+              "description": "The line the quote draws: plain, one line, at most 140 characters; empty unless live, for an attachment-only original and for an unlabelled system line."
+            },
+            "sender_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid",
+              "description": "The original's author; null for a system line and for an erased author."
+            },
+            "attachment_types": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Distinct attachment types in order of appearance (an open set); empty unless live."
+            },
+            "attachment_count": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "How many attachments; 0 unless live."
+            },
+            "thumbnail": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "key",
+                    "type",
+                    "href",
+                    "preview_b64",
+                    "preview_kind",
+                    "aspect"
+                  ],
+                  "additionalProperties": true,
+                  "description": "The original's first visual attachment in REST's AttachmentResponse shape (every key present, null where unknown), reference form: variants is empty and poster_url null, no signed URL is issued for a quote; preview_b64 and aspect draw it at once, href opens it.",
+                  "properties": {
+                    "key": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Opaque CDN ref."
+                    },
+                    "type": {
+                      "type": "string",
+                      "description": "Open registry name."
+                    },
+                    "href": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Stable link."
+                    },
+                    "preview_b64": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Inline placeholder data URI."
+                    },
+                    "preview_kind": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "blur or poster."
+                    },
+                    "aspect": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "width / height."
+                    }
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The first image, GIF or video attachment; null when none or not live."
+            }
+          },
+          "required": [
+            "id",
+            "seq",
+            "kind",
+            "state",
+            "text",
+            "sender_id",
+            "attachment_types",
+            "attachment_count",
+            "thumbnail"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What the reply quotes, read from the original when the event was built (the same object as REST's MessageResponse.reply_preview and the socket's); null when reply_to is null and on a tombstone or a hidden message. It is a snapshot: a quote of a message deleted, hidden or moved later says so only on a later read."
+    },
     "client_msg_id": {
       "type": [
         "string",

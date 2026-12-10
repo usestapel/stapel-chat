@@ -220,7 +220,10 @@ def build() -> dict:
         raise WireDrift(f"declared client frames no consumer accepts: {sorted(undeclared)}")
 
     # ── $defs: every payload this module owns ────────────────────────────
-    defs: dict[str, dict] = {"message": wire.MESSAGE.json_schema()}
+    defs: dict[str, dict] = {
+        "message": wire.MESSAGE.json_schema(),
+        "reply_preview": wire.REPLY_PREVIEW.json_schema(),
+    }
     for t, (_fam, payload) in sorted(realtime.SIGNALS.items()):
         if payload.name != t:
             raise WireDrift(f"signal {t!r} is built from the {payload.name!r} payload")

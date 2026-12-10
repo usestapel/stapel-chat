@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.17.0] — 2026-12-10
+
+Minor, additive: a new nullable field on every message and a new read. No
+migration, no setting.
+
+### Added — `reply_preview`: the quote a reply draws
+
+- `MessageResponse.reply_preview` (REST), `reply_preview` on the socket's
+  message payload (`docs/wire.json` `$defs/reply_preview`) and on the
+  `chat.message` / `chat.message.edited` Actions — the same object on all
+  three: `{id, seq, kind, sender_id, state, text, attachment_types,
+  attachment_count, thumbnail}`. `reply_to` is unchanged beside it.
+- `state` is `live` / `deleted` / `hidden` / `moved` (`models.ReplyState`).
+  Only `live` carries `text` (the inbox line's rule: one plain line, at most
+  140 characters), the attachment marks (the inbox line's
+  `attachment_types` / `attachment_count`) and `thumbnail`: the first image,
+  GIF or video attachment in the `AttachmentResponse` shape, reference form
+  (`preview_b64`, `aspect`, `href`; no signed URL, no CDN call).
+- Computed from the original at every read, never stored: a quote of a
+  message deleted, hidden or moved later says so on the next read. A HIDDEN
+  original is drawn `hidden` with nothing for every reader, its author and
+  the scope's moderators included (the inbox line's rule); they read it whole
+  by id, as before over REST.
+- `null` when `reply_to` is null, when the reply itself is a tombstone or
+  hidden from the reader, and, over REST and on a socket replay, when the
+  original is at or before the reader's own `cleared_at`.
+- History pages and replays load originals with `select_related`: no query
+  per reply.
+
+### Added — `GET /conversations/{id}/messages/{message_id}`
+
+- One message by id, under the history's own rules (read gate, cleared mark,
+  hidden-message rule, tombstones). An id of another conversation is
+  `404 error.404.chat_message_not_found`, as for an unknown one.
+
+### Documented — the window around a message
+
+- `GET …/messages?anchor=<seq>&direction=center` opens the history around a
+  message; the `seq` comes from `reply_preview.seq` or from the by-id read.
+  The history's `anchor` and `direction` parameters say so in
+  `docs/schema.json`.
+
 ## [0.16.0] — 2026-12-10
 
 Minor: an additive wire change and a new setting, off by default. No

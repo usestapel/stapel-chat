@@ -46,8 +46,15 @@ class Field:
     enum_source: str | None = None
     items: dict | None = None
     ref: str | None = None
+    schema: dict | None = None
 
     def json_schema(self) -> dict[str, Any]:
+        if self.schema is not None:
+            schema = dict(self.schema)
+            if self.nullable:
+                schema = {"anyOf": [schema, {"type": "null"}]}
+            schema["description"] = self.description
+            return schema
         if self.ref is not None:
             schema: dict[str, Any] = {"$ref": f"#/$defs/{self.ref}"}
             if self.nullable:
@@ -239,6 +246,74 @@ ATTACHMENT_ITEM = {
     },
 }
 
+#: The thumbnail of a quote: REST's AttachmentResponse, reference form.
+THUMBNAIL = {
+    "type": "object",
+    "required": ["key", "type", "href", "preview_b64", "preview_kind", "aspect"],
+    "additionalProperties": True,
+    "description": (
+        "The original's first visual attachment in REST's AttachmentResponse "
+        "shape (every key present, null where unknown), reference form: "
+        "variants is empty and poster_url null, no signed URL is issued for "
+        "a quote; preview_b64 and aspect draw it at once, href opens it."
+    ),
+    "properties": {
+        "key": {"type": ["string", "null"], "description": "Opaque CDN ref."},
+        "type": {"type": "string", "description": "Open registry name."},
+        "href": {"type": ["string", "null"], "description": "Stable link."},
+        "preview_b64": {"type": ["string", "null"], "description": "Inline placeholder data URI."},
+        "preview_kind": {"type": ["string", "null"], "description": "blur or poster."},
+        "aspect": {"type": ["number", "null"], "description": "width / height."},
+    },
+}
+
+REPLY_PREVIEW = Payload(
+    name="reply_preview",
+    description=(
+        "What a reply quotes, as the original is NOW (computed at read time, "
+        "never stored): a quote of a message deleted, hidden or moved since "
+        "says so. Only a live original carries text, attachment marks and a "
+        "thumbnail; a hidden one is drawn hidden for every reader."
+    ),
+    fields=(
+        Field("id", "string", "The original's id (equals reply_to).", format=UUID),
+        Field(
+            "seq", "integer",
+            "The original's place in the thread: GET .../messages?anchor=<seq>"
+            "&direction=center opens the history around it.",
+            minimum=1,
+        ),
+        Field("kind", "string", "text or system.", enum_source="stapel_chat.models:MessageKind"),
+        Field(
+            "state", "string",
+            "live, deleted, hidden or moved.",
+            enum_source="stapel_chat.models:ReplyState",
+        ),
+        Field(
+            "text", "string",
+            "The line the quote draws: plain, one line, at most 140 "
+            "characters; empty unless live, for an attachment-only original "
+            "and for an unlabelled system line.",
+        ),
+        Field(
+            "sender_id", "string",
+            "The original's author; null for a system line and for an erased author.",
+            nullable=True, format=UUID,
+        ),
+        Field(
+            "attachment_types", "array",
+            "Distinct attachment types in order of appearance (an open set); empty unless live.",
+            items={"type": "string"},
+        ),
+        Field("attachment_count", "integer", "How many attachments; 0 unless live.", minimum=0),
+        Field(
+            "thumbnail", "object",
+            "The first image, GIF or video attachment; null when none or not live.",
+            nullable=True, schema=THUMBNAIL,
+        ),
+    ),
+)
+
 MESSAGE = Payload(
     name="message",
     description=(
@@ -269,6 +344,14 @@ MESSAGE = Payload(
         Field("kind", "string", "text or system.", enum_source="stapel_chat.models:MessageKind"),
         Field("body", "string", "Text; empty on a tombstone and on an attachment-only message."),
         Field("reply_to", "string", "Quoted message id.", nullable=True, format=UUID),
+        Field(
+            "reply_preview", "object",
+            "What the reply quotes, read from the original at delivery time; "
+            "null when reply_to is null, on a tombstone and on a hidden "
+            "message. REST's MessageResponse.reply_preview and the "
+            "chat.message Action carry the same object.",
+            nullable=True, ref="reply_preview",
+        ),
         Field("attachments", "array", "Render descriptors; empty on a tombstone.", items=ATTACHMENT_ITEM),
         Field(
             "client_msg_id", "string",
@@ -631,6 +714,7 @@ __all__ = [
     "PRESENCE",
     "Payload",
     "READ_RECEIPT",
+    "REPLY_PREVIEW",
     "ROOM_UPDATED",
     "SEND_ERROR",
     "SEQUENCES",

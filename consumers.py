@@ -247,7 +247,8 @@ def _replay(conversation_id, after_seq: int, limit: int, user_id=None) -> list:
         JournalRow(
             seq=m.rev_seq,
             payload=message_payload(
-                m, m.conversation, attachments=resolved[str(m.pk)]
+                m, m.conversation, attachments=resolved[str(m.pk)],
+                cleared_at=cleared_at,
             ),
         )
         for m in rows

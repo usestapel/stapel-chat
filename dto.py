@@ -116,6 +116,77 @@ class AttachmentResponse:
     accuracy_radius_m: Optional[float] = None
     title: Optional[str] = None
 
+    @classmethod
+    def from_descriptor(cls, raw) -> "AttachmentResponse":
+        """One stored or resolved descriptor -> this shape.
+
+        Only the declared fields are lifted; a key the CDN added and this
+        release has never heard of is not surfaced here (it still rides the
+        socket's ``attachments``, which are raw JSON).
+        """
+        if isinstance(raw, str):  # pre-0.3 rows before the data migration
+            raw = {"key": raw, "type": "file"}
+        return cls(
+            key=raw.get("key") or None,
+            type=raw.get("type") or "file",
+            mime=raw.get("mime"),
+            bytes=raw.get("bytes"),
+            name=raw.get("name"),
+            ext=raw.get("ext"),
+            width=raw.get("width"),
+            height=raw.get("height"),
+            aspect=raw.get("aspect"),
+            square=raw.get("square"),
+            animated=raw.get("animated"),
+            duration_ms=raw.get("duration_ms"),
+            preview_b64=raw.get("preview_b64"),
+            preview_kind=raw.get("preview_kind"),
+            poster_url=raw.get("poster_url"),
+            meta_status=raw.get("meta_status") or "missing",
+            meta_reason=raw.get("meta_reason"),
+            variants=list(raw.get("variants") or []),
+            href=raw.get("href"),
+            lat=raw.get("lat"),
+            lon=raw.get("lon"),
+            accuracy_radius_m=raw.get("accuracy_radius_m"),
+            title=raw.get("title"),
+        )
+
+
+@dataclass
+class ReplyPreviewResponse:
+    """What a reply quotes: enough to draw the quote without loading the
+    original, and its ``seq`` to open the history around it.
+
+    Computed from the original's row at every read, so a quote of a message
+    deleted, hidden or moved since says so. Identical over REST, on the socket
+    and in the ``chat.message`` / ``chat.message.edited`` Actions.
+
+    Attributes:
+        id: The original's id (the same value as the reply's ``reply_to``).
+        seq: The original's place in the thread: ``GET …/messages?anchor=<seq>&direction=center`` opens the history around it.
+        kind: The original's kind, ``text`` or ``system``.
+        sender_id: The original's author; null for a system line and for an erased author.
+        state: ``live``, ``deleted``, ``hidden`` or ``moved``. Only ``live`` carries text, attachment marks and a thumbnail.
+            ``hidden`` is drawn the same way for every reader, its author and
+            moderators included: they read a hidden message whole by id
+            (``GET …/messages/{message_id}``), never through a quote.
+        text: The text the quote draws: plain, one line, at most 140 characters; empty for every state but ``live``, for an attachment-only original and for a system line without a label.
+        attachment_types: The original's DISTINCT attachment types in order of appearance (an open set, as on the inbox row's ``last_message``); empty unless ``live``.
+        attachment_count: How many attachments the original carries; ``0`` unless ``live``.
+        thumbnail: The original's first visual attachment (an image, GIF or video by its ``preview_kind``) in the ``AttachmentResponse`` shape, reference form: ``preview_b64``, ``aspect`` and ``href`` are set, ``variants`` is empty and ``poster_url`` null (no signed URL is issued for a quote); null when there is none or the original is not ``live``.
+    """
+
+    id: str
+    seq: int
+    kind: str
+    state: str
+    text: str = ""
+    sender_id: Optional[str] = None
+    attachment_types: List[str] = field(default_factory=list)
+    attachment_count: int = 0
+    thumbnail: Optional[AttachmentResponse] = None
+
 
 @dataclass
 class MessageResponse:
@@ -135,6 +206,7 @@ class MessageResponse:
         kind: ``text`` or ``system``.
         body: Message text — empty when only attachments are present, and empty on a tombstone (deleted, or hidden from this reader; see ``hidden``).
         reply_to: Quoted message id, if any.
+        reply_preview: What the reply quotes, as it is now (see :class:`ReplyPreviewResponse`); null when ``reply_to`` is null, when this message is itself a tombstone or hidden from this reader, and, over REST and on a socket replay, when the original is at or before this reader's ``cleared_at`` (a live frame is shared by every subscriber and carries the thread's view).
         attachments: Render descriptors (see :class:`AttachmentResponse`), empty on a tombstone.
         client_msg_id: The sender's own idempotency key, echoed back so an optimistic bubble can be reconciled with the real row.
         edited: Whether the body was changed after posting.
@@ -159,6 +231,7 @@ class MessageResponse:
     created_at: datetime
     sender_id: Optional[str] = None
     reply_to: Optional[str] = None
+    reply_preview: Optional[ReplyPreviewResponse] = None
     attachments: List[AttachmentResponse] = field(default_factory=list)
     client_msg_id: Optional[str] = None
     edited: bool = False

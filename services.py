@@ -2277,7 +2277,7 @@ def journal_rows(*, conversation_id, after_seq: int, limit: int, cleared_at=None
             ),
             cleared_at=cleared_at,
         )
-        .select_related("conversation")
+        .select_related("conversation", "reply_to")
         .order_by("rev_seq")[:limit]
     )
 

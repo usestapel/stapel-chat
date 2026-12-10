@@ -116,6 +116,25 @@ class MessageKind(models.TextChoices):
     SYSTEM = "system", "System"
 
 
+class ReplyState(models.TextChoices):
+    """What a quoted message is now, as a reply's ``reply_preview`` says.
+
+    Derived from the original's own columns at read time, never stored.
+
+    Members:
+        LIVE: Readable; the preview carries its text and attachment marks.
+        DELETED: A tombstone (deleted by its author or erased).
+        HIDDEN: Hidden by moderation, for every reader of the preview.
+        MOVED: Moved to another room by a moderator (a tombstone whose
+            ``moved_to`` names the copy).
+    """
+
+    LIVE = "live", "Live"
+    DELETED = "deleted", "Deleted"
+    HIDDEN = "hidden", "Hidden"
+    MOVED = "moved", "Moved"
+
+
 def _room_key(scope_key: str, subject_type: str, subject_key: str) -> str:
     """Dedup key of the ONE scope room about a subject in a scope."""
     return f"{scope_key}\x1f{subject_type}\x1f{subject_key}"

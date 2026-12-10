@@ -403,7 +403,7 @@
             "name": "anchor",
             "required": false,
             "in": "query",
-            "description": "Anchor value to paginate from (exclusive)",
+            "description": "A message `seq` (exclusive for `next`/`prev`). To open the history around one message, pass its `seq` with `direction=center`: the page holds that message (when this reader may see it) and up to `limit/2` on each side. The `seq` of any message id comes from `GET …/messages/{message_id}`, and a reply carries its original's in `reply_preview.seq`.",
             "schema": {
               "type": "string"
             }
@@ -422,7 +422,7 @@
             "name": "direction",
             "required": false,
             "in": "query",
-            "description": "Pagination direction",
+            "description": "`next` (default) walks older messages, `prev` newer, `center` a window around `anchor`.",
             "schema": {
               "type": "string",
               "enum": [
@@ -521,9 +521,55 @@
       }
     },
     "/chat/api/v1/conversations/{conversation_id}/messages/{message_id}": {
+      "get": {
+        "operationId": "chat_api_v1_conversations_messages_retrieve",
+        "description": "Read one message by id; edit or delete it (author only).\n\n``GET`` answers exactly what the history would list for this message, to\nexactly the callers the history admits: the conversation's read gate\n(participant; scope membership and the access policy for a room; hidden\nand closed rooms stay readable), the caller's own ``cleared_at`` (a\ncleared message is ``404``, as the history does not list it), a hidden\nmessage whole only for its author and the scope's moderators, a tombstone\nas a tombstone. An id from another conversation is ``404\nchat_message_not_found``, the answer for one that does not exist. Its\n``seq`` opens the history around it:\n``GET …/messages?anchor=<seq>&direction=center``.\n\n``PATCH`` / ``DELETE`` are the HTTP twin of the socket's ``edit`` / ``delete`` frames — same service\ncalls, same emits, same fan-out. It exists so a client that has just\nrehydrated over REST is not obliged to open a socket to correct a typo,\nnot because REST is the intended path: the socket is.\n\n``DELETE`` leaves a **tombstone** and answers ``200`` with the stripped\nmessage, not ``204``. The body is the point — the caller (and every other\nsubscriber, over the socket) is handed the exact row shape that says \"this\nid is now empty\", which is what a local cache purges against.\n\n**Permissions:** `IsAuthenticated`",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The conversation's `id`. Resolved inside the caller's scope and through the same read gate as the conversation itself: a conversation the caller may not read answers 404 `error.404.chat_conversation_not_found` or 403 `error.403.chat_not_participant`, never its content. A hidden or closed room stays readable by id for its readers.",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "message_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The message's `id`. Looked up inside `conversation_id` only, after that conversation's read gate; an id from another conversation answers 404 `error.404.chat_message_not_found`, and so does a message the caller cleared from their own history (the moderation routes excepted).",
+            "required": true
+          }
+        ],
+        "tags": [
+          "Chat"
+        ],
+        "security": [
+          {
+            "JWTCookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
       "patch": {
         "operationId": "chat_api_v1_conversations_messages_partial_update",
-        "description": "Edit or delete one message. Author only.\n\nThe HTTP twin of the socket's ``edit`` / ``delete`` frames — same service\ncalls, same emits, same fan-out. It exists so a client that has just\nrehydrated over REST is not obliged to open a socket to correct a typo,\nnot because REST is the intended path: the socket is.\n\n``DELETE`` leaves a **tombstone** and answers ``200`` with the stripped\nmessage, not ``204``. The body is the point — the caller (and every other\nsubscriber, over the socket) is handed the exact row shape that says \"this\nid is now empty\", which is what a local cache purges against.\n\n**Permissions:** `IsAuthenticated`",
+        "description": "Read one message by id; edit or delete it (author only).\n\n``GET`` answers exactly what the history would list for this message, to\nexactly the callers the history admits: the conversation's read gate\n(participant; scope membership and the access policy for a room; hidden\nand closed rooms stay readable), the caller's own ``cleared_at`` (a\ncleared message is ``404``, as the history does not list it), a hidden\nmessage whole only for its author and the scope's moderators, a tombstone\nas a tombstone. An id from another conversation is ``404\nchat_message_not_found``, the answer for one that does not exist. Its\n``seq`` opens the history around it:\n``GET …/messages?anchor=<seq>&direction=center``.\n\n``PATCH`` / ``DELETE`` are the HTTP twin of the socket's ``edit`` / ``delete`` frames — same service\ncalls, same emits, same fan-out. It exists so a client that has just\nrehydrated over REST is not obliged to open a socket to correct a typo,\nnot because REST is the intended path: the socket is.\n\n``DELETE`` leaves a **tombstone** and answers ``200`` with the stripped\nmessage, not ``204``. The body is the point — the caller (and every other\nsubscriber, over the socket) is handed the exact row shape that says \"this\nid is now empty\", which is what a local cache purges against.\n\n**Permissions:** `IsAuthenticated`",
         "parameters": [
           {
             "in": "path",
@@ -588,7 +634,7 @@
       },
       "delete": {
         "operationId": "chat_api_v1_conversations_messages_destroy",
-        "description": "Edit or delete one message. Author only.\n\nThe HTTP twin of the socket's ``edit`` / ``delete`` frames — same service\ncalls, same emits, same fan-out. It exists so a client that has just\nrehydrated over REST is not obliged to open a socket to correct a typo,\nnot because REST is the intended path: the socket is.\n\n``DELETE`` leaves a **tombstone** and answers ``200`` with the stripped\nmessage, not ``204``. The body is the point — the caller (and every other\nsubscriber, over the socket) is handed the exact row shape that says \"this\nid is now empty\", which is what a local cache purges against.\n\n**Permissions:** `IsAuthenticated`",
+        "description": "Read one message by id; edit or delete it (author only).\n\n``GET`` answers exactly what the history would list for this message, to\nexactly the callers the history admits: the conversation's read gate\n(participant; scope membership and the access policy for a room; hidden\nand closed rooms stay readable), the caller's own ``cleared_at`` (a\ncleared message is ``404``, as the history does not list it), a hidden\nmessage whole only for its author and the scope's moderators, a tombstone\nas a tombstone. An id from another conversation is ``404\nchat_message_not_found``, the answer for one that does not exist. Its\n``seq`` opens the history around it:\n``GET …/messages?anchor=<seq>&direction=center``.\n\n``PATCH`` / ``DELETE`` are the HTTP twin of the socket's ``edit`` / ``delete`` frames — same service\ncalls, same emits, same fan-out. It exists so a client that has just\nrehydrated over REST is not obliged to open a socket to correct a typo,\nnot because REST is the intended path: the socket is.\n\n``DELETE`` leaves a **tombstone** and answers ``200`` with the stripped\nmessage, not ``204``. The body is the point — the caller (and every other\nsubscriber, over the socket) is handed the exact row shape that says \"this\nid is now empty\", which is what a local cache purges against.\n\n**Permissions:** `IsAuthenticated`",
         "parameters": [
           {
             "in": "path",
@@ -1638,6 +1684,15 @@
             "nullable": true,
             "description": "Quoted message id, if any"
           },
+          "reply_preview": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReplyPreviewResponse"
+              }
+            ],
+            "nullable": true,
+            "description": "What the reply quotes, as it is now (see :class:`ReplyPreviewResponse`); null when ``reply_to`` is null, when this message is itself a tombstone or hidden from this reader, and, over REST and on a socket replay, when the original is at or before this reader's ``cleared_at`` (a live frame is shared by every subscriber and carries the thread's view)"
+          },
           "attachments": {
             "type": "array",
             "items": {
@@ -1924,6 +1979,83 @@
             "description": "Pin the room first (``GET /conversations?pinned=true``)"
           }
         }
+      },
+      "ReplyPreviewResponse": {
+        "type": "object",
+        "description": "What a reply quotes: enough to draw the quote without loading the\noriginal, and its ``seq`` to open the history around it.\n\nComputed from the original's row at every read, so a quote of a message\ndeleted, hidden or moved since says so. Identical over REST, on the socket\nand in the ``chat.message`` / ``chat.message.edited`` Actions.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The original's id (the same value as the reply's ``reply_to``)"
+          },
+          "seq": {
+            "type": "integer",
+            "description": "The original's place in the thread: ``GET …/messages?anchor=<seq>&direction=center`` opens the history around it"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "system"
+                ],
+                "description": "The original's kind, ``text`` or ``system``"
+              }
+            ],
+            "description": "The original's kind, ``text`` or ``system``"
+          },
+          "state": {
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "live",
+                  "deleted",
+                  "hidden",
+                  "moved"
+                ],
+                "description": "``live``, ``deleted``, ``hidden`` or ``moved``. Only ``live`` carries text, attachment marks and a thumbnail"
+              }
+            ],
+            "description": "``live``, ``deleted``, ``hidden`` or ``moved``. Only ``live`` carries text, attachment marks and a thumbnail"
+          },
+          "text": {
+            "type": "string",
+            "description": "The text the quote draws: plain, one line, at most 140 characters; empty for every state but ``live``, for an attachment-only original and for a system line without a label"
+          },
+          "sender_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "The original's author; null for a system line and for an erased author"
+          },
+          "attachment_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The original's DISTINCT attachment types in order of appearance (an open set, as on the inbox row's ``last_message``); empty unless ``live``"
+          },
+          "attachment_count": {
+            "type": "integer",
+            "description": "How many attachments the original carries; ``0`` unless ``live``"
+          },
+          "thumbnail": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AttachmentResponse"
+              }
+            ],
+            "nullable": true,
+            "description": "The original's first visual attachment (an image, GIF or video by its ``preview_kind``) in the ``AttachmentResponse`` shape, reference form: ``preview_b64``, ``aspect`` and ``href`` are set, ``variants`` is empty and ``poster_url`` null (no signed URL is issued for a quote); null when there is none or the original is not ``live``"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "seq",
+          "state"
+        ]
       },
       "SendMessageRequest": {
         "type": "object",

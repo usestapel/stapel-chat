@@ -18,13 +18,14 @@ from .dto import (
     MarkReadRequest,
     MessageResponse,
     ParticipantResponse,
+    ReplyPreviewResponse,
     SendMessageRequest,
     SubjectResponse,
     UpdateRoomRequest,
     HideMessageRequest,
     MoveMessageRequest,
 )
-from .models import RoomState
+from .models import MessageKind, ReplyState, RoomState
 from .services import PREVIEW_REASONS
 from .wire import attachment_input_schema
 
@@ -96,9 +97,28 @@ class AttachmentResponseSerializer(StapelDataclassSerializer):
         dataclass = AttachmentResponse
 
 
+class ReplyPreviewResponseSerializer(StapelDataclassSerializer):
+    class Meta:
+        dataclass = ReplyPreviewResponse
+
+    def get_fields(self):
+        fields = super().get_fields()
+        closed_set(fields["state"], ReplyState.values)
+        closed_set(fields["kind"], MessageKind.values)
+        return fields
+
+
 class MessageResponseSerializer(StapelDataclassSerializer):
     class Meta:
         dataclass = MessageResponse
+
+    def get_fields(self):
+        fields = super().get_fields()
+        fields["reply_preview"] = ReplyPreviewResponseSerializer(
+            required=False, allow_null=True,
+            help_text=fields["reply_preview"].help_text,
+        )
+        return fields
 
 
 class LastMessageResponseSerializer(StapelDataclassSerializer):
