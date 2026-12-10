@@ -2,8 +2,8 @@
 
 ## [0.17.0] — 2026-12-10
 
-Minor, additive: a new nullable field on every message and a new read. No
-migration, no setting.
+Minor, additive: a new nullable field on every message, a new read and a
+public capabilities endpoint. No migration, no setting.
 
 ### Added — `reply_preview`: the quote a reply draws
 
@@ -34,6 +34,18 @@ migration, no setting.
 - One message by id, under the history's own rules (read gate, cleared mark,
   hidden-message rule, tombstones). An id of another conversation is
   `404 error.404.chat_message_not_found`, as for an unknown one.
+
+### Added — `GET /chat/api/v1/capabilities`
+
+- Public, like stapel-auth's `capabilities/`: the client-facing axes with
+  this deployment's values, read at request time (`ChatCapabilitiesResponse`:
+  `chat_kinds`, `attachments`, `location_attachments`, `attachment_types[]`
+  `{name, preview_kind, media, point, fields[]}`, `attachment_metadata`,
+  `max_attachments`, `max_preview_b64_bytes`, `max_body_length`,
+  `edit_window_s`, `activity_states[]` `{name, ttl_s}`, `subject_types[]`,
+  `moderation_target_type`). A client no longer needs a host-passed flag to
+  know whether `LOCATION_ATTACHMENTS` is on. Server-only axes (timeouts, the
+  block provider) are not served.
 
 ### Documented — the window around a message
 

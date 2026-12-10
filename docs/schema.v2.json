@@ -6,6 +6,30 @@
     "x-stapel-contract": 2
   },
   "paths": {
+    "/chat/api/v1/capabilities": {
+      "get": {
+        "operationId": "chat_api_v1_capabilities_retrieve",
+        "description": "The client-facing axes of this deployment: conversation kinds, attachment switches, the attachment-type and activity-state registries, and the limits a composer enforces before sending.\n\n**Permissions:** `AllowAny`",
+        "tags": [
+          "Chat"
+        ],
+        "security": [
+          {}
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatCapabilitiesResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
     "/chat/api/v1/conversations": {
       "get": {
         "operationId": "chat_api_v1_conversations_list",
@@ -2267,6 +2291,24 @@
           "ttl_s"
         ]
       },
+      "ActivityStateInfo": {
+        "type": "object",
+        "description": "One activity state a client may announce (the open registry).",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The state, as ``POST …/activity`` and the socket's ``activity`` frame take it"
+          },
+          "ttl_s": {
+            "type": "integer",
+            "description": "The receiver's expiry hint in seconds; re-announce no faster than this"
+          }
+        },
+        "required": [
+          "name",
+          "ttl_s"
+        ]
+      },
       "AttachmentResponse": {
         "type": "object",
         "description": "One attachment, carrying everything a bubble needs to paint on first\nframe — no second round trip, and no reflow when the asset lands.\n\nEvery field is present on every attachment, ``null`` where it does not\napply or the CDN has not produced it yet; which of them a given ``type``\nis expected to populate is declared by the attachment-type registry\n(:mod:`stapel_chat.attachments`), which is open — a sticker is a settings\nline, not a release.\n\nThe names are **stapel-cdn's** (`cdn.describe`), because they name the\nsame things and two vocabularies for one thing is how a seam rots.",
@@ -2395,6 +2437,128 @@
         "required": [
           "key",
           "type"
+        ]
+      },
+      "AttachmentTypeInfo": {
+        "type": "object",
+        "description": "One attachment type this deployment accepts (the open registry).",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The type, as ``AttachmentResponse.type`` and a send's ``attachments[].type`` spell it"
+          },
+          "preview_kind": {
+            "type": "string",
+            "nullable": true,
+            "description": "What its ``preview_b64`` depicts (``blur`` / ``poster`` / ``waveform``), or null for none — known from the type, so a client reserves the right placeholder before any preview exists"
+          },
+          "media": {
+            "type": "boolean",
+            "description": "Whether it is a CDN object (sent with a ``key``)"
+          },
+          "point": {
+            "type": "boolean",
+            "description": "Whether it is a map point (``lat`` / ``lon``, no ``key``)"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The fields a client may expect populated for it — a rendering contract, not a validation rule"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "ChatCapabilitiesResponse": {
+        "type": "object",
+        "description": "What this deployment's chat accepts, read at request time.\n\nThe runtime half of ``docs/capabilities.json``: the axes a client shapes\nits UI by (a location button, an attachment picker, a length counter, an\nedit affordance), with this deployment's values. Server-only settings —\nproviders, timeouts, caches, function names — are not here.",
+        "properties": {
+          "attachment_types": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AttachmentTypeInfo"
+            },
+            "description": "Every type a send may name (``ATTACHMENT_TYPES`` merged over the builtins), in registry order"
+          },
+          "activity_states": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityStateInfo"
+            },
+            "description": "Every activity state a client may announce (``ACTIVITY_STATES`` merged over the builtins), by name"
+          },
+          "chat_kinds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Conversation kinds that may be created (``CHAT_KINDS``)"
+          },
+          "attachments": {
+            "type": "boolean",
+            "description": "Whether a message may carry attachments at all (``ATTACHMENTS``); when false every type below is refused"
+          },
+          "location_attachments": {
+            "type": "boolean",
+            "description": "Whether the builtin ``location`` type is on (``LOCATION_ATTACHMENTS``)"
+          },
+          "attachment_metadata": {
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "cdn",
+                  "client"
+                ],
+                "description": "``cdn`` (the server describes every media attachment) or ``client`` (the server stores what the client sends: send ``aspect``, ``preview_b64`` and the rest yourself) (``ATTACHMENT_METADATA``)"
+              }
+            ],
+            "description": "``cdn`` (the server describes every media attachment) or ``client`` (the server stores what the client sends: send ``aspect``, ``preview_b64`` and the rest yourself) (``ATTACHMENT_METADATA``)"
+          },
+          "max_attachments": {
+            "type": "integer",
+            "description": "Attachments per message (``MAX_ATTACHMENTS``)"
+          },
+          "max_preview_b64_bytes": {
+            "type": "integer",
+            "description": "Ceiling on an inline ``preview_b64`` data URI a client sends (``MAX_PREVIEW_B64_BYTES``)"
+          },
+          "max_body_length": {
+            "type": "integer",
+            "description": "Characters in one message body (``MAX_BODY_LENGTH``)"
+          },
+          "edit_window_s": {
+            "type": "integer",
+            "description": "Seconds after posting an author may still edit; ``0`` = no deadline (``EDIT_WINDOW_S``)"
+          },
+          "subject_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Subject types a conversation may be about (``SUBJECT_TYPES``), names only"
+          },
+          "moderation_target_type": {
+            "type": "string",
+            "description": "The stapel-moderation target type a report about a message names (``MODERATION_TARGET_TYPE``); empty when messages are not reportable here"
+          }
+        },
+        "required": [
+          "activity_states",
+          "attachment_metadata",
+          "attachment_types",
+          "attachments",
+          "chat_kinds",
+          "edit_window_s",
+          "location_attachments",
+          "max_attachments",
+          "max_body_length",
+          "max_preview_b64_bytes",
+          "moderation_target_type",
+          "subject_types"
         ]
       },
       "ConversationResponse": {

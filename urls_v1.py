@@ -11,6 +11,7 @@ from django.urls import path
 
 from .views import (
     ActivityView,
+    CapabilitiesView,
     ClearConversationView,
     ConversationDetailView,
     ConversationListCreateView,
@@ -29,6 +30,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("capabilities", CapabilitiesView.as_view(), name="chat-capabilities"),
     path(
         "conversations",
         ConversationListCreateView.as_view(),

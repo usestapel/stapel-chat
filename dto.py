@@ -544,3 +544,73 @@ class ActivityRequest:
     """
 
     state: str
+
+
+@dataclass
+class AttachmentTypeInfo:
+    """One attachment type this deployment accepts (the open registry).
+
+    Attributes:
+        name: The type, as ``AttachmentResponse.type`` and a send's ``attachments[].type`` spell it.
+        preview_kind: What its ``preview_b64`` depicts (``blur`` / ``poster`` / ``waveform``), or null for none — known from the type, so a client reserves the right placeholder before any preview exists.
+        media: Whether it is a CDN object (sent with a ``key``).
+        point: Whether it is a map point (``lat`` / ``lon``, no ``key``).
+        fields: The fields a client may expect populated for it — a rendering contract, not a validation rule.
+    """
+
+    name: str
+    preview_kind: Optional[str] = None
+    media: bool = False
+    point: bool = False
+    fields: List[str] = field(default_factory=list)
+
+
+@dataclass
+class ActivityStateInfo:
+    """One activity state a client may announce (the open registry).
+
+    Attributes:
+        name: The state, as ``POST …/activity`` and the socket's ``activity`` frame take it.
+        ttl_s: The receiver's expiry hint in seconds; re-announce no faster than this.
+    """
+
+    name: str
+    ttl_s: int
+
+
+@dataclass
+class ChatCapabilitiesResponse:
+    """What this deployment's chat accepts, read at request time.
+
+    The runtime half of ``docs/capabilities.json``: the axes a client shapes
+    its UI by (a location button, an attachment picker, a length counter, an
+    edit affordance), with this deployment's values. Server-only settings —
+    providers, timeouts, caches, function names — are not here.
+
+    Attributes:
+        chat_kinds: Conversation kinds that may be created (``CHAT_KINDS``).
+        attachments: Whether a message may carry attachments at all (``ATTACHMENTS``); when false every type below is refused.
+        location_attachments: Whether the builtin ``location`` type is on (``LOCATION_ATTACHMENTS``).
+        attachment_types: Every type a send may name (``ATTACHMENT_TYPES`` merged over the builtins), in registry order.
+        attachment_metadata: ``cdn`` (the server describes every media attachment) or ``client`` (the server stores what the client sends: send ``aspect``, ``preview_b64`` and the rest yourself) (``ATTACHMENT_METADATA``).
+        max_attachments: Attachments per message (``MAX_ATTACHMENTS``).
+        max_preview_b64_bytes: Ceiling on an inline ``preview_b64`` data URI a client sends (``MAX_PREVIEW_B64_BYTES``).
+        max_body_length: Characters in one message body (``MAX_BODY_LENGTH``).
+        edit_window_s: Seconds after posting an author may still edit; ``0`` = no deadline (``EDIT_WINDOW_S``).
+        activity_states: Every activity state a client may announce (``ACTIVITY_STATES`` merged over the builtins), by name.
+        subject_types: Subject types a conversation may be about (``SUBJECT_TYPES``), names only.
+        moderation_target_type: The stapel-moderation target type a report about a message names (``MODERATION_TARGET_TYPE``); empty when messages are not reportable here.
+    """
+
+    chat_kinds: List[str]
+    attachments: bool
+    location_attachments: bool
+    attachment_types: List[AttachmentTypeInfo]
+    attachment_metadata: str
+    max_attachments: int
+    max_preview_b64_bytes: int
+    max_body_length: int
+    edit_window_s: int
+    activity_states: List[ActivityStateInfo]
+    subject_types: List[str]
+    moderation_target_type: str

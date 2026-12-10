@@ -39,7 +39,10 @@ from .attachments import (
 )
 from .conf import chat_settings
 from .dto import (
+    ActivityStateInfo,
     AttachmentResponse,
+    AttachmentTypeInfo,
+    ChatCapabilitiesResponse,
     ConversationResponse,
     LastMessageResponse,
     MessageResponse,
@@ -94,6 +97,7 @@ from .models import (
 from .realtime import conversation_stream
 from .scope import get_scope_provider
 from .serializers import (
+    ChatCapabilitiesResponseSerializer,
     ActivityRequestSerializer,
     ActivityResponseSerializer,
     ConversationResponseSerializer,
@@ -124,6 +128,7 @@ __all__ = [
     "SupportAssignView",
     "SupportResolveView",
     "SupportReopenView",
+    "CapabilitiesView",
 ]
 
 
@@ -633,6 +638,76 @@ def _list_filters(qs, request):
     if subject_type:
         qs = qs.filter(subject_type=subject_type)
     return qs
+
+
+# ── Capabilities ───────────────────────────────────────────────────────────
+
+
+def capabilities_to_dto() -> ChatCapabilitiesResponse:
+    """This deployment's client-facing axes, read now (settings and the
+    runtime registries), never from the committed ``docs/capabilities.json``."""
+    from .activity import get_activity_states
+    from .attachments import get_attachment_types
+    from .moderation import moderation_installed
+    from .subjects import subject_type_names
+
+    return ChatCapabilitiesResponse(
+        chat_kinds=[str(k) for k in chat_settings.CHAT_KINDS],
+        attachments=bool(chat_settings.ATTACHMENTS),
+        location_attachments=bool(chat_settings.LOCATION_ATTACHMENTS),
+        attachment_types=[
+            AttachmentTypeInfo(
+                name=name,
+                preview_kind=spec.get("preview_kind"),
+                media=bool(spec.get("media")),
+                point=bool(spec.get("point")),
+                fields=[str(f) for f in spec.get("fields") or ()],
+            )
+            for name, spec in get_attachment_types().items()
+        ],
+        attachment_metadata=str(chat_settings.ATTACHMENT_METADATA),
+        max_attachments=int(chat_settings.MAX_ATTACHMENTS),
+        max_preview_b64_bytes=int(chat_settings.MAX_PREVIEW_B64_BYTES),
+        max_body_length=int(chat_settings.MAX_BODY_LENGTH),
+        edit_window_s=int(chat_settings.EDIT_WINDOW_S),
+        activity_states=[
+            ActivityStateInfo(name=name, ttl_s=int(spec.get("ttl_s", 0)))
+            for name, spec in get_activity_states().items()
+        ],
+        subject_types=list(subject_type_names()),
+        moderation_target_type=(
+            str(chat_settings.MODERATION_TARGET_TYPE or "")
+            if moderation_installed() else ""
+        ),
+    )
+
+
+@extend_schema(tags=["Chat"])
+class CapabilitiesView(SerializerSeamMixin, APIView):
+    """What this deployment's chat accepts — the runtime half of
+    ``docs/capabilities.json``.
+
+    Public, like stapel-auth's ``capabilities/``: it describes the deployment,
+    not a person or a conversation, and a client shapes its composer from it
+    before it holds anything else. Read at request time, so a host that
+    registers a type at runtime is answered with it.
+    """
+
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+    response_serializer_class = ChatCapabilitiesResponseSerializer
+
+    @extend_schema(
+        description=(
+            "The client-facing axes of this deployment: conversation kinds, "
+            "attachment switches, the attachment-type and activity-state "
+            "registries, and the limits a composer enforces before sending."
+        ),
+        responses={200: ChatCapabilitiesResponseSerializer},
+    )
+    def get(self, request):  # noqa: R007
+        response_cls = self.get_response_serializer_class()
+        return StapelResponse(response_cls(capabilities_to_dto()))
 
 
 # ── Conversation views ─────────────────────────────────────────────────────

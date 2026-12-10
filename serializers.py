@@ -10,7 +10,10 @@ from stapel_core.django.api.serializers import StapelDataclassSerializer
 from .access import MODES as ACCESS_MODES
 from .dto import (
     ActivityRequest,
+    ActivityStateInfo,
     AttachmentResponse,
+    AttachmentTypeInfo,
+    ChatCapabilitiesResponse,
     ConversationResponse,
     CreateConversationRequest,
     EditMessageRequest,
@@ -147,6 +150,29 @@ class ConversationResponseSerializer(StapelDataclassSerializer):
             required=False, allow_null=True,
             help_text=fields["last_message"].help_text,
         )
+        return fields
+
+
+class AttachmentTypeInfoSerializer(StapelDataclassSerializer):
+    class Meta:
+        dataclass = AttachmentTypeInfo
+
+
+class ActivityStateInfoSerializer(StapelDataclassSerializer):
+    class Meta:
+        dataclass = ActivityStateInfo
+
+
+class ChatCapabilitiesResponseSerializer(StapelDataclassSerializer):
+    attachment_types = AttachmentTypeInfoSerializer(many=True)
+    activity_states = ActivityStateInfoSerializer(many=True)
+
+    class Meta:
+        dataclass = ChatCapabilitiesResponse
+
+    def get_fields(self):
+        fields = super().get_fields()
+        closed_set(fields["attachment_metadata"], ("cdn", "client"))
         return fields
 
 

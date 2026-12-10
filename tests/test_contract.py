@@ -134,17 +134,34 @@ def test_schema_refs_are_self_contained():
     assert not dangling, f"dangling $ref(s): {dangling}"
 
 
+#: Operations that are public on purpose, with the reason. Exactly current.
+PUBLIC_OPERATIONS = {
+    "GET /chat/api/v1/capabilities": (
+        "describes the deployment, not a person or a conversation; public "
+        "like stapel-auth's capabilities/"
+    ),
+}
+
+
 def test_protected_paths_carry_jwt_security():
     schema = json.loads((DOCS / "schema.json").read_text())
     missing = []
+    public = []
     for path, operations in schema["paths"].items():
         for method, op in operations.items():
             if method not in ("get", "post", "put", "patch", "delete"):
+                continue
+            if f"{method.upper()} {path}" in PUBLIC_OPERATIONS:
+                public.append(f"{method.upper()} {path}")
+                assert not any(
+                    "JWTCookieAuth" in entry for entry in op.get("security") or []
+                ), f"{method.upper()} {path} is listed public but declares JWT"
                 continue
             security = op.get("security") or []
             if not any("JWTCookieAuth" in entry for entry in security):
                 missing.append(f"{method.upper()} {path}")
     assert not missing, f"operations missing JWTCookieAuth security: {missing}"
+    assert sorted(public) == sorted(PUBLIC_OPERATIONS)
 
 
 # --- capabilities.json content sanity (capability-config.md §2) ---------------

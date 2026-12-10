@@ -528,6 +528,36 @@ def _send_bare(call):
     )
 
 
+@recipe("GET", "/capabilities")
+def _capabilities(call):
+    """Read anonymously, every registry populated: a location type (a point,
+    no preview kind) beside the media builtins."""
+    from django.test import override_settings
+    from rest_framework.test import APIClient
+
+    with override_settings(STAPEL_CHAT={"LOCATION_ATTACHMENTS": True}):
+        return call(APIClient())
+
+
+@empty_state("GET", "/capabilities")
+def _capabilities_bare(call):
+    """Every registry emptied and every switch off: empty arrays, blank
+    moderation target."""
+    from django.test import override_settings
+    from rest_framework.test import APIClient
+
+    from stapel_chat.activity import BUILTIN_ACTIVITY_STATES
+    from stapel_chat.attachments import BUILTIN_ATTACHMENT_TYPES
+
+    with override_settings(STAPEL_CHAT={
+        "ATTACHMENTS": False,
+        "ATTACHMENT_TYPES": {name: None for name in BUILTIN_ATTACHMENT_TYPES},
+        "ACTIVITY_STATES": {name: None for name in BUILTIN_ACTIVITY_STATES},
+        "MODERATION_TARGET_TYPE": "",
+    }):
+        return call(APIClient())
+
+
 @recipe("GET", "/conversations/{conversation_id}/messages/{message_id}")
 def _read_one(call):
     """A reply to a picture, read by id: ``reply_preview`` populated, its

@@ -215,12 +215,28 @@ environment variable -> default. Read lazily at call time.
 | `ATTACHMENT_METADATA` | `"cdn"` | `cdn` asks `cdn.describe`; `client` trusts the sender | **axis** (enum) |
 | `MAX_ATTACHMENTS` | `10` | Attachments per message | **axis** (int) |
 | `ATTACHMENT_URL_CACHE_S` | `60` | Seconds a describe snapshot (and its URLs) is reused across reads; keep under the CDN's `SIGNED_MEDIA_TTL_SECONDS`; 0 = off | tuning (int) |
-| `MAX_PREVIEW_B64_BYTES` | `8192` | Ceiling on an inline `data:` preview | **axis** (int) |
+| `MAX_PREVIEW_B64_BYTES` | `4096` | Ceiling on an inline `data:` preview | **axis** (int) |
 | `EDIT_WINDOW_S` | `0` | Seconds an author may still edit (0 = forever) | **axis** (int) |
 | `MODERATION_TARGET_TYPE` | `"chat_message"` | The stapel-moderation target registered for messages (`""` = none) | **axis** (enum) |
 | `SCOPE_PROVIDER` | `stapel_chat.scope.DefaultScopeProvider` | Scope resolution/filtering | replace (dotted path) |
 
 **There is no realtime key.** See *Why there is no realtime switch*.
+
+**The client reads them at runtime: `GET /chat/api/v1/capabilities`**
+(0.17.0, public like stapel-auth's `capabilities/` — it describes the
+deployment, not a person). `ChatCapabilitiesResponse` carries the axes a
+client shapes its UI by, with this deployment's values, read at request
+time (runtime registrations included): `chat_kinds`, `attachments`,
+`location_attachments`, `attachment_types[]` (`{name, preview_kind, media,
+point, fields[]}`, the effective registry), `attachment_metadata`,
+`max_attachments`, `max_preview_b64_bytes`, `max_body_length`,
+`edit_window_s`, `activity_states[]` (`{name, ttl_s}`), `subject_types[]`
+(names only) and `moderation_target_type` (blank when stapel-moderation is
+absent or the axis is off). Server-only axes — `SUBJECT_CARD_TIMEOUT_S` and
+the three `BLOCK_*` — are not served; `tests/test_capabilities_endpoint.py`
+fails when a new axis is neither served nor named server-only. Core has no
+shared capabilities view yet; this one has stapel-auth's stance and its own
+shape (a core extraction candidate).
 
 The axes are **behavioral, not URL gates**: they narrow what a request may
 create/operate/carry (enforced in the views), they never unmount an endpoint.
@@ -1085,6 +1101,7 @@ Everything above also exists over REST, because rehydration, history paging and
 the support lifecycle are not socket work:
 
 ```
+GET        /chat/api/v1/capabilities            (public)
 GET|POST   /chat/api/v1/conversations           ?search=… &unread=true &left=true
 GET|DELETE /chat/api/v1/conversations/{id}
 GET|POST   /chat/api/v1/conversations/{id}/messages

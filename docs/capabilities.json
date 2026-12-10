@@ -714,7 +714,7 @@
       ]
     }
   ],
-  "operations_total": 22,
+  "operations_total": 23,
   "requires": [
     {
       "module": "stapel-core",
