@@ -11,6 +11,7 @@ from __future__ import annotations
 import itertools
 
 import pytest
+from stapel_core.django.cdn import claims
 from stapel_core.comm import function, function_registry
 
 from stapel_chat import services
@@ -143,7 +144,7 @@ class TestReadResolves:
     ):
         conv = services.create_direct(owner=user, other_user_id=other_user.id)
         msg = _send(conv, other_user, VOICE)
-        Message.objects.filter(pk=msg.pk).update(attachments=[{
+        claims.update(Message.objects.filter(pk=msg.pk), attachments=[{
             "key": VOICE, "type": "audio", "meta_status": "ok", "duration_ms": 4200,
             "variants": [{"tier": "original", "url": "/media/private/audio/old.ogg"}],
             "poster_url": None,

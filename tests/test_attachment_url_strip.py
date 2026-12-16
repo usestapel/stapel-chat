@@ -4,6 +4,7 @@ from __future__ import annotations
 from io import StringIO
 
 import pytest
+from stapel_core.django.cdn import claims
 from django.core.management import call_command
 
 from stapel_chat import services
@@ -25,7 +26,7 @@ def _legacy_rows(user, other_user, n):
     ids = []
     for _ in range(n):
         msg = services.post_message(conversation=conv, sender=user, body="x")
-        Message.objects.filter(pk=msg.pk).update(attachments=[dict(LEGACY)])
+        claims.update(Message.objects.filter(pk=msg.pk), attachments=[dict(LEGACY)])
         ids.append(msg.pk)
     return conv, ids
 

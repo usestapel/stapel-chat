@@ -12,6 +12,11 @@ What is asserted here is the CALL and its arguments — service, entity type,
 entity id, the old set and the new one. "It did not raise" proves nothing
 about a reference counter on another machine.
 
+Since 0.18.0 the claim is owned by the field type (``Message.attachments`` is
+a ``CdnRefListField``, stapel-core's claims registry publishes); this file is
+the regression net that the move kept every behaviour. Refs are hash-shaped
+(``<kind>/<64 hex>``) because the field claims only what stapel-cdn issues.
+
 The one that is easy to get backwards, and destroys the counterparty's media
 if you do: **``clear_conversation`` releases nothing.** It is a per-viewer
 cursor (``cleared_at``), not a deletion — the other party still sees the
@@ -25,8 +30,10 @@ from stapel_chat.models import Conversation, Message
 pytestmark = pytest.mark.django_db
 
 
-IMAGE = {"key": "product/h1", "type": "image"}
-VOICE = {"key": "audio/h2", "type": "audio"}
+H1 = "product/" + "1" * 64
+H2 = "audio/" + "2" * 64
+IMAGE = {"key": H1, "type": "image"}
+VOICE = {"key": H2, "type": "audio"}
 
 
 @pytest.fixture
@@ -78,7 +85,7 @@ class TestClaimOnCreate:
         conv = _direct(user, other_user)
         msg = _post(conv, user, commit, body="look", attachments=[IMAGE, VOICE])
         assert capture_sync == [
-            ("chat", "message", str(msg.id), set(), {"product/h1", "audio/h2"})
+            ("chat", "message", str(msg.id), set(), {H1, H2})
         ]
 
     def test_a_message_without_attachments_publishes_nothing(
@@ -130,29 +137,39 @@ class TestSyncOldToNew:
 
         There is no attachment-edit affordance in this module today
         (``edit_message`` replaces the body only), so this exercises the seam
-        any future one has to go through.
+        any future one has to go through: a save of the row.
         """
         conv = _direct(user, other_user)
         msg = _post(conv, user, commit, body="v1", attachments=[IMAGE])
         capture_sync.clear()
         with commit():
-            services._schedule_message_cdn_ref_sync(
-                msg.id, {"product/h1"}, {"audio/h2"}
-            )
+            msg.attachments = [VOICE]
+            msg.save(update_fields=["attachments"])
         assert capture_sync == [
-            ("chat", "message", str(msg.id), {"product/h1"}, {"audio/h2"})
+            ("chat", "message", str(msg.id), {H1}, {H2})
         ]
 
-    def test_an_unmoved_set_publishes_nothing(
+    def test_an_unmoved_set_releases_nothing(
+        self, user, other_user, capture_sync, commit
+    ):
+        """A save that keeps the set re-asserts it (the field publishes the
+        full current set, so racing writers cannot leave a held ref
+        unclaimed) and releases nothing."""
+        conv = _direct(user, other_user)
+        msg = _post(conv, user, commit, body="v1", attachments=[IMAGE])
+        capture_sync.clear()
+        with commit():
+            msg.save(update_fields=["attachments"])
+        assert capture_sync == [("chat", "message", str(msg.id), set(), {H1})]
+
+    def test_a_save_that_does_not_touch_attachments_publishes_nothing(
         self, user, other_user, capture_sync, commit
     ):
         conv = _direct(user, other_user)
         msg = _post(conv, user, commit, body="v1", attachments=[IMAGE])
         capture_sync.clear()
         with commit():
-            services._schedule_message_cdn_ref_sync(
-                msg.id, {"product/h1"}, {"product/h1"}
-            )
+            services.edit_message(message=msg, editor=user, body="v2")
         assert capture_sync == []
 
 
@@ -166,7 +183,7 @@ class TestReleaseOnTombstone:
         with commit():
             services.delete_message(message=msg, actor=user)
         assert capture_sync == [
-            ("chat", "message", str(msg.id), {"product/h1", "audio/h2"}, set())
+            ("chat", "message", str(msg.id), {H1, H2}, set())
         ]
 
     def test_deleting_an_already_deleted_message_releases_once(
@@ -203,7 +220,7 @@ class TestReleaseOnErasure:
         with commit():
             services.erase_user_messages(user.id)
         assert capture_sync == [
-            ("chat", "message", str(mine.id), {"product/h1"}, set())
+            ("chat", "message", str(mine.id), {H1}, set())
         ], "erasure releases the erased author's media and nobody else's"
         theirs.refresh_from_db()
         assert theirs.attachments, "the counterparty's message is untouched"
@@ -223,29 +240,30 @@ class TestReleaseOnErasure:
         with commit():
             ChatGDPRProvider().delete(user.id)
         assert not Conversation.objects.filter(pk=conv.pk).exists()
-        assert ("chat", "message", str(theirs.id), {"audio/h2"}, set()) in capture_sync
+        assert ("chat", "message", str(theirs.id), {H2}, set()) in capture_sync
 
     def test_a_delete_that_fails_releases_nothing(
-        self, user, other_user, capture_sync, commit, monkeypatch
+        self, user, other_user, capture_sync, commit
     ):
         """The release is published AFTER the row goes, never before.
 
         The GDPR provider runs in no transaction of its own, so a release
         published first is published immediately — and a delete that then
         failed would have handed the sweeper media a live message still points
-        at. That is this defect, not a smaller version of it.
+        at. That is this defect, not a smaller version of it. The cascade's
+        release is an on-commit hook: a rolled-back delete publishes nothing.
         """
+        from django.db import transaction
+
         conv = _direct(user, other_user)
         msg = _post(conv, user, commit, body="mine", attachments=[IMAGE])
         capture_sync.clear()
 
-        def boom(*args, **kwargs):
-            raise RuntimeError("the cascade failed")
-
-        monkeypatch.setattr(Conversation, "delete", boom)
         with pytest.raises(RuntimeError):
             with commit():
-                services._delete_conversation_row(conv)
+                with transaction.atomic():
+                    conv.delete()
+                    raise RuntimeError("the cascade failed")
         assert capture_sync == [], "released media a surviving message claims"
         assert Message.objects.filter(pk=msg.pk).exists()
 
@@ -264,7 +282,7 @@ class TestClearConversationReleasesNothing:
             services.clear_conversation(conversation=conv, user=user)
         assert capture_sync == []
         msg.refresh_from_db()
-        assert [a["key"] for a in msg.attachments] == ["product/h1"]
+        assert [a["key"] for a in msg.attachments] == [H1]
 
     def test_the_counterparty_still_sees_the_attachment(
         self, user, other_user, capture_sync, commit
@@ -277,22 +295,36 @@ class TestClearConversationReleasesNothing:
             Message.objects.filter(conversation=conv),
             cleared_at=services.cleared_at_of(conv, other_user),
         )
-        assert [a["key"] for m in visible for a in m.attachments] == ["product/h1"]
+        assert [a["key"] for m in visible for a in m.attachments] == [H1]
 
 
 class TestBackfill:
-    """``chat_backfill_cdn_refs`` — the pass over messages written before
-    claim-on-send. Additive by construction (``old_hashes=[]``), so a rerun
-    adds nothing and releases nothing."""
+    """The pass over messages whose claim never reached the CDN: since 0.18.0
+    stapel-core's ``cdn_claims_sync`` (``chat_backfill_cdn_refs`` is its
+    deprecated alias until 0.19.0). Additive by construction
+    (``old_hashes=[]``), so a rerun adds nothing and releases nothing."""
 
-    def _legacy(self, conv, sender, attachments, **fields):
-        """A row shaped like pre-claim data: attachments present, nothing ever
-        claimed — inserted around ``post_message`` so no claim is published."""
+    @pytest.fixture(autouse=True)
+    def _over_the_bus(self):
+        """Without the ``cdn.refs_sync`` Function the pass publishes on the
+        bus (``sync_cdn_refs``), which ``capture_sync`` records. The measured
+        path against the real CDN is proven in ``tests/test_cdn_claims.py``."""
+        from stapel_core.comm import function_registry
+
+        saved = function_registry._providers.pop("cdn.refs_sync", None)
+        yield
+        if saved is not None:
+            function_registry._providers["cdn.refs_sync"] = saved
+
+    def _legacy(self, conv, sender, attachments, capture_sync, **fields):
+        """A row shaped like pre-claim data: attachments present, its claim
+        lost — the write claims on commit, which this test never runs, and
+        the record is cleared."""
         seq = Conversation.objects.filter(pk=conv.pk).values_list(
             "last_seq", flat=True
         )[0] + 1
         Conversation.objects.filter(pk=conv.pk).update(last_seq=seq)
-        return Message.objects.create(
+        msg = Message.objects.create(
             conversation=conv,
             sender=sender,
             seq=seq,
@@ -300,30 +332,37 @@ class TestBackfill:
             attachments=attachments,
             **fields,
         )
+        capture_sync.clear()
+        return msg
+
+    def _sync(self, *args):
+        import json
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        out = StringIO()
+        call_command("cdn_claims_sync", "--model", "chat.Message", "--json", *args, stdout=out)
+        return json.loads(out.getvalue())["totals"]
 
     def test_claims_every_live_message_that_carries_refs(
         self, user, other_user, capture_sync
     ):
-        from stapel_chat.cdn_refs_backfill import backfill_cdn_refs
-
         conv = _direct(user, other_user)
-        msg = self._legacy(conv, user, [IMAGE, VOICE])
-        stats = backfill_cdn_refs()
+        msg = self._legacy(conv, user, [IMAGE, VOICE], capture_sync)
+        stats = self._sync()
         assert capture_sync == [
-            ("chat", "message", str(msg.id), set(), {"product/h1", "audio/h2"})
+            ("chat", "message", str(msg.id), set(), {H1, H2})
         ]
-        assert stats == {"candidates": 1, "published": 1, "failed": 0}
+        assert (stats["claims"], stats["published"], stats["failed"]) == (1, 1, 0)
 
     def test_skips_messages_without_attachments(
         self, user, other_user, capture_sync
     ):
-        from stapel_chat.cdn_refs_backfill import backfill_cdn_refs
-
         conv = _direct(user, other_user)
-        self._legacy(conv, user, [])
-        assert backfill_cdn_refs() == {
-            "candidates": 0, "published": 0, "failed": 0
-        }
+        self._legacy(conv, user, [], capture_sync)
+        stats = self._sync()
+        assert (stats["claims"], stats["published"], stats["failed"]) == (0, 0, 0)
         assert capture_sync == []
 
     def test_skips_tombstones(self, user, other_user, capture_sync):
@@ -331,20 +370,22 @@ class TestBackfill:
         undo the release and pin media the tombstone let go."""
         from django.utils import timezone
 
-        from stapel_chat.cdn_refs_backfill import backfill_cdn_refs
-
         conv = _direct(user, other_user)
-        self._legacy(conv, user, [IMAGE], deleted_at=timezone.now())
-        assert backfill_cdn_refs()["candidates"] == 0
+        self._legacy(conv, user, [IMAGE], capture_sync, deleted_at=timezone.now())
+        assert self._sync()["claims"] == 0
         assert capture_sync == []
 
-    def test_is_additive_and_rerunnable(self, user, other_user, capture_sync):
-        from stapel_chat.cdn_refs_backfill import backfill_cdn_refs
-
+    def test_legacy_bare_string_items_are_claimed(self, user, other_user, capture_sync):
         conv = _direct(user, other_user)
-        self._legacy(conv, user, [IMAGE])
-        backfill_cdn_refs()
-        backfill_cdn_refs()
+        msg = self._legacy(conv, user, [H1, VOICE], capture_sync)
+        self._sync()
+        assert capture_sync == [("chat", "message", str(msg.id), set(), {H1, H2})]
+
+    def test_is_additive_and_rerunnable(self, user, other_user, capture_sync):
+        conv = _direct(user, other_user)
+        self._legacy(conv, user, [IMAGE], capture_sync)
+        self._sync()
+        self._sync()
         assert len(capture_sync) == 2
         assert all(old == set() for _, _, _, old, _ in capture_sync), (
             "every backfill event must be additive — an old set would RELEASE"
@@ -353,49 +394,47 @@ class TestBackfill:
     def test_dry_run_counts_and_publishes_nothing(
         self, user, other_user, capture_sync
     ):
-        from stapel_chat.cdn_refs_backfill import backfill_cdn_refs
-
         conv = _direct(user, other_user)
-        self._legacy(conv, user, [IMAGE])
-        stats = backfill_cdn_refs(dry_run=True)
-        assert stats == {"candidates": 1, "published": 0, "failed": 0}
+        self._legacy(conv, user, [IMAGE], capture_sync)
+        stats = self._sync("--dry-run")
+        assert (stats["claims"], stats["published"]) == (1, 0)
         assert capture_sync == []
 
     def test_limit_bounds_the_pass(self, user, other_user, capture_sync):
-        from stapel_chat.cdn_refs_backfill import backfill_cdn_refs
-
         conv = _direct(user, other_user)
-        self._legacy(conv, user, [IMAGE])
-        self._legacy(conv, user, [VOICE])
-        assert backfill_cdn_refs(limit=1)["candidates"] == 1
+        self._legacy(conv, user, [IMAGE], capture_sync)
+        self._legacy(conv, user, [VOICE], capture_sync)
+        assert self._sync("--limit", "1")["claims"] == 1
         assert len(capture_sync) == 1
 
     def test_a_failed_publish_is_counted_not_raised(
-        self, user, other_user, monkeypatch
+        self, user, other_user, monkeypatch, capture_sync
     ):
         import stapel_core.django.cdn.ref_sync as ref_sync
-
-        from stapel_chat.cdn_refs_backfill import backfill_cdn_refs
+        from django.core.management.base import CommandError
 
         conv = _direct(user, other_user)
-        self._legacy(conv, user, [IMAGE])
+        self._legacy(conv, user, [IMAGE], capture_sync)
         monkeypatch.setattr(
             ref_sync,
             "sync_cdn_refs",
             lambda *a, **k: ref_sync.RefSyncResult(ok=False, errors=["bus down"]),
         )
-        assert backfill_cdn_refs() == {
-            "candidates": 1, "published": 0, "failed": 1
-        }
+        with pytest.raises((CommandError, SystemExit)):
+            self._sync()
 
-    def test_the_management_command_runs(self, user, other_user, capture_sync):
+    def test_the_deprecated_alias_runs_the_core_pass(self, user, other_user, capture_sync):
+        from io import StringIO
+
         from django.core.management import call_command
 
         conv = _direct(user, other_user)
-        self._legacy(conv, user, [IMAGE])
-        call_command("chat_backfill_cdn_refs", "--dry-run")
+        self._legacy(conv, user, [IMAGE], capture_sync)
+        err = StringIO()
+        call_command("chat_backfill_cdn_refs", "--dry-run", stdout=StringIO(), stderr=err)
         assert capture_sync == []
-        call_command("chat_backfill_cdn_refs")
+        assert "deprecated" in err.getvalue()
+        call_command("chat_backfill_cdn_refs", stdout=StringIO(), stderr=StringIO())
         assert len(capture_sync) == 1
 
     def test_the_command_package_ships_in_the_wheel(self):

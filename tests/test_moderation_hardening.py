@@ -9,6 +9,7 @@ from stapel_chat import services
 from stapel_chat.models import Conversation, Message
 
 from . import test_room_access as _access
+from .siblings import requires
 from .test_room_access import SCOPE, URL, WRITE_CAP, READ_CAP, _client, _listed
 
 actors = _access.actors
@@ -118,11 +119,16 @@ def test_move_needs_write_access_to_the_target(actors):
 
 @pytest.mark.django_db
 def test_move_hands_the_cdn_claim_to_the_copy(actors, monkeypatch, django_capture_on_commit_callbacks):
+    import stapel_core.django.cdn.ref_sync as ref_sync
+
     calls = []
-    monkeypatch.setattr(
-        services, "_sync_message_cdn_refs",
-        lambda mid, old, new: calls.append((str(mid), set(old), set(new))),
-    )
+
+    def fake_sync(service, entity_type, entity_id, old, new):
+        assert (service, entity_type) == ("chat", "message")
+        calls.append((str(entity_id), set(old), set(new)))
+        return ref_sync.RefSyncResult(ok=True)
+
+    monkeypatch.setattr(ref_sync, "sync_cdn_refs", fake_sync)
     source, target = _room(actors, "A"), _room(actors, "B")
     msg = services.post_message(
         conversation=source, sender=actors["author"], body="pic",
@@ -137,6 +143,28 @@ def test_move_hands_the_cdn_claim_to_the_copy(actors, monkeypatch, django_captur
     assert calls.index((str(copy.pk), set(), {FILE_REF})) < calls.index(
         (str(msg.pk), {FILE_REF}, set())
     )
+
+
+@requires("stapel_cdn", "stapel-cdn")
+@pytest.mark.django_db
+def test_a_moved_message_s_media_survives_the_sweep(actors, settings, tmp_path):
+    """The claim follows the media to the copy, against the real CDN sweep."""
+    from stapel_cdn.models import Image
+    from stapel_cdn.testing import sweep_survival
+
+    settings.MEDIA_ROOT = str(tmp_path)
+    settings.STAPEL_CDN = {"REQUIRE_DECODER": False}
+    source, target = _room(actors, "A"), _room(actors, "B")
+    with sweep_survival() as media:
+        ref = media.upload_image(actors["author"])
+        msg = services.post_message(
+            conversation=source, sender=actors["author"], body="pic",
+            attachments=[{"key": ref, "type": "image"}],
+        )
+        media.assert_survives(ref)
+        copy = services.move_message(message=msg, target=target, actor=actors["staff"])
+        media.assert_survives(ref)
+        assert Image.objects.get(file_hash=ref.split("/")[1]).refs == [f"chat/message/{copy.pk}"]
 
 
 # ── verdicts ─────────────────────────────────────────────────────────────

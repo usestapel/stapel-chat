@@ -1,5 +1,74 @@
 # Changelog
 
+## [0.18.0] — 2026-12-16
+
+Media claims by construction. **Breaking for deployments** (core floor, one
+migration, upgrade procedure below); the HTTP, socket and event contracts are
+unchanged (`docs/schema.json` does not move — the react pair has nothing to
+read).
+
+### Changed — `Message.attachments` owns its CDN claim
+
+- `Message.attachments` is a `CdnRefListField(item_key="key")` (stapel-core
+  0.105) and `Message.cdn_claim` declares the frozen key
+  `chat/message/<uuid>` (the key 0.9.2–0.17.x wrote, so existing claims stay
+  valid) with `live = deleted_at is None`. Every write claims or releases on
+  commit — send, tombstone, erasure, move, a conversation cascade, any
+  `save()`, queryset delete or `bulk_create` — and a rolled-back write
+  publishes nothing.
+- Removed the hand-rolled mechanism: `services._message_cdn_refs`,
+  `_sync_message_cdn_refs`, `_schedule_message_cdn_ref_sync`,
+  `_delete_conversation_row`, `CDN_SERVICE` / `CDN_ENTITY_TYPE` and
+  `cdn_refs_backfill.py`. Seven call sites no longer publish anything.
+- A save re-asserts the full claimed set (`old = stored − new`, `new` = the
+  whole set) instead of publishing only a moved set: racing writers cannot
+  leave a held ref unclaimed. A save that does not write `attachments` /
+  `deleted_at` publishes nothing.
+- Only hash-shaped values (`<kind>/<64 hex>`, what stapel-cdn issues) are
+  claimed. A non-CDN string in `key` was claimed before and answered
+  `unresolved` by the CDN; it is now ignored.
+- Erasure tombstones are written with `save()`, the URL-strip pass with
+  `stapel_core.django.cdn.claims.update`. A bare `QuerySet.update()` of
+  `attachments` / `deleted_at` now raises `UntrackedCdnRefWrite`.
+
+### Deprecated — `manage.py chat_backfill_cdn_refs`
+
+A thin alias of stapel-core's `manage.py cdn_claims_sync --model chat.Message`
+(additive, idempotent, measured `added` / `unresolved`); prints a deprecation
+line, removed in 0.19.0. `--limit` now bounds rows scanned, not rows with
+refs.
+
+### Migration
+
+`0013_cdn_ref_fields`: one `AlterField`, no DDL (`sqlmigrate chat 0013` is
+`-- (no-op)` on PostgreSQL).
+
+### Floors
+
+`stapel-core>=0.105.0,<1.0`; test extra `stapel-cdn>=0.33.0,<1.0`;
+`cdn_claim_proof = "require"` in the pytest config.
+
+### Tests
+
+- `tests/test_cdn_claims.py` (new) runs the real CDN sweep a TTL plus an hour
+  ahead: a photo sent over HTTP survives; clear keeps it; delete, GDPR
+  erasure and the dead-direct cascade reap it; `cdn_claims_sync` restores a
+  lost claim and reports `added: 0` on the second run; the key is pinned.
+  A move hands the claim to the copy (`tests/test_moderation_hardening.py`).
+  Against 0.17.0 the key and reconcile proofs are red; the survival paths
+  were already correct by hand and stay green — the behaviour is preserved.
+- `tests/test_cdn_refs.py` stays the regression net, with hash-shaped refs and
+  the removed private helpers replaced by the public write paths.
+
+### Upgrade
+
+1. Pause the CDN sweep (beat entry, or `STAPEL_CDN["UNCLAIMED_TTL_HOURS"]`
+   far above the oldest at-risk upload).
+2. Deploy 0.18.0 and migrate.
+3. `python manage.py cdn_claims_sync --model chat.Message`.
+4. Run it again: it must report `added: 0`.
+5. Restore the sweep.
+
 ## [0.17.0] — 2026-12-10
 
 Minor, additive: a new nullable field on every message, a new read and a
