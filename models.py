@@ -24,6 +24,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from stapel_core.django.cdn import CdnClaim, CdnRefListField
 
 
 class ConversationKind(models.TextChoices):
@@ -478,8 +479,10 @@ class Message(models.Model):
         related_name="replies",
     )
     # Render descriptors: [{key, type, mime, bytes, aspect, preview_b64, ...}].
-    # Files live in the host CDN; this module never sees bytes.
-    attachments = models.JSONField(default=list, blank=True)
+    # Files live in the host CDN; this module never sees bytes. The `key` of
+    # every descriptor (and a legacy bare-string item) is claimed with the CDN
+    # by construction — see `cdn_claim` below.
+    attachments = CdnRefListField(item_key="key", blank=True)
 
     # Sender-generated idempotency key. A send retried over a socket that
     # dropped mid-flight must not post the message twice — the client keeps
@@ -524,6 +527,16 @@ class Message(models.Model):
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
+
+    # The claim key `chat/message/<uuid>` is frozen: fleets already hold claims
+    # under it (written by the hand-rolled sync before 0.18.0; a test pins it).
+    # A tombstone (delete, erasure, move) claims nothing.
+    cdn_claim = CdnClaim(
+        service="chat", entity_type="message",
+        live=lambda message: message.deleted_at is None,
+        watch=("deleted_at",),
+        proof="tests/test_cdn_claims.py::test_a_photo_sent_in_a_message_survives_the_sweep",
+    )
 
     class Meta:
         ordering = ["conversation", "seq"]

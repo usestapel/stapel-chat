@@ -24,6 +24,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from stapel_core.django.cdn import claims
 from django.core.cache import cache
 
 from stapel_chat import attachments, services
@@ -368,7 +369,7 @@ def _legacy_row(user, other_user, reason):
 
     conv = services.create_direct(owner=user, other_user_id=other_user.id)
     msg = services.post_message(conversation=conv, sender=user, body="hi")
-    Message.objects.filter(pk=msg.pk).update(attachments=[{
+    claims.update(Message.objects.filter(pk=msg.pk), attachments=[{
         "key": "audio/" + "f" * 64, "type": "audio", "mime": "audio/ogg",
         "duration_ms": 4200, "meta_status": "ok", "meta_reason": reason,
     }])

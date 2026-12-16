@@ -10,6 +10,7 @@ by a word its own preview does not contain, and a row whose preview nobody can
 search for.
 """
 import pytest
+from stapel_core.django.cdn import claims
 
 from stapel_chat import services
 from stapel_chat.models import Conversation
@@ -210,7 +211,7 @@ class TestSystemLines:
 
         from stapel_chat.models import Message
 
-        Message.objects.filter(pk=line.pk).update(deleted_at=timezone.now())
+        claims.update(Message.objects.filter(pk=line.pk), deleted_at=timezone.now())
         last = _row(auth_client, conv)["last_message"]
         assert last["body_preview"] is None
         # Deletion wins over a label: a withdrawn system line reads as

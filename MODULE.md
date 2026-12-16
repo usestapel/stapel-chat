@@ -465,23 +465,35 @@ locks only the rows it rewrites and recomputes them from the locked value (a
 message deleted meanwhile stays empty); tombstones are skipped, `rev_seq` does
 not move, a rerun rewrites nothing.
 
-**Claiming, and why it is not optional (0.9.2).** The CDN is a reference
-counter with a collector attached: an upload is stamped `unreferenced_since`
-and `sweep_unclaimed` reaps anything still zero-ref after
-`UNCLAIMED_TTL_HOURS` — the blob *and* the row. Storing a ref is therefore not
-keeping a file; until 0.9.2 every chat attachment was a lease with the TTL on
-it. **The module that owns the entity claims and releases it**, so chat does,
-under entity `chat/message/<uuid>` with every attachment `key` as a hash, via
-`sync_cdn_refs` on the `stapel.cdn.ref-sync` topic the CDN's consumer already
-reads (`manage.py consume_cdn_events`).
+**Claiming, and why it is not optional.** The CDN is a reference counter
+with a collector attached: an upload is stamped `unreferenced_since` and
+`sweep_unclaimed` reaps anything still zero-ref after `UNCLAIMED_TTL_HOURS` —
+the blob *and* the row. Storing a ref is therefore not keeping a file. **The
+module that owns the entity claims and releases it**, under the frozen key
+`chat/message/<uuid>` (a test pins it), with every attachment `key` as a ref.
+
+Since 0.18.0 the claim is owned by the field type, not by service code:
+`Message.attachments` is a `CdnRefListField(item_key="key")` (stapel-core
+0.105) and `Message.cdn_claim` declares the identity and `live = deleted_at is
+None`. Every write of a message claims or releases on commit, wherever it
+happens — `save()`, a queryset or cascade delete, `bulk_create` — and a
+rolled-back write publishes nothing. Only hash-shaped values
+(`<kind>/<64 hex>`, what stapel-cdn issues) are claimed; legacy bare-string
+items are read too. Without a CDN module installed the claim is a no-op.
 
 | Path | Claim |
 |---|---|
-| `post_message` | claims every ref, scheduled `on_commit` — never under the conversation lock, never for a send that rolled back |
+| `post_message` | claims every ref on commit — never under the conversation lock, never for a send that rolled back |
 | `delete_message` | releases: the tombstone empties `attachments` |
 | `erase_user_messages` (GDPR) | releases — the bytes must not outlive the right exercised over them |
-| a conversation delete (GDPR dead-direct, user-merge fold) | releases — the cascade takes messages *nobody erased*, whose refs would otherwise be claimed by an entity that no longer exists. Claims are read before the delete and published **after** it (`_delete_conversation_row`): the GDPR provider runs in no transaction of its own, so a release published first is published immediately, and a delete that then failed would hand the sweeper media a live message still points at |
+| `move_message` | the copy claims, then the tombstone releases (on-commit order) — never unclaimed in between |
+| a conversation delete (GDPR dead-direct, user-merge fold) | releases the cascaded messages on commit — including the counterparty's; a delete that fails or rolls back releases nothing |
 | **`clear_conversation`** | **releases nothing.** A per-viewer cursor, not a deletion — the counterparty is still served the message, and releasing here reaps *their* media. A test pins this. |
+
+**Never write `attachments` or `deleted_at` with `QuerySet.update()` /
+`bulk_update()`**: core raises `UntrackedCdnRefWrite`. Use
+`stapel_core.django.cdn.claims.update(queryset, **values)` (the URL-strip pass
+does).
 
 Not an HTTP claim from the browser: `refs/sync/` is `IsServiceRequest` and
 cdn-react declines to wrap it on purpose — a client that may assert a
@@ -489,19 +501,28 @@ reference may pin any hash forever, and no browser is present at a tombstone
 or an erasure. Not a claim at upload time either: the composer uploads before
 the message exists.
 
-Rows written before 0.9.2 announce nothing of their own (nothing about them
-changes), so they need one pass:
+**Reconcile / backfill**: stapel-core's generic pass,
+`manage.py cdn_claims_sync --model chat.Message`, re-asserts every live
+message's claim additively (`old_hashes=[]`, idempotent, measured `added` /
+`unresolved` when the `cdn.refs_sync` Function is reachable). The old
+`manage.py chat_backfill_cdn_refs` is a deprecated alias of it until 0.19.0.
+Check the result with the CDN's own diagnostic,
+`manage.py cdn_sweep_unclaimed --dry-run --as-of +49h --json`.
 
-```
-manage.py chat_backfill_cdn_refs [--limit N] [--dry-run]
-```
+#### Upgrading to 0.18.0
 
-Additive by construction — every event carries `old_hashes=[]`, so
-`apply_ref_sync`'s removal set is empty and a rerun adds nothing and releases
-nothing. Tombstones are skipped: `deleted_at` means the refs were released
-deliberately. A failed publish is counted, not raised. Check the result with
-the CDN's own diagnostic, `manage.py cdn_sweep_unclaimed --dry-run`, not with
-arithmetic on `unreferenced_since`.
+Claims written by 0.17.x stay valid (same key). The upgrade re-asserts them
+and repairs any that were lost:
+
+1. Pause the CDN sweep (the `cdn-sweep-unclaimed` beat entry, or set
+   `STAPEL_CDN["UNCLAIMED_TTL_HOURS"]` far above the oldest at-risk upload).
+2. Deploy 0.18.0 (`stapel-core>=0.105.0`) and migrate — `0013` is one
+   `AlterField` with no DDL (`sqlmigrate chat 0013` is `-- (no-op)` on
+   PostgreSQL).
+3. `python manage.py cdn_claims_sync --model chat.Message` (or the whole
+   registry, without `--model`).
+4. Run it again: it must report `added: 0`.
+5. Restore the sweep.
 
 ### 7. Moderation — one target type, registered into a gap (`moderation.py`)
 
@@ -1398,6 +1419,11 @@ nobody had put in front of a socket that authenticates by cookie.
 
 ## Anti-patterns
 
+- **Don't publish a CDN claim by hand.** `Message.attachments` owns it; a
+  `sync_cdn_refs` call in this module is a second mechanism (that is how four
+  dialects of it appeared across the framework). Don't write `attachments` /
+  `deleted_at` with `QuerySet.update()` — use `claims.update`.
+
 - **Don't ship a polling fallback.** Not in a client, not behind a flag, not
   "just for hosts without Redis". A fallback a product can end up in silently is
   how this module shipped a chat that refreshed every few seconds while its
@@ -1496,6 +1522,14 @@ a stranger gets nothing — neither through chat nor through the CDN's own
 thread of their own is refused (against a CDN with `cdn.ownership`; against
 0.30.0 the send goes through and is counted unverified). Against a CDN that still hands out permanent URLs the
 same test asserts the permanent path.
+
+`tests/test_cdn_claims.py` proves the media claims against the real CDN
+sweep a TTL plus an hour ahead (`stapel_cdn.testing.sweep_survival`): a photo
+sent over HTTP survives, a delete / erasure / dead-thread cascade reaps it, a
+clear does not, a move hands the claim to the copy, and `cdn_claims_sync`
+restores a lost claim and reports `added: 0` on its second run.
+`pyproject.toml` sets `cdn_claim_proof = "require"`: a whole run (the
+`postgres` CI job runs `-m ""`) with an unproven claim model is red.
 
 Two rules hold in this suite and are worth reusing:
 

@@ -15,6 +15,7 @@ form is not touched. ``rev_seq`` does not move — nothing a reader sees changes
 from __future__ import annotations
 
 from django.db import transaction
+from stapel_core.django.cdn import claims
 
 from .attachments import reference_form
 from .models import Message
@@ -63,7 +64,9 @@ def strip_attachment_urls(
                 for pk, attachments in locked:
                     new = _stripped(attachments)
                     if new is not None:
-                        Message.objects.filter(pk=pk).update(attachments=new)
+                        # The keys stay, so the claim stands; the sanctioned
+                        # update re-asserts it (a bare .update() is refused).
+                        claims.update(Message.objects.filter(pk=pk), attachments=new)
         stats["rewritten"] += len(due)
         if limit is not None and stats["rewritten"] >= limit:
             break
