@@ -28,6 +28,8 @@ from stapel_realtime.testing import StreamClient
 from stapel_chat import services
 from stapel_chat.routing import websocket_urlpatterns
 
+from .test_realtime import _subscribed
+
 pytestmark = [pytest.mark.asyncio, pytest.mark.django_db(transaction=True)]
 
 #: One heartbeat tick is HEARTBEAT_S + the (at least one second) pong window.
@@ -192,6 +194,7 @@ async def test_one_second_before_exp_both_sockets_live(provider, beating, clock)
     thread = await _connect(token, f"/ws/chat/{conv.id}")
     inbox = await _connect(token, "/ws/chat/inbox")
     assert thread.connected and inbox.connected
+    await _subscribed(thread)
 
     clock.at(exp - 1)
     await asyncio.gather(_alive_for(thread, TICKS), _alive_for(inbox, TICKS))

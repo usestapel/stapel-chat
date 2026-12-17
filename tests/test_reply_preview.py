@@ -20,6 +20,7 @@ from stapel_chat.models import Message
 
 from . import test_message_moderation as _mod
 from . import test_room_access as _access
+from .test_realtime import _subscribed
 from .test_room_access import SCOPE, URL, _client, _next_non_presence, _open
 
 actors = _access.actors
@@ -338,6 +339,7 @@ async def test_the_live_frame_carries_the_rest_preview(actors):
     with override_settings(STAPEL_REALTIME={"AUTHORIZE_CACHE_S": 300, "ALLOWED_ORIGINS": []}):
         sock = await _open(room.pk, actors["member"])
         assert sock.connected
+        await _subscribed(sock)
         reply = await database_sync_to_async(_say)(
             room, actors["member"], "got them", reply_to=original
         )

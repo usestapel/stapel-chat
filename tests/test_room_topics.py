@@ -8,6 +8,7 @@ from stapel_chat import realtime, services
 from stapel_chat.models import Message, MessageKind
 
 from . import test_room_access as _access
+from .test_realtime import _subscribed
 from .test_room_access import (
     SCOPE,
     URL,
@@ -273,6 +274,7 @@ async def test_live_rename_and_close_on_the_open_socket(actors):
     with override_settings(STAPEL_REALTIME={"AUTHORIZE_CACHE_S": 300, "ALLOWED_ORIGINS": []}):
         sock = await _open(room.pk, actors["member"])
         assert sock.connected
+        await _subscribed(sock)
         await database_sync_to_async(services.update_room)(
             conversation=room, actor=actors["staff"],
             changes={"title": "Lights", "state": "closed"},
