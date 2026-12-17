@@ -36,6 +36,11 @@ jobs:
       - name: Import check
         run: python -c "import stapel_chat; print('import OK')"
 
+      # stapel-cdn[images] (test extra) needs the libvips system library: the
+      # CDN re-encodes every upload with it, and the media tests upload.
+      - name: libvips for the test extra
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libvips-dev
+
       # ONE declaration of what the suite needs, in pyproject's `test` extra —
       # never a hand-kept list in a workflow file that drifts from what the
       # tests actually import. 0.5.0 shipped red because no such declaration
@@ -112,6 +117,11 @@ jobs:
       - name: Import check
         run: python -c "import stapel_chat; print('import OK')"
 
+      # stapel-cdn[images] (test extra) needs the libvips system library: the
+      # CDN re-encodes every upload with it, and the media tests upload.
+      - name: libvips for the test extra
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libvips-dev
+
       # ONE declaration of what the suite needs, in pyproject's `test` extra —
       # never a hand-kept list in a workflow file that drifts from what the
       # tests actually import. 0.5.0 shipped red because no such declaration
@@ -171,6 +181,11 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      # stapel-cdn[images] (test extra) needs the libvips system library: the
+      # CDN re-encodes every upload with it, and the media tests upload.
+      - name: libvips for the test extra
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libvips-dev
+
       - name: Install with the test extra and a PostgreSQL driver
         run: pip install -e ".[all]" -e ".[test]" "psycopg[binary]>=3.1"
       - name: Tests on PostgreSQL

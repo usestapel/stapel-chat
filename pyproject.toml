@@ -88,8 +88,10 @@ test = [
     # this extra existed, so the agreement they claim to enforce was enforced
     # nowhere. 0.33.0: `stapel_cdn.testing.sweep_survival`, the real-sweep
     # proof of the media claims (tests/test_cdn_claims.py) and its pytest
-    # plugin (`cdn_claim_proof`).
-    "stapel-cdn>=0.33.0,<1.0",
+    # plugin (`cdn_claim_proof`). `[images]`: cdn >= 0.34 re-encodes every
+    # upload with libvips in a child process, so the suite's uploads need the
+    # image stack (system package libvips, see ci.yml).
+    "stapel-cdn[images]>=0.33.0,<1.0",
 ]
 
 [tool.setuptools]
