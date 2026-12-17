@@ -37,6 +37,25 @@ def _cdn(settings, tmp_path):
     settings.STAPEL_CHAT = {"ATTACHMENT_URL_CACHE_S": 0}
 
 
+@requires_cdn
+def test_the_image_stack_is_installed(user):
+    """stapel-cdn >= 0.34 re-encodes every upload with libvips in a child
+    process; without pyvips + libvips each upload answers 503
+    image_decoder_unavailable (0.34.0: 400 image_not_sanitizable) and the
+    proofs below fail for a reason that has nothing to do with claims. Say so
+    by name first."""
+    try:
+        import pyvips  # noqa: F401
+    except (ImportError, OSError) as exc:
+        pytest.fail(f"pyvips/libvips not loadable ({exc}): install stapel-cdn[images] and the libvips "
+                    "system package (CI: apt libvips-dev; macOS: brew install vips)")
+    from stapel_cdn.testing import sweep_survival
+
+    with sweep_survival() as media:
+        ref = media.upload_image(user, kind="avatar")
+    assert ref
+
+
 def _client(user):
     client = APIClient()
     client.force_authenticate(user=user)
