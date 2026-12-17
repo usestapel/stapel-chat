@@ -13,6 +13,7 @@ from stapel_chat import realtime, services
 from stapel_chat.models import Message
 
 from . import test_room_access as _access
+from .test_realtime import _subscribed
 from .test_room_access import (
     SCOPE,
     URL,
@@ -325,6 +326,7 @@ async def test_hide_reaches_open_sockets_as_a_redacted_frame_and_replays_redacte
     with override_settings(STAPEL_REALTIME={"AUTHORIZE_CACHE_S": 300, "ALLOWED_ORIGINS": []}):
         sock = await _open(room.pk, actors["member"])
         assert sock.connected
+        await _subscribed(sock)
         await database_sync_to_async(services.hide_message)(
             message=msg, actor=actors["staff"], reason="rude"
         )

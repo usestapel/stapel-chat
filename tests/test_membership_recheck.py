@@ -15,6 +15,8 @@ from stapel_chat import services
 from stapel_chat.consumers import ChatConsumer
 from stapel_chat.models import ConversationParticipant, Message, MessageKind
 
+from .test_realtime import _subscribed
+
 
 def _make_users():
     from django.contrib.auth import get_user_model
@@ -177,7 +179,7 @@ async def test_a_malformed_field_answers_bad_envelope_and_keeps_the_socket(
     frame_type, payload
 ):
     a, b, conv = await database_sync_to_async(_setup_direct)()
-    sock = await _open(conv.id, a)
+    sock = await _subscribed(await _open(conv.id, a))
     await sock.send(frame_type, payload)
     err = await _next_non_presence(sock)
     assert err.type == wire.ERROR

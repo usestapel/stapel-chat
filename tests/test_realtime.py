@@ -99,6 +99,18 @@ async def _open(conv_id, user, path=None):
     return StreamClient(comm, connected=connected, close_code=code)
 
 
+async def _subscribed(sock):
+    """Say ``hello`` and read through ``replay_done``.
+
+    A resumable socket sends no journal frame before its ``welcome``, so a
+    test that waits for ``live`` subscribes first, as every client does.
+    """
+    await sock.send(wire.HELLO, {"last_seq": 0})
+    while (await sock.receive(timeout=3)).type != wire.REPLAY_DONE:
+        pass  # welcome, replay, and signals such as presence
+    return sock
+
+
 async def _open_inbox(user):
     comm = WebsocketCommunicator(ChatInboxConsumer.as_asgi(), "/ws/chat/inbox")
     comm.scope["url_route"] = {"kwargs": {}}
@@ -115,6 +127,7 @@ async def test_live_message_arrives_as_a_v1_journal_frame():
     a, b, conv = await database_sync_to_async(_setup_direct)()
     sock = await _open(conv.id, a)
     assert sock.connected
+    await _subscribed(sock)
     await database_sync_to_async(services.post_message)(
         conversation=conv, sender=b, body="hi"
     )
@@ -202,7 +215,7 @@ async def test_routing_resolves_the_real_path_to_the_consumer():
 @pytest.mark.django_db(transaction=True)
 async def test_send_frame_persists_and_fans_back():
     a, b, conv = await database_sync_to_async(_setup_direct)()
-    sock = await _open(conv.id, a)
+    sock = await _subscribed(await _open(conv.id, a))
     await sock.send("send", {"body": "from socket", "client_msg_id": "c-1"})
     frame = await sock.expect(wire.LIVE, timeout=3)
     assert frame.payload["body"] == "from socket"
