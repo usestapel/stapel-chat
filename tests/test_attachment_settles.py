@@ -36,11 +36,19 @@ from stapel_chat.attachments import (
 )
 
 from .siblings import requires
-from .test_cdn_seam import _client, _send_voice, real_cdn  # noqa: F401
+from .test_cdn_seam import _client, _send_voice as _send_voice_in_a_transaction, real_cdn  # noqa: F401
 
 requires_cdn = requires("stapel_cdn", "stapel-cdn")
 
 pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def _commit(django_capture_on_commit_callbacks):
+    """stapel-cdn >= 0.33.1 queues the audio pass ON COMMIT, after the upload's
+    sibling-group lock releases. The test's wrapping transaction never
+    commits, so the commit is run by hand where the upload happens."""
+    return lambda: django_capture_on_commit_callbacks(execute=True)
 
 #: The shipped defaults, named so the test does not pass on a coincidence.
 CACHE_S = 60
@@ -142,11 +150,12 @@ def _only_attachment(client, conv):
 
 @requires_cdn
 def test_a_voice_note_sent_before_its_worker_ran_settles_on_read(
-    real_cdn, cache_clock, held_worker, user, other_user  # noqa: F811
+    real_cdn, cache_clock, held_worker, _commit, user, other_user  # noqa: F811
 ):
     real_cdn.STAPEL_CHAT = {"ATTACHMENT_URL_CACHE_S": CACHE_S}
 
-    conv, sent = _send_voice(user, other_user)
+    with _commit():
+        conv, sent = _send_voice_in_a_transaction(user, other_user)
     [at_send] = sent["attachments"]
     assert at_send["duration_ms"] is None
     assert at_send["meta_reason"] == "not_generated"
@@ -168,7 +177,7 @@ def test_a_voice_note_sent_before_its_worker_ran_settles_on_read(
 
 @requires_cdn
 def test_the_realtime_frame_settles_too(
-    real_cdn, cache_clock, held_worker, user, other_user  # noqa: F811
+    real_cdn, cache_clock, held_worker, _commit, user, other_user  # noqa: F811
 ):
     """The journal frame and the socket replay resolve through
     ``resolve_message``; a frame built after the worker carries the result."""
@@ -177,7 +186,8 @@ def test_the_realtime_frame_settles_too(
     from stapel_chat.realtime import message_payload
 
     real_cdn.STAPEL_CHAT = {"ATTACHMENT_URL_CACHE_S": CACHE_S}
-    conv, sent = _send_voice(user, other_user)
+    with _commit():
+        conv, sent = _send_voice_in_a_transaction(user, other_user)
     msg = Message.objects.get(pk=sent["id"])
     [pending] = message_payload(msg, conv, attachments=resolve_message(msg))["attachments"]
     assert pending["meta_reason"] == "not_generated"
@@ -192,13 +202,14 @@ def test_the_realtime_frame_settles_too(
 
 @requires_cdn
 def test_readers_inside_the_pending_window_share_one_describe(
-    real_cdn, cache_clock, held_worker, describe_calls, user, other_user  # noqa: F811
+    real_cdn, cache_clock, held_worker, describe_calls, _commit, user, other_user  # noqa: F811
 ):
     """The load stays bounded while the CDN works: a burst of reads of a
     pending voice note costs one describe per window, not one per read; the
     first read after the window describes it again."""
     real_cdn.STAPEL_CHAT = {"ATTACHMENT_URL_CACHE_S": CACHE_S}
-    conv, _sent = _send_voice(user, other_user)
+    with _commit():
+        conv, _sent = _send_voice_in_a_transaction(user, other_user)
     ref = _only_attachment(_client(user), conv)["key"]
 
     def asked():
@@ -218,11 +229,12 @@ def test_readers_inside_the_pending_window_share_one_describe(
 
 @requires_cdn
 def test_a_settled_snapshot_is_still_cached(
-    real_cdn, cache_clock, held_worker, describe_calls, user, other_user  # noqa: F811
+    real_cdn, cache_clock, held_worker, describe_calls, _commit, user, other_user  # noqa: F811
 ):
     """Once the CDN is done, reads within the TTL make no describe call."""
     real_cdn.STAPEL_CHAT = {"ATTACHMENT_URL_CACHE_S": CACHE_S}
-    conv, _sent = _send_voice(user, other_user)
+    with _commit():
+        conv, _sent = _send_voice_in_a_transaction(user, other_user)
     _run_worker(held_worker)
     _past_the_pending_window(cache_clock)
 
