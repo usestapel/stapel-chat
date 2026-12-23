@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.19.0] — 2026-12-23
 
 Direct-message notifications, a rule for who may write to whom, a screen link
 on every chat notification, and blocks closing the rest of an existing direct
