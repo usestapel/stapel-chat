@@ -152,6 +152,16 @@
     "owner": "stapel_chat"
   },
   {
+    "code": "error.400.chat_too_many_participants",
+    "status": 400,
+    "params": [
+      "max"
+    ],
+    "remediation": "fix_input",
+    "en": "A group may be created with at most {max} other people",
+    "owner": "stapel_chat"
+  },
+  {
     "code": "error.400.chat_unknown_activity_state",
     "status": 400,
     "params": [],

@@ -29,6 +29,7 @@ from django.db.models import (
     DateTimeField,
     Exists,
     IntegerField,
+    Max,
     OuterRef,
     Q,
     Subquery,
@@ -39,6 +40,14 @@ from django.utils import timezone
 from stapel_core.comm import mutate_and_emit
 
 from . import realtime
+from .authorize import (
+    ACTION_ADD,
+    ACTION_OPEN,
+    ACTION_SEND,
+    DirectContext,
+    max_group_participants,
+    may_reach,
+)
 from .activity import resolve_activity
 from .attachments import prepare_attachments
 # Re-exported deliberately: every caller catches this module's refusals as
@@ -143,6 +152,14 @@ class IncompleteSubject(ChatError):
     """Half a subject — a type without a key, or a key without a type."""
 
 
+class TooManyParticipants(ChatError):
+    """More people than one request may put into a group (400)."""
+
+    def __init__(self, limit: int):
+        super().__init__(f"at most {limit} participants per group request")
+        self.limit = limit
+
+
 class NotScopeMember(ChatError):
     """The caller may not read this room (403, the module's one membership
     key — the same answer a non-participant gets).
@@ -245,6 +262,10 @@ def create_direct(
     lookup has already failed to find a thread. A pair with an existing thread
     costs no block call at all — which also means an outage in the block store
     can never stand between somebody and their own correspondence.
+
+    The create branch also asks ``DIRECT_MESSAGE_AUTHORIZER``
+    (:mod:`stapel_chat.authorize`) and checks that the other user exists. All
+    three refusals are the same :class:`SendRefused`.
     """
     subject_type = (subject_type or "").strip()
     subject_key = (subject_key or "").strip()
@@ -256,6 +277,12 @@ def create_direct(
             )
         resolve_subject_type(subject_type)
 
+    # One person is one key, however the caller spelled the id.
+    other_pk = _user_pk(other_user_id)
+    if other_pk == owner.pk:
+        raise SendRefused()
+    if other_pk is not None:
+        other_user_id = other_pk
     key = _direct_key(scope_key, owner.pk, other_user_id, subject_type, subject_key)
     existing = Conversation.objects.filter(
         kind=ConversationKind.DIRECT, direct_key=key
@@ -266,7 +293,14 @@ def create_direct(
         # already said. See the docstring: this branch is the point of 0.6.1
         # as much as the refusal below is.
         return existing
-    _refuse_if_pair_blocked(owner.pk, other_user_id)
+    _refuse_unreachable_target(
+        owner,
+        other_pk,
+        DirectContext(
+            action=ACTION_OPEN, scope_key=scope_key,
+            subject_type=subject_type, subject_key=subject_key,
+        ),
+    )
     try:
         with mutate_and_emit() as emit:
             conv = Conversation.objects.create(
@@ -304,7 +338,14 @@ def create_group(
 ) -> Conversation:
     """Create a group thread with ``owner`` plus ``participant_ids`` (deduped).
     Group threads are never deduplicated — each call is a new conversation, so
-    the subject here is a label rather than half of an identity."""
+    the subject here is a label rather than half of an identity.
+
+    Putting somebody into a group reaches them as a direct thread does, so
+    ``DIRECT_MESSAGE_AUTHORIZER`` is asked about each member. One refused, or
+    one who does not exist, refuses the whole group with the same
+    :class:`SendRefused`, and nothing is created. More people than
+    ``MAX_GROUP_PARTICIPANTS`` is :class:`TooManyParticipants`, before any of
+    them is looked up."""
     subject_type = (subject_type or "").strip()
     subject_key = (subject_key or "").strip()
     if subject_type or subject_key:
@@ -313,6 +354,14 @@ def create_group(
                 "a subject needs both subject_type and subject_key"
             )
         resolve_subject_type(subject_type)
+    members = _reachable_members(
+        owner,
+        participant_ids or [],
+        DirectContext(
+            action=ACTION_ADD, scope_key=scope_key,
+            subject_type=subject_type, subject_key=subject_key,
+        ),
+    )
     with mutate_and_emit() as emit:
         conv = Conversation.objects.create(
             kind=ConversationKind.GROUP,
@@ -320,7 +369,10 @@ def create_group(
             subject_type=subject_type,
             subject_key=subject_key,
         )
-        _add_members(conv, owner, participant_ids or [])
+        ConversationParticipant.objects.bulk_create(
+            ConversationParticipant(conversation=conv, user_id=pk)
+            for pk in (owner.pk, *members)
+        )
         _emit_created(emit, conv, creator=owner)
     return conv
 
@@ -770,15 +822,34 @@ def _emit_created(emit, conv: Conversation, creator=None) -> None:
     )
 
 
-def _add_members(conv: Conversation, owner, participant_ids) -> None:
-    rows = [ConversationParticipant(conversation=conv, user=owner)]
-    seen = {str(owner.pk)}
+def _reachable_members(owner, participant_ids, context: DirectContext) -> list:
+    """The pks of ``participant_ids`` without ``owner`` and repeats, or
+    :class:`SendRefused` when one is unknown or refused by the authorizer.
+
+    Everybody is looked up and asked about before anybody is refused, as in
+    :func:`_refuse_unreachable_target`.
+    """
+    from django.contrib.auth import get_user_model
+
+    # Keyed by the pk, or by the raw text of what is not one.
+    named = {}
     for uid in participant_ids:
-        if str(uid) in seen:
-            continue
-        seen.add(str(uid))
-        rows.append(ConversationParticipant(conversation=conv, user_id=uid))
-    ConversationParticipant.objects.bulk_create(rows, ignore_conflicts=True)
+        pk = _user_pk(uid)
+        named.setdefault(str(uid) if pk is None else pk, pk)
+    named.pop(owner.pk, None)
+    limit = max_group_participants()
+    if len(named) > limit:
+        raise TooManyParticipants(limit)
+    pks = list(named.values())
+    if None in pks:
+        raise SendRefused()
+    if not pks:
+        return []
+    known = get_user_model().objects.filter(pk__in=pks).count()
+    allowed = [may_reach(owner, pk, context) for pk in pks]
+    if known != len(pks) or not all(allowed):
+        raise SendRefused()
+    return pks
 
 
 # ── Sending ─────────────────────────────────────────────────────────────
@@ -824,7 +895,7 @@ def post_message(
         # Every authored write, whichever door it came through (REST, the
         # socket, a sibling service): the room's access policy decides.
         require_can_post(conversation, sender)
-    _refuse_if_blocked(conversation, sender)
+    _refuse_direct_write(conversation, sender)
     client_msg_id = (client_msg_id or "").strip()[:64]
     if client_msg_id:
         existing = _idempotent_twin(conversation, sender, kind, client_msg_id)
@@ -916,10 +987,25 @@ def post_system_message(
     )
 
 
-def _refuse_if_pair_blocked(user_a, user_b) -> None:
-    """Refuse to OPEN a direct thread between two people a block separates.
+def _user_pk(value):
+    """``value`` as a user pk, or ``None`` when it cannot be one."""
+    from django.contrib.auth import get_user_model
 
-    The creation half of the same rule ``_refuse_if_blocked`` states for the
+    try:
+        return get_user_model()._meta.pk.to_python(value)
+    except (ValidationError, ValueError, TypeError):
+        return None
+
+
+def _refuse_unreachable_target(owner, target_pk, context: DirectContext) -> None:
+    """Refuse to OPEN a direct thread with somebody who does not exist, whom a
+    block separates from ``owner``, or whom the authorizer does not allow.
+
+    Every question is asked before any is answered, so neither the refusal nor
+    its cost says which one it was. An id that is not even well-formed skips
+    the questions: its shape is no secret to the caller who wrote it.
+
+    The creation half of the same rule ``_refuse_direct_write`` states for the
     send path, and it obeys the same three: the refusal is
     :class:`SendRefused` — the very same exception and error key a refused
     send raises, so the two doors are not distinguishable from outside — it
@@ -929,13 +1015,21 @@ def _refuse_if_pair_blocked(user_a, user_b) -> None:
     Only ever called where a thread is about to be **created**. Returning one
     that already exists does not come through here, deliberately.
     """
-    pair = (str(user_a), str(user_b))
-    if frozenset(pair) in blocked_pairs([pair]):
+    from django.contrib.auth import get_user_model
+
+    if target_pk is None:
+        raise SendRefused()
+    exists = get_user_model().objects.filter(pk=target_pk).exists()
+    pair = (str(owner.pk), str(target_pk))
+    blocked = frozenset(pair) in blocked_pairs([pair])
+    allowed = may_reach(owner, target_pk, context)
+    if blocked or not (exists and allowed):
         raise SendRefused()
 
 
-def _refuse_if_blocked(conv: Conversation, sender) -> None:
-    """Refuse a send that a block stands in the way of.
+def _refuse_direct_write(conv: Conversation, sender) -> None:
+    """Refuse a send or an edit that a block, or the deployment's
+    ``DIRECT_MESSAGE_AUTHORIZER``, stands in the way of.
 
     Enforced here, in the service, rather than in a view — because the socket
     is the canonical send path since 0.3.0 and a check that lived only in REST
@@ -969,6 +1063,48 @@ def _refuse_if_blocked(conv: Conversation, sender) -> None:
     for a, b in pairs:
         if frozenset((a, b)) in hits:
             raise SendRefused()
+    context = DirectContext(
+        action=ACTION_SEND, scope_key=conv.scope_key,
+        conversation_id=str(conv.pk),
+        subject_type=conv.subject_type, subject_key=conv.subject_key,
+    )
+    if not all(may_reach(sender, other, context) for other in others):
+        raise SendRefused()
+
+
+def _blocked_or_unknown(pairs) -> set:
+    """:func:`blocked_pairs` for ephemeral signals: when the block store cannot
+    answer, every pair counts as blocked. Nothing is owed for a withheld
+    typing or presence signal, so there is no 503 to raise."""
+    try:
+        return blocked_pairs(pairs)
+    except BlockCheckUnavailable:
+        return {frozenset((str(a), str(b))) for a, b in pairs}
+
+
+def _direct_counterparts(conversation_ids, user_id) -> dict:
+    """``{conversation id: the other user's id}`` for the direct threads among
+    ``conversation_ids``."""
+    rows = (
+        ConversationParticipant.objects.filter(
+            conversation_id__in=list(conversation_ids),
+            conversation__kind=ConversationKind.DIRECT,
+        )
+        .exclude(user_id=user_id)
+        .values_list("conversation_id", "user_id")
+    )
+    return {cid: str(uid) for cid, uid in rows}
+
+
+def _blocked_direct_threads(conversation_ids, user_id) -> set:
+    """The direct threads among ``conversation_ids`` whose two people are
+    separated by a block, in one provider call."""
+    others = _direct_counterparts(conversation_ids, user_id)
+    hits = _blocked_or_unknown([(str(user_id), other) for other in others.values()])
+    return {
+        cid for cid, other in others.items()
+        if frozenset((str(user_id), other)) in hits
+    }
 
 
 def _participant_ids(conv: Conversation) -> list:
@@ -1418,6 +1554,8 @@ def edit_message(*, message: Message, editor, body: str) -> Message:
     if message.sender_id is None or str(message.sender_id) != str(editor.pk):
         raise NotAuthor("only the author may edit a message")
     require_can_post(message.conversation, editor)
+    # New text in a direct thread is a delivery, so the send block applies.
+    _refuse_direct_write(message.conversation, editor)
     window = int(chat_settings.EDIT_WINDOW_S or 0)
     if window > 0:
         age = (timezone.now() - message.created_at).total_seconds()
@@ -1580,6 +1718,8 @@ def announce_activity(*, conversation: Conversation, user, state: str) -> dict:
     :class:`~stapel_chat.activity.UnknownActivityState`.
     """
     resolved = resolve_activity(state)
+    if _blocked_direct_threads([conversation.pk], user.pk):
+        return resolved
     realtime.broadcast_activity(
         conversation.pk, user.pk, resolved["state"], resolved["ttl_s"]
     )
@@ -1590,37 +1730,65 @@ def announce_activity(*, conversation: Conversation, user, state: str) -> dict:
 
 
 def mark_read(*, conversation: Conversation, user, upto_seq: int) -> bool:
-    """Advance ``user``'s read marker to ``upto_seq`` (never backwards).
+    """Advance ``user``'s read marker to ``upto_seq``; a lower number is ignored.
 
     Returns True if the marker moved — and, when it did, fans out a
     ``chat.read`` receipt. The receipt is a Signal, not an event: the durable
     truth is the participant row, which every conversation response already
     carries, so a subscriber who was away reads the marker instead of being
     owed a replay of it.
+
+    The marker stops at the thread's ``last_seq``, and a receipt never crosses
+    a block in a direct thread (:func:`_advance_marker`).
     """
-    moved = ConversationParticipant.objects.filter(
-        conversation=conversation, user=user, last_read_seq__lt=upto_seq
-    ).update(last_read_seq=upto_seq)
-    if moved:
-        realtime.broadcast_read(conversation, user.pk, upto_seq)
+    return _advance_marker(
+        conversation, user, upto_seq, "last_read_seq", realtime.broadcast_read
+    )
+
+
+def _advance_marker(conversation, user, upto_seq, field, broadcast) -> bool:
+    """Move one of the caller's markers forward, and tell the thread.
+
+    Clamped to the conversation's ``last_seq``, read from the row: a client
+    names the number, and one past the end would cover messages nobody has
+    written yet. Between a blocked pair the row still moves (it drives the
+    caller's own unread count) and the receipt is withheld, also while the
+    block store cannot answer.
+    """
+    last_seq = (
+        Conversation.objects.filter(pk=conversation.pk)
+        .values_list("last_seq", flat=True)
+        .first()
+    )
+    upto = min(int(upto_seq), last_seq or 0)
+    row = ConversationParticipant.objects.filter(conversation=conversation, user=user)
+    moved = row.filter(**{f"{field}__lt": upto}).update(**{field: upto})
+    if not moved and row.filter(**{f"{field}__gt": last_seq or 0}).exists():
+        # Stored before markers were bounded. The lock keeps a message being
+        # written now, and its marker, from looking like one of those.
+        with transaction.atomic():
+            end = _lock_conversation(conversation.pk).last_seq
+            return bool(row.filter(**{f"{field}__gt": end}).update(**{field: upto}))
+    if moved and not _blocked_direct_threads([conversation.pk], user.pk):
+        broadcast(conversation, user.pk, upto)
     return bool(moved)
 
 
 def mark_delivered(*, conversation: Conversation, user, upto_seq: int) -> bool:
-    """Advance ``user``'s **delivery** marker (never backwards).
+    """Advance ``user``'s **delivery** marker; a lower number is ignored.
 
     Delivered is a weaker fact than read and a real one: the recipient's
     client holds the message, nobody has looked at it. Keeping the two apart
     is what lets a UI draw one tick and two, and it is the client — not the
     server — that knows the difference, which is why this is an explicit call
     rather than something inferred from a socket being open.
+
+    Bounded and withheld exactly as :func:`mark_read` is.
     """
-    moved = ConversationParticipant.objects.filter(
-        conversation=conversation, user=user, last_delivered_seq__lt=upto_seq
-    ).update(last_delivered_seq=upto_seq)
-    if moved:
-        realtime.broadcast_delivered(conversation, user.pk, upto_seq)
-    return bool(moved)
+    return _advance_marker(
+        conversation, user, upto_seq, "last_delivered_seq",
+        realtime.broadcast_delivered,
+    )
 
 
 def unread_count(*, conversation: Conversation, participant: ConversationParticipant) -> int:
@@ -2512,16 +2680,58 @@ def presence_for(conversations, viewer=None) -> dict:
     an empty map, and the DTO then ships the offline default that every caller
     already renders (:mod:`stapel_chat.presence`). Omitting the argument keeps
     the unfiltered read for server-side callers; every HTTP path passes one.
-    """
-    from .presence import readable_by, snapshot
 
-    if viewer is not None and not readable_by(viewer):
-        return {}
+    Somebody a block separates from the viewer in a direct thread on this page
+    is answered offline, also while the block store cannot answer. A block that
+    IS known adds ``seen_through``, ``{conversation id: the seq of their own
+    last message there}``: what their markers in that thread show instead
+    (``views.conversation_to_dto``). An outage adds nothing, or every direct
+    thread's receipts would jump back with it.
+    """
+    from .presence import UNKNOWN, readable_by, snapshot
 
     user_ids = {
         str(p.user_id) for c in conversations for p in c.participants.all()
     }
-    return snapshot(user_ids)
+    withheld: set = set()
+    blocked: set = set()
+    if viewer is not None:
+        me = str(viewer.pk)
+        others = {
+            str(p.user_id)
+            for c in conversations if c.kind == ConversationKind.DIRECT
+            for p in c.participants.all() if str(p.user_id) != me
+        }
+        pairs = [(me, other) for other in others]
+        try:
+            hits = blocked_pairs(pairs)
+            blocked = {other for other in others if frozenset((me, other)) in hits}
+            withheld = blocked
+        except BlockCheckUnavailable:
+            withheld = others
+    out = {}
+    if viewer is None or readable_by(viewer):
+        out = snapshot(user_ids - withheld)
+    out.update({uid: dict(UNKNOWN) for uid in withheld})
+    if blocked:
+        threads = {
+            (c.pk, str(p.user_id)): 0
+            for c in conversations if c.kind == ConversationKind.DIRECT
+            for p in c.participants.all() if str(p.user_id) in blocked
+        }
+        # Deleted and hidden messages count: writing them was still seeing.
+        spoke = (
+            Message.objects.filter(
+                conversation__in={cid for cid, _ in threads}, sender__in=blocked
+            )
+            .order_by()
+            .values_list("conversation", "sender")
+            .annotate(last=Max("seq"))
+        )
+        threads.update({(cid, str(uid)): last for cid, uid, last in spoke})
+        for (cid, uid), last in threads.items():
+            out[uid].setdefault("seen_through", {})[cid] = last
+    return out
 
 
 def _card_viewer_id(viewer):

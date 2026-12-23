@@ -298,9 +298,11 @@ class ConversationParticipant(models.Model):
     ``last_delivered_seq`` is the newest message their *client* acknowledged
     receiving. Delivered and read are two different facts — a phone with the
     app in the background has the message, and nobody has looked at it — and a
-    UI that draws one tick and two ticks needs both. Both markers only ever
-    move forward, and both are readable over REST, which is what lets the
-    live receipt travel as an ephemeral Signal instead of a durable event.
+    UI that draws one tick and two ticks needs both. Both are readable over
+    REST, which is what lets the live receipt travel as an ephemeral Signal
+    instead of a durable event. What REST shows is not guaranteed to be
+    monotonic (a block, a repaired marker, an erased last message): clients
+    MUST keep the highest value they have seen.
 
     ``left_at`` is when this participant LEFT the thread, and ``null`` for
     everyone who is still in it. Leaving **hides** — the row stays, the

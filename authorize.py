@@ -1,0 +1,117 @@
+"""Who may reach whom — the ``DIRECT_MESSAGE_AUTHORIZER`` seam.
+
+A dotted path to a plain function ``(initiator, target_id, context) -> bool``,
+asked before a direct thread is opened, before anything is written into one (a
+message or an edit), and for each person somebody puts into a group. The default, :func:`allow_any`, lets any signed-in user write to any
+other: a marketplace or an internal directory may want that, a deployment
+where a user id is public usually does not.
+
+**Fail-closed.** Only ``True`` itself allows. An authorizer that raises, cannot
+be imported, or answers with anything else (nothing, a string, a coroutine)
+refuses. The refusal is ``services.SendRefused``, the same one a
+block gives, and a target that does not exist gives it too: a caller cannot
+tell the three apart.
+
+The initiator is whoever acts now, so in an existing thread the pair is asked
+in both directions. A policy about FIRST contact ("only a buyer may open")
+answers ``True`` for :data:`ACTION_SEND`.
+"""
+from __future__ import annotations
+
+import inspect
+import logging
+from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
+
+#: A new direct thread is about to be created.
+ACTION_OPEN = "open"
+#: A message or an edit is about to be written into an existing one.
+ACTION_SEND = "send"
+#: The target is about to be put into a new group, with everybody else named.
+ACTION_ADD = "add"
+
+
+@dataclass(frozen=True)
+class DirectContext:
+    """What the authorizer is told beside the two people.
+
+    ``conversation_id`` is ``None`` for everything but :data:`ACTION_SEND`.
+    """
+
+    action: str
+    scope_key: str = ""
+    conversation_id: str | None = None
+    subject_type: str = ""
+    subject_key: str = ""
+
+
+def allow_any(initiator, target_id: str, context: DirectContext) -> bool:
+    """Everybody may write to everybody (the default)."""
+    return True
+
+
+def may_reach(initiator, target_id, context: DirectContext) -> bool:
+    """The configured authorizer's answer; ``False`` for every uncertainty.
+
+    ``target_id`` may name nobody: existence is the caller's check, made
+    whatever the answer here is.
+    """
+    from .conf import chat_settings
+
+    try:
+        answer = chat_settings.DIRECT_MESSAGE_AUTHORIZER(
+            initiator, str(target_id), context
+        )
+        if inspect.iscoroutine(answer):
+            answer.close()
+        if not isinstance(answer, bool):
+            raise TypeError(f"expected a bool, got {type(answer).__name__}")
+        return answer
+    except Exception:  # noqa: BLE001 — no verdict is not a yes
+        logger.warning(
+            "stapel_chat: DIRECT_MESSAGE_AUTHORIZER gave no verdict; refusing",
+            exc_info=True,
+        )
+        return False
+
+
+def valid_cap(value) -> bool:
+    """Whether ``value`` is a usable ``MAX_GROUP_PARTICIPANTS``."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def max_group_participants() -> int:
+    """People one request may put into a group; the default for a setting that
+    is no such number (``stapel_chat.E025`` at boot)."""
+    from .conf import DEFAULTS, chat_settings
+
+    value = chat_settings.MAX_GROUP_PARTICIPANTS
+    return value if valid_cap(value) else DEFAULTS["MAX_GROUP_PARTICIPANTS"]
+
+
+def problem_with(authorizer) -> str:
+    """Why ``authorizer`` can never answer ``True`` or ``False``; "" when
+    nothing visible stops it."""
+    if not callable(authorizer):
+        return "it is not a callable"
+    if inspect.isclass(authorizer):
+        return "it is a class, and calling it answers with an instance"
+    if inspect.iscoroutinefunction(authorizer) or inspect.iscoroutinefunction(
+        getattr(type(authorizer), "__call__", None)
+    ):
+        return "it is a coroutine function, and nothing awaits it"
+    return ""
+
+
+__all__ = [
+    "ACTION_ADD",
+    "ACTION_OPEN",
+    "ACTION_SEND",
+    "DirectContext",
+    "allow_any",
+    "max_group_participants",
+    "may_reach",
+    "problem_with",
+    "valid_cap",
+]

@@ -52,6 +52,7 @@ guests is unaffected — the field the test reads does not exist there.
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import timedelta
 
 logger = logging.getLogger(__name__)
@@ -264,6 +265,118 @@ def touch(user_id) -> bool:
     )
 
 
+# ── who has this thread on screen ────────────────────────────────────────
+#
+# A short lease per (user, conversation, socket), set by the client's
+# ``viewing`` frame and by nothing else: a subscribed socket is a tab somewhere,
+# not a person looking at it. It only ever withholds a push, so every doubt —
+# no lease, a lapsed one, a cache that is down or private to one process —
+# answers "not viewing".
+
+#: Cache namespace shared by every process and service of the fleet.
+VIEWING_NAMESPACE = "stapel_chat_viewing"
+
+#: Cache backends one process cannot share with another, matched on the
+#: backend's module (as stapel-core's alert throttle does).
+_UNSHARED_BACKENDS = ("locmem", "dummy")
+
+
+def _epoch() -> float:
+    import time
+
+    return time.time()
+
+
+def _viewing_cache():
+    """The fleet-shared cache, or ``None`` when there is none to share."""
+    from stapel_core.core.fleet_cache import fleet_cache
+
+    cache = fleet_cache(namespace=VIEWING_NAMESPACE, what="chat viewing lease")
+    backend = type(cache).__module__.lower()
+    return None if any(name in backend for name in _UNSHARED_BACKENDS) else cache
+
+
+def viewing_cache_is_shared() -> bool:
+    return _viewing_cache() is not None
+
+
+def valid_lease(value) -> bool:
+    """Whether ``value`` is a number of seconds; anything else is
+    ``stapel_chat.E024`` at boot and the default at run time."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def viewing_lease_s() -> int:
+    """Seconds one ``viewing`` signal counts here; 0 when it changes nothing
+    (no direct push, suppression set off, or no shared cache)."""
+    from .conf import DEFAULTS, chat_settings
+    from .notify import direct_message_push_enabled
+
+    lease = chat_settings.VIEWING_LEASE_S
+    if not valid_lease(lease):
+        lease = DEFAULTS["VIEWING_LEASE_S"]
+    if not lease or not direct_message_push_enabled() or not viewing_cache_is_shared():
+        return 0
+    return lease
+
+
+def _viewing_key(user_id, conversation_id) -> str:
+    return f"{user_id}:{uuid.UUID(str(conversation_id))}"
+
+
+def _live_viewers(doc) -> dict:
+    """``{session id: deadline}`` of the leases that have not run out."""
+    now = _epoch()
+    return {sid: until for sid, until in dict(doc or {}).items() if until > now}
+
+
+def start_viewing(user_id, conversation_id, session_id) -> None:
+    """This socket's user has the thread on screen; repeating it renews.
+
+    Never raises: a lease that could not be written costs an extra push.
+    """
+    try:
+        lease = viewing_lease_s()
+        if not lease:
+            return
+        cache, key = _viewing_cache(), _viewing_key(user_id, conversation_id)
+        viewers = _live_viewers(cache.get(key))
+        viewers[str(session_id)] = _epoch() + lease
+        cache.set(key, viewers, timeout=lease)
+    except Exception:  # noqa: BLE001
+        logger.warning("chat: viewing lease not written", exc_info=True)
+
+
+def stop_viewing(user_id, conversation_id, session_id) -> None:
+    """This socket no longer shows the thread. Never raises: a lease that
+    could not be removed runs out by itself."""
+    try:
+        cache = _viewing_cache()
+        if cache is None:
+            return
+        key = _viewing_key(user_id, conversation_id)
+        viewers = _live_viewers(cache.get(key))
+        if viewers.pop(str(session_id), None) is None:
+            return
+        if viewers:
+            cache.set(key, viewers, timeout=max(1, int(max(viewers.values()) - _epoch()) + 1))
+        else:
+            cache.delete(key)
+    except Exception:  # noqa: BLE001
+        logger.warning("chat: viewing lease not cleared", exc_info=True)
+
+
+def is_viewing(user_id, conversation_id) -> bool:
+    """Whether a live lease says this user has the thread on screen.
+
+    Raises when the cache does; the caller decides which way to fail.
+    """
+    if not viewing_lease_s():
+        return False
+    cache = _viewing_cache()
+    return bool(_live_viewers(cache.get(_viewing_key(user_id, conversation_id))))
+
+
 # ── fan-out ──────────────────────────────────────────────────────────────
 
 
@@ -319,6 +432,10 @@ def announce(user_id, *, online: bool, last_seen_at=None, online_until=None) -> 
             conversation_ids = [
                 cid for cid in conversation_ids if str(cid) not in listening
             ]
+    from .services import _blocked_direct_threads
+
+    blocked = _blocked_direct_threads(conversation_ids, user_id)
+    conversation_ids = [cid for cid in conversation_ids if cid not in blocked]
     for conversation_id in conversation_ids:
         broadcast_presence(
             conversation_id,
@@ -336,9 +453,15 @@ __all__ = [
     "for_user",
     "is_account",
     "is_online",
+    "is_viewing",
     "on_connect",
     "on_disconnect",
     "readable_by",
     "snapshot",
+    "start_viewing",
+    "stop_viewing",
     "touch",
+    "valid_lease",
+    "viewing_cache_is_shared",
+    "viewing_lease_s",
 ]

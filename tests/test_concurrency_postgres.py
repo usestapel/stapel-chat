@@ -159,3 +159,33 @@ def test_journal_positions_stay_unique_under_hide_unhide_and_sends(actors):
     # Every position handed out is a message's seq or some revision of one:
     # positions are never shared, and the counter never runs behind a row.
     assert max(seqs) <= room.last_seq
+
+
+def test_concurrent_resends_with_one_key_are_one_message_and_one_push(
+    actors, settings, monkeypatch
+):
+    sent = []
+    monkeypatch.setattr(
+        "stapel_core.notifications.publish.request_notification",
+        lambda *a, **kw: sent.append(kw["dedup_key"]) or True,
+    )
+    settings.STAPEL_CHAT = {
+        **settings.STAPEL_CHAT,
+        "DIRECT_MESSAGE_PUSH": True,
+        "NOTIFICATION_TYPES": {"direct_message": "chat_direct_message"},
+    }
+    conv = services.create_direct(
+        owner=actors["author"], other_user_id=actors["member"].pk
+    )
+    for n in range(ROUNDS):
+        sent.clear()
+        results = _race(*[
+            (lambda: services.post_message(
+                conversation=conv, sender=actors["author"], body="hi",
+                client_msg_id=f"k-{n}"))
+            for _ in range(4)
+        ])
+        assert [e for _, e in results if e is not None] == []
+        assert len({m.pk for m, _ in results}) == 1
+        assert Message.objects.filter(conversation=conv, client_msg_id=f"k-{n}").count() == 1
+        assert len(sent) == 1

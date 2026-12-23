@@ -2,7 +2,7 @@
 
 Conversations and messaging over WebSocket: direct (1:1, idempotent by participant pair), group and support threads on one model; realtime send/edit/delete with a monotonic per-conversation seq for order and a separate revision sequence for resume, so an edit or a deletion made while a client was offline reaches it on reconnect; deletion is a tombstone the id keeps arriving under, so client caches and offline databases learn what to purge; attachments carry the render metadata a bubble needs on first paint (aspect, byte size, a 16px base64 thumbnail, voice duration and waveform, document mime and extension) behind an OPEN type registry; typing and activity states, read and delivery receipts as ephemeral signals; a live inbox stream so the conversation list does not poll either; anchor-paginated history and lists; leaving a thread, which hides it for the person who left and takes nothing away from anybody else (their messages, the other party's copy and their own history by id all stay), un-hides on the next message written there, and is undoable (the left threads are listed by ?left=true and put back by POST /conversations/{id}/rejoin, which clears the departure and nothing else); and a support layer (queue, first-come assignment, open/pending/resolved with reopen).
 
-Contract: axes 16 · surface 55 · extension points 9 · operations 23 · error codes 80.
+Contract: axes 20 · surface 55 · extension points 11 · operations 23 · error codes 81.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -23,6 +23,10 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
   Seconds to wait for the block provider before treating the call as failed. Unlike a subject card, a timeout here is never shrugged off.
 - CHAT_KINDS [list, default ["direct", "group", "support"]] — Which conversation types are offered
   The enabled subset of direct (1:1), group and support threads. Drop "support" to run a pure peer-to-peer chat with no operator queue or assignment; drop "group" to allow only 1:1 direct threads. Creating (or, for support, operating on) a kind that is not enabled is refused. Values: any non-empty subset of direct, group, support.
+- DIRECT_MESSAGE_AUTHORIZER [enum, default "stapel_chat.authorize.allow_any"] — Who may write to whom
+  Who may open a direct thread with whom, write into one, or add whom to a group. Everybody by default.
+- DIRECT_MESSAGE_PUSH [bool, default false] — Notify on every direct message
+  A 1:1 message notifies the other person unless they have the thread on screen. Needs NOTIFICATION_TYPES["direct_message"]. Off by default.
 - EDIT_WINDOW_S [enum, default 0] — How long a message stays editable
   Seconds after posting during which the author may still correct their own message. Zero — the default — means there is no deadline. Deleting is unaffected: a message can always be taken back, and taking it back leaves a tombstone rather than a hole.
 - LOCATION_ATTACHMENTS [bool, default false] — Allow sharing a location
@@ -31,6 +35,8 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
   How many files one message may carry.
 - MAX_BODY_LENGTH [enum, default 4000] — Maximum message length
   Hard cap, in characters, on a single text message body. A longer body is rejected before it is stored. Raise it for long-form support replies, lower it for terse chat.
+- MAX_GROUP_PARTICIPANTS [enum, default 50] — Largest group one request creates
+  Other people a group may be created with (50 by default). More is a 400 before anybody is looked up.
 - MAX_PREVIEW_B64_BYTES [enum, default 4096] — Maximum inline preview size
   Ceiling on the tiny preview image that travels inside the message itself (the blur-up thumbnail, the video poster, the voice waveform). Matches the CDN's own budget deliberately — a larger number here would accept what the authority already refused. The cap exists because these are bytes from one user rendered on another user's screen, and they multiply by the number of attachments on the page.
 - MODERATION_TARGET_TYPE [enum, default "chat_message"] — Whether members can report chat messages
@@ -39,6 +45,8 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
   Seconds to wait for a subject type's card_function before rendering the conversation without its card. A header is never worth blocking a thread on.
 - SUBJECT_TYPES [enum, default {}] — What conversations can be about
   The subject types this deployment offers, each naming the batched comm Function that renders one into a card. Ships EMPTY: a generic chat has no subject types, and the obvious one ("listing") belongs to whoever owns listings, not to messaging. A marketplace declares {"listing": {"card_function": "classified.subject_cards"}}. Merge over builtins; None removes.
+- VIEWING_LEASE_S [enum, default 10] — How long "I am looking at this chat" counts
+  Seconds one socket `viewing` frame ("on screen") holds back that person's direct-message notification. 0 = never.
 
 ## Usage surface — call these before writing your own
 This is the answer to "does Stapel already have something for X?". `instead of` names the outside symbol this one displaces.
@@ -73,10 +81,10 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   A person leaving a thread: stamps their participant row left_at, posts the chat.participant.left system line and revokes their live subscription — and leaves every message, every marker and every other participant untouched. Stamping the row by hand skips the line (the other side is never told) and the revoke (their socket keeps receiving a thread that is off their list); deleting the participant row instead takes the history, the read markers and a direct thread's identity away from somebody who asked only for a quieter inbox.
 - mark_delivered — stapel_chat.services.mark_delivered
   instead of: stapel_chat.models.ConversationParticipant.objects.update
-  Advance the DELIVERY marker (never backwards) and fan out its receipt. Delivered is a weaker fact than read and a real one, and only the client knows the difference — which is why it is an explicit call, not something inferred from an open socket.
+  Advance the DELIVERY marker (a lower number is ignored) and fan out its receipt. Delivered is a weaker fact than read and a real one, and only the client knows the difference — which is why it is an explicit call, not something inferred from an open socket.
 - mark_read — stapel_chat.services.mark_read
   instead of: stapel_chat.models.ConversationParticipant.objects.update
-  Advance a read marker to upto_seq and never backwards, and fan out the receipt when it moves. Assigning last_read_seq yourself lets an out-of-order client rewind the marker, resurrect read messages as unread, and tells nobody's screen anything.
+  Advance a read marker to upto_seq (a lower number is ignored), and fan out the receipt when it moves. Assigning last_read_seq yourself lets an out-of-order client rewind the marker, resurrect read messages as unread, and tells nobody's screen anything.
 - moderation_content — stapel_chat.services.moderation_content
   instead of: stapel_chat.models.Message.objects.get
   Read one message's live content for an external moderation module — body, attachment KEYS, author, conversation. Fetched when it is looked at, so a card shows the message as it is now; a deleted or erased message raises MessageNotFound instead of answering with the empty body a tombstone leaves, because a blank card looks exactly like a message that said nothing.
@@ -190,8 +198,12 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   The OPEN activity registry — typing, recording audio, sending video, uploading file, idle — with the same merge semantics. "Choosing a sticker" is a settings line.
 - ATTACHMENT_TYPES [merge_registry]
   The OPEN attachment-type registry — builtins (image, gif, video, audio, file) merged under the setting and then under register_attachment_type(), later wins, None removes. Stickers are the named next type: adding one is a settings line, not a contract change.
+- DIRECT_MESSAGE_AUTHORIZER [dotted_path]
+  (initiator, target_id, context) -> bool; context.action is "open", "send" or "add". Only True allows.
 - MODERATION_TARGET_TYPE [merge_registry]
   The stapel-moderation target type registered for chat messages (chat_message) when that module is installed and no host declared the type first — the host's declaration always wins.
+- PUSH_URL_BUILDER [dotted_path]
+  The route a chat notification opens (data.url). Default /chat/<conversation id>[?message=<id>]; empty = the type's own link.
 - SCOPE_PROVIDER [dotted_path]
   Swap how the opaque scope_key (workspace/org/tenant) is resolved from the request and enforced on querysets — the default is a single global scope; a host may return the active workspace_id so conversations are partitioned per tenant.
 - chat.message [comm_event]
@@ -239,7 +251,7 @@ Paths are relative to `/chat/api/v1/`.
 - POST /support/conversations/{conversation_id}/resolve — chat_api_v1_support_conversations_resolve_create
 - GET /support/queue — chat_api_v1_support_queue_list
 
-## Error codes (80) — the StapelError envelope
+## Error codes (81) — the StapelError envelope
 Render `t(code, params)`; branch UX on the remediation. Localized text lives in docs/errors.<lang>.md, not here.
 - error.400.bad_request [400] fix_input
 - error.400.captcha_invalid [400] retry
@@ -260,6 +272,7 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.400.chat_not_a_room [400] fix_input
 - error.400.chat_not_editable [400] fix_input
 - error.400.chat_not_support [400] fix_input
+- error.400.chat_too_many_participants [400] fix_input {max}
 - error.400.chat_unknown_activity_state [400] fix_input
 - error.400.chat_unknown_attachment_type [400] fix_input
 - error.400.chat_unknown_subject_type [400] fix_input

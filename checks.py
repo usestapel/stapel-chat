@@ -655,6 +655,61 @@ def _access_policy_issues(types: dict) -> list:
     return issues
 
 
+def _block_user_id_issues(name: str, required: bool):
+    """E026 / W013 / W012 — integer user ids and the default block provider;
+    ``None`` when that is not this host. Only what the configuration shows."""
+    from django.db.models import IntegerField
+    from stapel_core.comm import comm_setting
+
+    from . import blocks
+    from .conf import DEFAULTS, chat_settings
+
+    mismatch = blocks.ids_mismatch_reason()
+    transport = str(comm_setting("FUNCTION_TRANSPORT", "inprocess") or "")
+    if not mismatch and (
+        transport == "inprocess"
+        or name != DEFAULTS["BLOCK_FUNCTION"]
+        or not isinstance(blocks._user_pk_field(), IntegerField)
+        or blocks.provider_unreachable_reason()
+    ):
+        return None
+    if "direct" not in chat_settings.CHAT_KINDS:
+        return []
+    own = "Name a provider that takes these ids in STAPEL_CHAT['BLOCK_FUNCTION']"
+    if not mismatch:
+        return [
+            checks.Warning(
+                f"This project's user ids are integers. If {name!r} is served by "
+                "stapel-profiles, which takes UUIDs only, every new direct "
+                "thread and every direct message answers 503.",
+                hint=f"{own}, or set STAPEL_CHAT['BLOCK_ENFORCEMENT'] = 'off' if "
+                     "this deployment has no blocks.",
+                id="stapel_chat.W012",
+            )
+        ]
+    if required:
+        return [
+            checks.Error(
+                "STAPEL_CHAT['BLOCK_ENFORCEMENT'] is 'required' and the block "
+                f"provider {name!r} cannot serve this project: {mismatch}. Every "
+                "new direct thread and every direct message answers 503.",
+                hint=f"{own}, or drop 'required'.",
+                id="stapel_chat.E026",
+            )
+        ]
+    return [
+        checks.Warning(
+            f"Blocks are NOT in effect in this deployment: {mismatch}, so "
+            f"{name!r} is not asked and direct messages are delivered whoever "
+            "has blocked whom.",
+            hint=f"{own}, or declare the choice in "
+                 "STAPEL_CHAT['BLOCK_ENFORCEMENT']: 'required' (refuse to run "
+                 "without blocks) or 'off' (this deployment has none).",
+            id="stapel_chat.W013",
+        )
+    ]
+
+
 @checks.register(checks.Tags.security)
 def check_block_enforcement(app_configs, **kwargs):
     """Say out loud, at every boot, whether blocks are enforced here.
@@ -700,10 +755,34 @@ def check_block_enforcement(app_configs, **kwargs):
             )
         ]
 
+    name = (chat_settings.BLOCK_FUNCTION or "").strip()
+    by_ids = _block_user_id_issues(name, mode == ENFORCEMENT_REQUIRED)
+    if by_ids is not None:
+        return by_ids
+
     reason = provider_unreachable_reason()
     if not reason:
-        return []
-    name = (chat_settings.BLOCK_FUNCTION or "").strip()
+        from stapel_core.comm import comm_setting
+
+        transport = str(comm_setting("FUNCTION_TRANSPORT", "inprocess") or "")
+        if (
+            mode == ENFORCEMENT_REQUIRED
+            or transport in _DECIDABLE_FUNCTION_TRANSPORTS
+            or "direct" not in chat_settings.CHAT_KINDS
+        ):
+            return []
+        return [
+            checks.Warning(
+                "STAPEL_CHAT['BLOCK_ENFORCEMENT'] is 'auto', and over the "
+                f"{transport!r} transport this process cannot tell whether "
+                f"anybody serves {name!r}. If nobody does, every new direct "
+                "thread and every direct message answers 503.",
+                hint="Say which it is: 'required' if a provider is deployed, "
+                     "'off' if this deployment has no blocks (nobody is asked, "
+                     "so nothing can be down).",
+                id="stapel_chat.W011",
+            )
+        ]
     if mode == ENFORCEMENT_REQUIRED:
         return [
             checks.Error(
@@ -773,5 +852,112 @@ def check_attachment_ownership(app_configs, **kwargs):
                  "cdn.ownership) and, over http, route cdn.ownership like "
                  "cdn.describe_many.",
             id="stapel_chat.W006",
+        )
+    ]
+
+
+@checks.register(checks.Tags.compatibility)
+def check_direct_message_push(app_configs, **kwargs):
+    """W008 — the direct-message push is on and can send nothing."""
+    from .conf import chat_settings
+    from .notify import KIND_DIRECT_MESSAGE, notification_type
+
+    if not chat_settings.DIRECT_MESSAGE_PUSH or notification_type(KIND_DIRECT_MESSAGE):
+        return []
+    return [
+        checks.Warning(
+            "STAPEL_CHAT['DIRECT_MESSAGE_PUSH'] is on but "
+            "STAPEL_CHAT['NOTIFICATION_TYPES'] names no 'direct_message' type, "
+            "so no direct-message notification is requested.",
+            hint="Register a type in STAPEL_NOTIFICATIONS['TYPES'] and name it "
+                 "in NOTIFICATION_TYPES['direct_message'].",
+            id="stapel_chat.W008",
+        )
+    ]
+
+
+@checks.register(checks.Tags.security)
+def check_direct_message_authorizer(app_configs, **kwargs):
+    """E023 — nothing can answer who may write to whom, so every direct
+    message is refused. W009 — the push is on and the answer is "everybody"."""
+    from .authorize import allow_any, problem_with
+    from .conf import chat_settings
+
+    try:
+        authorizer = chat_settings.DIRECT_MESSAGE_AUTHORIZER
+        problem = problem_with(authorizer)
+    except Exception as exc:  # noqa: BLE001 — reported, not raised
+        authorizer, problem = None, f"it could not be imported: {exc}"
+    if problem:
+        return [
+            checks.Error(
+                f"STAPEL_CHAT['DIRECT_MESSAGE_AUTHORIZER'] is unusable: {problem}. "
+                "Every new direct thread, direct message and group with somebody "
+                "else in it is refused.",
+                hint="Point it at a plain function (initiator, target_id, context) -> bool, or "
+                     "drop the setting for stapel_chat.authorize.allow_any.",
+                id="stapel_chat.E023",
+            )
+        ]
+    if authorizer is not allow_any or not chat_settings.DIRECT_MESSAGE_PUSH:
+        return []
+    return [
+        checks.Warning(
+            "STAPEL_CHAT['DIRECT_MESSAGE_PUSH'] is on and "
+            "STAPEL_CHAT['DIRECT_MESSAGE_AUTHORIZER'] is the default, so any "
+            "signed-in user can make any other user's phone show a message.",
+            hint="Point DIRECT_MESSAGE_AUTHORIZER at this deployment's rule. "
+                 "Where everybody may write to everybody, silence "
+                 "stapel_chat.W009.",
+            id="stapel_chat.W009",
+        )
+    ]
+
+
+@checks.register(checks.Tags.compatibility)
+def check_viewing_lease(app_configs, **kwargs):
+    """E024 — a lease that is not a number of seconds. W010 — no cache the
+    socket and web processes share, so the push is never held back."""
+    from .conf import chat_settings
+    from .notify import direct_message_push_enabled
+    from .presence import valid_lease, viewing_cache_is_shared
+
+    lease = chat_settings.VIEWING_LEASE_S
+    if not valid_lease(lease):
+        return [
+            checks.Error(
+                "STAPEL_CHAT['VIEWING_LEASE_S'] must be an integer >= 0.",
+                id="stapel_chat.E024",
+            )
+        ]
+    if not lease or not direct_message_push_enabled() or viewing_cache_is_shared():
+        return []
+    return [
+        checks.Warning(
+            "The default cache is private to one process, so the one that "
+            "sends a direct message cannot see that its recipient has the "
+            "thread on screen: they are notified of messages they are reading.",
+            hint="Point CACHES['default'] at a shared backend (Redis), or set "
+                 "STAPEL_CHAT['VIEWING_LEASE_S'] = 0 to say so on purpose.",
+            id="stapel_chat.W010",
+        )
+    ]
+
+
+@checks.register(checks.Tags.compatibility)
+def check_max_group_participants(app_configs, **kwargs):
+    """E025 — a cap that is not a number of people."""
+    from .authorize import valid_cap
+    from .conf import DEFAULTS, chat_settings
+
+    if valid_cap(chat_settings.MAX_GROUP_PARTICIPANTS):
+        return []
+    return [
+        checks.Error(
+            "STAPEL_CHAT['MAX_GROUP_PARTICIPANTS'] must be an integer >= 1; "
+            f"{DEFAULTS['MAX_GROUP_PARTICIPANTS']} applies instead.",
+            hint="To allow no groups at all, leave 'group' out of "
+                 "STAPEL_CHAT['CHAT_KINDS'].",
+            id="stapel_chat.E025",
         )
     ]

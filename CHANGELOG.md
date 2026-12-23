@@ -1,5 +1,137 @@
 # Changelog
 
+## [Unreleased]
+
+Direct-message notifications, a rule for who may write to whom, a screen link
+on every chat notification, and blocks closing the rest of an existing direct
+thread. No migration.
+
+### Upgrade
+
+- **A custom `BLOCK_FUNCTION` that returns `None`, `{}` or `{"blocked": null}`
+  is now an outage**: opening a new direct thread, sending and editing in one
+  answer 503 until it returns the strict shape, `{"blocked": [[a, b], ...]}`
+  with `{"blocked": []}` for nobody. stapel-profiles already returns it.
+- **`BLOCK_ENFORCEMENT` over `nats` or a custom transport**: `auto` cannot see
+  whether a provider exists there, and a missing one is a 503 on every direct
+  message. `manage.py check` now warns (`stapel_chat.W011`) until the host sets
+  `required` (a provider is deployed) or `off` (this deployment has no blocks).
+- **A host that sets `DIRECT_MESSAGE_AUTHORIZER` gets refusals on groups too.**
+  Creating a group asks it once per member (who creates → who is added,
+  `context.action == "add"`), and one refused member refuses the whole request
+  with `error.403.chat_send_refused`. At the default nothing changes.
+- **Creating a group takes at most 50 other people** (`MAX_GROUP_PARTICIPANTS`,
+  capabilities `max_group_participants`): a contract change, there was no limit.
+  More is 400 `error.400.chat_too_many_participants`, with nothing created. A
+  host with larger groups raises the setting. `stapel_chat.E025` for a value
+  that is not an integer >= 1.
+- **Integer user ids with stapel-profiles in the same process.** Before: that
+  provider refuses an id that is not a UUID, and chat answered 503 to every new
+  direct thread and direct message. Now: with `BLOCK_ENFORCEMENT` at `auto`
+  direct messages work and blocks are not in effect, which `manage.py check`
+  (`stapel_chat.W013`) and capabilities (`blocks_enforced: false`) say; with
+  `required` it is a boot error (`stapel_chat.E026`). To have blocks, name your
+  own `BLOCK_FUNCTION`. Where the provider is another service nothing changes
+  but a warning (`stapel_chat.W012`).
+- **Clients MUST keep the highest read and delivery marker they have seen.** A
+  block, a repaired marker or an erased last message can show a lower one.
+
+### Added
+
+- `DIRECT_MESSAGE_PUSH` (default **off**) with
+  `NOTIFICATION_TYPES["direct_message"]`: a message in a direct thread asks for
+  a notification to the other participant, one per person and message (mention
+  and reply win). Capabilities `direct_message_push`; `stapel_chat.W008` for
+  the axis without a type.
+- Socket frame `viewing {"active": bool}`: a client says the thread is on
+  screen, and that person's direct-message notification is held back for
+  `VIEWING_LEASE_S` (default 10; capabilities `viewing_lease_s`, 0 = no
+  effect). Clients repeat it every ~4 s, and must send `active: false` when the
+  thread leaves the screen, the app is hidden or the device locks. That frame,
+  the end of the connection or the lease running out ends it, for that
+  connection only. A client that never sends it always gets the
+  push, and so does everybody where no cache is shared between processes
+  (`stapel_chat.W010`) or the cache is down. `stapel_chat.E024` for a bad
+  value.
+- `DIRECT_MESSAGE_AUTHORIZER` (default: everybody): a function deciding who may
+  open a direct thread with whom, write into one, and put whom into a group
+  (MODULE.md §9a). Only `True` allows; refused as `error.403.chat_send_refused` / `send_refused`.
+  `stapel_chat.E023` when unusable, `stapel_chat.W009` when the push is on
+  with the default.
+- Notification variables `sender_name`, `attachment_type` and
+  `attachment_count` for mentions, replies and direct messages, so a template
+  can word a message that is only attachments (MODULE.md §13 lists all).
+- `push_url` on every chat notification (`data.url` on the device), built by
+  `PUSH_URL_BUILDER`; `object_type` / `object_id` naming the conversation.
+- Enums in the schema, same values on the wire: conversation kind
+  (`ConversationResponse`, `CreateConversationRequest`, capabilities
+  `chat_kinds`), message kind (`MessageResponse`, `LastMessageResponse`),
+  `membership` (`ConversationResponse`, `CreateConversationRequest`) and
+  `ParticipantResponse.role`. `support_status` stays a string.
+
+### Changed
+
+- **Existing `mention`, `reply` and `new_topic` notifications now carry
+  `push_url`**, which stapel-notifications prefers over the type's own `link`.
+  To keep routing by `link`, set `PUSH_URL_BUILDER` to `""` or `None`.
+- With a block provider reachable, these now ask it once each, with
+  `DIRECT_MESSAGE_PUSH` off too: a conversation list page or conversation read
+  that holds a direct thread, a typing signal and a read / delivery marker move
+  in a direct thread, and a socket connect or disconnect that flips presence.
+  Each waits at most `BLOCK_TIMEOUT_S`, and a provider that fails withholds the
+  signal rather than failing the request.
+- Opening a direct thread with, or creating a group containing, a user id that
+  does not exist or is not an id answers 403 `error.403.chat_send_refused`
+  instead of a server error, and creates nothing. Ids are compared as ids: your
+  own in another spelling is the usual 400 `error.400.chat_invalid_direct`.
+- Read and delivery markers stop at the conversation's `last_seq`: a larger
+  `upto_seq` is stored and broadcast as `last_seq`. A larger one stored by an
+  earlier version keeps that person's unread count at 0 until their next read
+  mark, which repairs it; REST shows it as `last_seq` meanwhile.
+
+### Security
+
+- Edits, typing, presence, and read and delivery receipts no longer cross a
+  block in an existing direct thread. An edit is refused as a send is (REST
+  403 / 503, socket `send_refused` / `unavailable`); the other party reads as
+  offline, with both markers frozen at their own last message. Typing, presence
+  and live receipts are also withheld while the block store cannot answer; the
+  REST markers are then the true ones. Blocks apply to direct
+  threads only; group conversations do not consult them.
+- Creating a group no longer tells an existing user id from an unknown one
+  where `DIRECT_MESSAGE_AUTHORIZER` refuses strangers.
+- A client can no longer store or broadcast a read or delivery marker past the
+  end of a thread.
+
+### Known limitations
+
+- A user model with a text primary key holding ids that are not UUIDs is not
+  recognised at boot: with stapel-profiles every direct message there answers
+  503. Such a host names its own `BLOCK_FUNCTION` or sets `off`.
+- Blocks apply to direct threads only; group conversations do not consult them.
+- The last marker shown is not stored, so the value the server shows is not
+  fully monotonic (see Upgrade).
+- A client that dies silently, without `active: false` or a close the server
+  sees, suppresses a direct-message push for at most 10 s (`VIEWING_LEASE_S`)
+  after its last signal. A message sent in that time is not pushed later; it
+  stays unread in the inbox.
+- Several messages in one thread arrive as separate notifications until the
+  notifications library gains a collapse key.
+
+### Tests
+
+- The default `BLOCK_FUNCTION` is tested against stapel-profiles itself, now in
+  the `test` extra.
+- With `STAPEL_TEST_DATABASE_URL` set, a PostgreSQL-only test (marker
+  `postgres`) that skips fails the run, as in stapel-core, and one that is
+  deselected stops it; the CI `postgres` job sets the variable.
+
+### Removed — breaking for anyone calling the command
+
+- `manage.py chat_backfill_cdn_refs`, deprecated in 0.18.0. Use stapel-core's
+  `manage.py cdn_claims_sync --model chat.Message` (same `--limit` and
+  `--dry-run`).
+
 ## [0.18.0] — 2026-12-16
 
 Media claims by construction. **Breaking for deployments** (core floor, one

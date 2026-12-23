@@ -25,20 +25,24 @@ SERVED = {
     "ATTACHMENT_TYPES": "attachment_types",
     "ATTACHMENT_METADATA": "attachment_metadata",
     "MAX_ATTACHMENTS": "max_attachments",
+    "MAX_GROUP_PARTICIPANTS": "max_group_participants",
+    "BLOCK_ENFORCEMENT": "blocks_enforced",
     "MAX_PREVIEW_B64_BYTES": "max_preview_b64_bytes",
     "MAX_BODY_LENGTH": "max_body_length",
     "EDIT_WINDOW_S": "edit_window_s",
     "ACTIVITY_STATES": "activity_states",
     "SUBJECT_TYPES": "subject_types",
     "MODERATION_TARGET_TYPE": "moderation_target_type",
+    "DIRECT_MESSAGE_PUSH": "direct_message_push",
+    "VIEWING_LEASE_S": "viewing_lease_s",
 }
 
 #: Axes a client has no use for: providers, function names and timeouts.
 SERVER_ONLY = {
     "SUBJECT_CARD_TIMEOUT_S": "how long the server waits for a card",
-    "BLOCK_ENFORCEMENT": "a refusal is the same 403 whatever the mode",
     "BLOCK_FUNCTION": "a server-side comm function name",
     "BLOCK_TIMEOUT_S": "how long the server waits for the block store",
+    "DIRECT_MESSAGE_AUTHORIZER": "a server-side dotted path; a refusal is the same 403",
 }
 
 

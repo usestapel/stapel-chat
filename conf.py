@@ -49,6 +49,14 @@ CTO-facing config axes (capability-config.md §16):
   stands, how rarely presence is written, and how many conversation streams
   one transition tells. See ``presence.py``: presence is a fact about the
   OTHER participant's connections, never about the reader's own socket.
+- ``DIRECT_MESSAGE_PUSH`` — whether every message in a direct thread asks for
+  a notification to the other person (``notify.py``). Off by default.
+- ``VIEWING_LEASE_S`` — how long a client's "this thread is on screen" signal
+  holds that notification back.
+- ``DIRECT_MESSAGE_AUTHORIZER`` — who may open a direct thread with whom, write
+  into one, and put whom into a group (``authorize.py``). Everybody, by default.
+- ``MAX_GROUP_PARTICIPANTS`` — how many people one request may put into a group.
+- ``PUSH_URL_BUILDER`` — what route a chat notification opens.
 - ``SUBJECT_TYPES`` — the OPEN subject-type registry (``subjects.py``), EMPTY
   out of the box. Each policy names the ``card_function`` that renders that
   subject. A marketplace declares ``listing`` here; a generic chat declares
@@ -138,7 +146,32 @@ DEFAULTS = {
     # answers your message), `new_topic` (a manager opens a topic; audience
     # from ScopeProvider.topic_audience). "" = that kind is off — the default,
     # so a deployment that registered no such type sends nothing.
-    "NOTIFICATION_TYPES": {"mention": "", "reply": "", "new_topic": ""},
+    "NOTIFICATION_TYPES": {
+        "mention": "", "reply": "", "new_topic": "", "direct_message": "",
+    },
+    # Whether an ordinary message in a DIRECT thread asks for a notification
+    # to the other participant. A "bool" behavior axis, off by default; it
+    # also needs NOTIFICATION_TYPES["direct_message"] (stapel_chat.W008).
+    "DIRECT_MESSAGE_PUSH": False,
+    # Seconds one ``viewing`` frame ("this thread is on my screen") holds back
+    # that person's direct-message notification (an "int" axis). A client
+    # repeats the frame every ~4 s, so one lost frame does not end the lease. It
+    # is also the longest a client that died silently can go on suppressing.
+    # 0 = never suppress.
+    "VIEWING_LEASE_S": 10,
+    # Dotted path to ``f(initiator, target_id, context) -> bool``
+    # (authorize.py): may this person open a direct thread with that one, write
+    # into it, or put them into a group. A plain function; anything but True
+    # refuses.
+    "DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.authorize.allow_any",
+    # People one request may put into a group, the creator aside (an "int"
+    # axis). Counted after repeats are folded and before anybody is looked up
+    # or asked about. Not an integer >= 1 is E025, and this default applies.
+    "MAX_GROUP_PARTICIPANTS": 50,
+    # Dotted path to ``f(*, kind, conversation, message) -> str``: the screen a
+    # chat notification opens, carried as ``push_url``. "" or None = no link:
+    # the notification type's own ``link`` applies.
+    "PUSH_URL_BUILDER": "stapel_chat.notify.default_push_url",
     # OPEN subject-type registry (subjects.py). EMPTY builtins: a messaging
     # engine has no subject types of its own, and the one that would go here
     # (`listing`) belongs to whoever owns listings. Merge over builtins, None
@@ -225,7 +258,10 @@ DEFAULTS = {
     #                them: an unreachable provider is E017 at check time and a
     #                503 at both doors, never an allowed message and never a
     #                thread opened anyway.
-    #   "off"      — deliberately not enforced (W004). A choice on the record.
+    #   "off"      — this deployment has no blocks (W004): nobody is asked, so
+    #                nothing can be down. A choice on the record.
+    # Over nats or a custom transport "auto" cannot tell whether a provider
+    # exists, and a missing one is a 503: W011 asks for one of the other two.
     "BLOCK_ENFORCEMENT": "auto",
     # The comm Function asked, BY NAME — never an import. stapel-profiles owns
     # blocks; `profiles.relationships` takes {"pairs": [[a, b], ...]} and
@@ -243,7 +279,9 @@ DEFAULTS = {
 chat_settings = AppSettings(
     "STAPEL_CHAT",
     defaults=DEFAULTS,
-    import_strings=("SCOPE_PROVIDER",),
+    import_strings=(
+        "SCOPE_PROVIDER", "PUSH_URL_BUILDER", "DIRECT_MESSAGE_AUTHORIZER",
+    ),
 )
 
 __all__ = ["chat_settings", "DEFAULTS"]

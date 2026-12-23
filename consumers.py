@@ -76,6 +76,7 @@ DELETE = "delete"
 READ = "read"
 DELIVERED = "delivered"
 ACTIVITY = "activity"
+VIEWING = "viewing"
 
 #: ``error`` codes this module emits, on top of the substrate's.
 ERROR_EMPTY = "empty"
@@ -375,6 +376,10 @@ def _do_edit(conversation_id, user_id, payload: dict) -> dict | None:
         return {"code": ERROR_DELETED, "message": "this message has been deleted"}
     except services.NotEditable as exc:
         return {"code": ERROR_NOT_EDITABLE, "message": str(exc)}
+    except services.SendRefused:
+        return {"code": ERROR_SEND_REFUSED, "message": "message not sent"}
+    except services.BlockCheckUnavailable:
+        return {"code": ERROR_UNAVAILABLE, "message": "try again shortly"}
     return None
 
 
@@ -403,7 +408,7 @@ def _do_marker(conversation_id, user_id, payload: dict, *, read: bool) -> dict |
 
     try:
         upto = max(0, int(payload.get("upto_seq") or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return {"code": wire.ERROR_BAD_ENVELOPE, "message": "'upto_seq' must be an int"}
     conv, user = _conversation_and_user(conversation_id, user_id)
     if conv is None or user is None:
@@ -432,6 +437,26 @@ def _do_activity(conversation_id, user_id, payload: dict) -> dict | None:
             "message": f"unknown activity state {exc}",
         }
     return None
+
+
+def _do_viewing(conversation_id, user_id, payload: dict, *, session_id) -> dict | None:
+    """The thread is, or is no longer, on this client's screen."""
+    from . import presence
+
+    active = payload.get("active")
+    if not isinstance(active, bool):
+        raise BadField("'active' must be a boolean")
+    if active:
+        presence.start_viewing(user_id, conversation_id, session_id)
+    else:
+        presence.stop_viewing(user_id, conversation_id, session_id)
+    return None
+
+
+def _viewing_ended(user_id, conversation_id, session_id) -> None:
+    from . import presence
+
+    presence.stop_viewing(user_id, conversation_id, session_id)
 
 
 def _presence_connect(user_id) -> None:
@@ -545,7 +570,7 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
 
     The substrate owns authentication, the envelope, the heartbeat, backpressure
     and revoke-to-kick. This class supplies the two journal hooks, the
-    participation gate, and chat's six write frames.
+    participation gate, and chat's own client frames.
     """
 
     module = "chat"
@@ -555,7 +580,30 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
     stream_key_kwarg = "conversation_id"
     #: Every write re-asks membership uncached: a participant removed by any
     #: path is refused at the next frame, not at the next reconnect.
+    #: ``viewing`` writes nothing anybody else can see, so it is not one.
     reauthorize_frames = frozenset({SEND, EDIT, DELETE, READ, DELIVERED, ACTIVITY})
+
+    async def __call__(self, scope, receive, send):
+        # Not in ``disconnect``: a consumer that dies of an error or is
+        # cancelled never gets one.
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._end_viewing()
+
+    async def close(self, *args, **kwargs):
+        # The peer of a server-side close may never answer it.
+        try:
+            await super().close(*args, **kwargs)
+        finally:
+            await self._end_viewing()
+
+    async def _end_viewing(self) -> None:
+        """Drop THIS connection's lease; safe to repeat."""
+        if getattr(self, "_viewing", False):
+            await database_sync_to_async(_viewing_ended)(
+                self._user_id(), self.conversation_id, self.channel_name
+            )
 
     async def get_stream_key(self) -> str:
         kwargs = (self.scope.get("url_route") or {}).get("kwargs") or {}
@@ -602,6 +650,7 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
                 READ: self.on_read,
                 DELIVERED: self.on_delivered,
                 ACTIVITY: self.on_activity,
+                VIEWING: self.on_viewing,
             }
         )
         return handlers
@@ -651,6 +700,14 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
     async def on_activity(self, frame):
         await self._run(_do_activity, frame)
 
+    async def on_viewing(self, frame):
+        # Set first and never unset: the end of the connection must clear
+        # whatever this frame managed to write.
+        self._viewing = True
+        await self._run(
+            lambda c, u, p: _do_viewing(c, u, p, session_id=self.channel_name), frame
+        )
+
 
 class ChatInboxConsumer(PresenceMixin, EphemeralStreamConsumer):
     """One socket ↔ one user's inbox. Read-only, ephemeral.
@@ -692,4 +749,5 @@ __all__ = [
     "EDIT",
     "READ",
     "SEND",
+    "VIEWING",
 ]

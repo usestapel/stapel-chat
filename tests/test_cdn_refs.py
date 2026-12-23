@@ -300,8 +300,7 @@ class TestClearConversationReleasesNothing:
 
 class TestBackfill:
     """The pass over messages whose claim never reached the CDN: since 0.18.0
-    stapel-core's ``cdn_claims_sync`` (``chat_backfill_cdn_refs`` is its
-    deprecated alias until 0.19.0). Additive by construction
+    stapel-core's ``cdn_claims_sync``. Additive by construction
     (``old_hashes=[]``), so a rerun adds nothing and releases nothing."""
 
     @pytest.fixture(autouse=True)
@@ -422,20 +421,6 @@ class TestBackfill:
         )
         with pytest.raises((CommandError, SystemExit)):
             self._sync()
-
-    def test_the_deprecated_alias_runs_the_core_pass(self, user, other_user, capture_sync):
-        from io import StringIO
-
-        from django.core.management import call_command
-
-        conv = _direct(user, other_user)
-        self._legacy(conv, user, [IMAGE], capture_sync)
-        err = StringIO()
-        call_command("chat_backfill_cdn_refs", "--dry-run", stdout=StringIO(), stderr=err)
-        assert capture_sync == []
-        assert "deprecated" in err.getvalue()
-        call_command("chat_backfill_cdn_refs", stdout=StringIO(), stderr=StringIO())
-        assert len(capture_sync) == 1
 
     def test_the_command_package_ships_in_the_wheel(self):
         """A management command that is not in ``[tool.setuptools].packages``

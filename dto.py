@@ -11,8 +11,8 @@ class ParticipantResponse:
     Attributes:
         user_id: The participant's user id.
         role: ``member`` or ``operator``.
-        last_read_seq: seq of the newest message this participant has read.
-        last_delivered_seq: seq of the newest message their client acknowledged receiving — a weaker fact than read, so a UI that draws one tick and two ticks needs both.
+        last_read_seq: seq of the newest message this participant has read; while a block separates the two people of a direct thread (either way round), the other person's is the seq of their own last message there. Not guaranteed to be monotonic: clients MUST keep the highest value they have seen (a block, a repaired marker or an erased last message can show a lower one).
+        last_delivered_seq: seq of the newest message their client acknowledged receiving — a weaker fact than read, so a UI that draws one tick and two ticks needs both; held behind a block, and not guaranteed to be monotonic, like ``last_read_seq``.
         online: Whether THIS participant is connected right now, derived on the server from their own sockets (:mod:`stapel_chat.presence`) and never from the reader's.
             A client that renders "online" from its own socket state is
             stating that its own network is up and labelling it with somebody
@@ -423,7 +423,7 @@ class CreateConversationRequest:
 
     Attributes:
         kind: ``direct`` / ``group`` / ``support``; ``direct`` takes exactly one other participant, and ``support`` opens a thread for the requesting user with no other participants.
-        participant_ids: Other participants to add (the requesting user is always a participant).
+        participant_ids: Other participants to add (the requesting user is always a participant). A group takes at most ``max_group_participants`` of them (capabilities), repeats and the requesting user not counted.
         subject_type: What this thread is about, by registered type; supply both subject fields or neither, and note that for a direct thread the subject is part of the thread's identity (the same pair asking about a different subject get a different thread).
         subject_key: The opaque key within that type. Never parsed here.
         scope_key: Ignored — the scope is resolved server-side from the SCOPE_PROVIDER seam; present for symmetry only.
@@ -528,7 +528,7 @@ class MarkReadRequest:
 
     Attributes:
         upto_seq: seq of the newest message now considered read.
-        delivered_upto_seq: seq of the newest message the client holds; omit it (or send 0) to leave the delivery marker alone. Both markers only ever move forward.
+        delivered_upto_seq: seq of the newest message the client holds; omit it (or send 0) to leave the delivery marker alone. A number below the stored marker is ignored.
     """
 
     upto_seq: int
@@ -594,12 +594,16 @@ class ChatCapabilitiesResponse:
         attachment_types: Every type a send may name (``ATTACHMENT_TYPES`` merged over the builtins), in registry order.
         attachment_metadata: ``cdn`` (the server describes every media attachment) or ``client`` (the server stores what the client sends: send ``aspect``, ``preview_b64`` and the rest yourself) (``ATTACHMENT_METADATA``).
         max_attachments: Attachments per message (``MAX_ATTACHMENTS``).
+        max_group_participants: Other people one group may be created with (``MAX_GROUP_PARTICIPANTS``).
+        blocks_enforced: Whether a block closes direct threads in this deployment (``BLOCK_ENFORCEMENT`` and a provider that can serve it). Says nothing about any person.
         max_preview_b64_bytes: Ceiling on an inline ``preview_b64`` data URI a client sends (``MAX_PREVIEW_B64_BYTES``).
         max_body_length: Characters in one message body (``MAX_BODY_LENGTH``).
         edit_window_s: Seconds after posting an author may still edit; ``0`` = no deadline (``EDIT_WINDOW_S``).
         activity_states: Every activity state a client may announce (``ACTIVITY_STATES`` merged over the builtins), by name.
         subject_types: Subject types a conversation may be about (``SUBJECT_TYPES``), names only.
         moderation_target_type: The stapel-moderation target type a report about a message names (``MODERATION_TARGET_TYPE``); empty when messages are not reportable here.
+        direct_message_push: Whether a message in a direct thread notifies the other person (``DIRECT_MESSAGE_PUSH`` with a notification type named).
+        viewing_lease_s: Seconds one socket ``viewing`` frame holds back the caller's own direct-message notification for that thread (``VIEWING_LEASE_S``): repeat it every ~4 seconds while the thread is on screen and send ``active: false`` when it no longer is; ``0`` = the frame changes nothing here.
     """
 
     chat_kinds: List[str]
@@ -608,9 +612,13 @@ class ChatCapabilitiesResponse:
     attachment_types: List[AttachmentTypeInfo]
     attachment_metadata: str
     max_attachments: int
+    max_group_participants: int
+    blocks_enforced: bool
     max_preview_b64_bytes: int
     max_body_length: int
     edit_window_s: int
     activity_states: List[ActivityStateInfo]
     subject_types: List[str]
     moderation_target_type: str
+    direct_message_push: bool
+    viewing_lease_s: int

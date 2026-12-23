@@ -67,6 +67,7 @@ from .errors import (
     ERR_400_NOT_EDITABLE,
     ERR_400_UNKNOWN_ACTIVITY_STATE,
     ERR_400_UNKNOWN_ATTACHMENT_TYPE,
+    ERR_400_TOO_MANY_PARTICIPANTS,
     ERR_400_UNKNOWN_SUBJECT_TYPE,
     ERR_403_NOT_AUTHOR,
     ERR_403_NOT_OPERATOR,
@@ -449,6 +450,15 @@ def conversation_to_dto(
     # map in; a caller that passes none simply ships the offline default,
     # which is the honest degradation (never a fabricated "online").
     presence = presence or {}
+
+    def marker(participant, field: str) -> int:
+        """A participant's marker, never past the thread's end. For a direct
+        counterpart behind a block it is their own last message instead
+        (``services.presence_for``), whatever they read since."""
+        state = presence.get(str(participant.user_id)) or {}
+        held = state.get("seen_through", {}).get(conv.pk)
+        return min(getattr(participant, field), conv.last_seq) if held is None else held
+
     # A list annotates the count for the whole page (services.with_viewer_unread)
     # — reading it per row was one query per conversation, which is the shape a
     # fifty-row inbox must never have. A single-conversation read is handed no
@@ -487,8 +497,8 @@ def conversation_to_dto(
             ParticipantResponse(
                 user_id=str(p.user_id),
                 role=p.role,
-                last_read_seq=p.last_read_seq,
-                last_delivered_seq=p.last_delivered_seq,
+                last_read_seq=marker(p, "last_read_seq"),
+                last_delivered_seq=marker(p, "last_delivered_seq"),
                 online=bool(
                     (presence.get(str(p.user_id)) or {}).get("online", False)
                 ),
@@ -649,6 +659,10 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
     from .activity import get_activity_states
     from .attachments import get_attachment_types
     from .moderation import moderation_installed
+    from .notify import direct_message_push_enabled
+    from .authorize import max_group_participants
+    from .blocks import blocks_enforced
+    from .presence import viewing_lease_s
     from .subjects import subject_type_names
 
     return ChatCapabilitiesResponse(
@@ -667,6 +681,8 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
         ],
         attachment_metadata=str(chat_settings.ATTACHMENT_METADATA),
         max_attachments=int(chat_settings.MAX_ATTACHMENTS),
+        max_group_participants=max_group_participants(),
+        blocks_enforced=blocks_enforced(),
         max_preview_b64_bytes=int(chat_settings.MAX_PREVIEW_B64_BYTES),
         max_body_length=int(chat_settings.MAX_BODY_LENGTH),
         edit_window_s=int(chat_settings.EDIT_WINDOW_S),
@@ -679,6 +695,8 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
             str(chat_settings.MODERATION_TARGET_TYPE or "")
             if moderation_installed() else ""
         ),
+        direct_message_push=direct_message_push_enabled(),
+        viewing_lease_s=viewing_lease_s(),
     )
 
 
@@ -917,7 +935,8 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
         try:
             if kind == ConversationKind.DIRECT:
                 others = [
-                    pid for pid in participant_ids if str(pid) != str(request.user.id)
+                    pid for pid in participant_ids
+                    if services._user_pk(pid) != request.user.pk
                 ]
                 if len(others) != 1:
                     return StapelErrorResponse(400, ERR_400_INVALID_DIRECT)
@@ -964,8 +983,14 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
             return StapelErrorResponse(400, ERR_400_UNKNOWN_SUBJECT_TYPE)
         except services.IncompleteSubject:
             return StapelErrorResponse(400, ERR_400_INCOMPLETE_SUBJECT)
+        except services.TooManyParticipants as exc:
+            return StapelErrorResponse(
+                400, ERR_400_TOO_MANY_PARTICIPANTS, params={"max": exc.limit}
+            )
         except services.SendRefused:
-            # A block stands between these two and there is no thread yet.
+            # A block stands between these two and there is no thread yet, or
+            # the authorizer refuses one of the people named, or one of them
+            # does not exist.
             # The SAME 403 and the same key a refused send answers with —
             # never a second one. A client that could tell "refused to open"
             # from "refused to send" could tell a block from a coincidence,
@@ -1437,6 +1462,10 @@ class MessageDetailView(SerializerSeamMixin, APIView):
             return StapelErrorResponse(400, ERR_400_MESSAGE_DELETED)
         except services.NotEditable:
             return StapelErrorResponse(400, ERR_400_NOT_EDITABLE)
+        except services.SendRefused:
+            return StapelErrorResponse(403, ERR_403_SEND_REFUSED)
+        except services.BlockCheckUnavailable:
+            return StapelErrorResponse(503, ERR_503_BLOCKS_UNAVAILABLE)
         response_cls = self.get_response_serializer_class()
         return StapelResponse(
             response_cls(

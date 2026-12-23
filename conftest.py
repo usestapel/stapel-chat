@@ -1,10 +1,15 @@
+import os
+
+
 def _optional_test_apps() -> tuple:
     from importlib.util import find_spec
 
     # stapel-cdn too, so the attachment seam (tests/test_cdn_seam.py) runs
     # against the real describe, signer and signed-media route.
     return tuple(
-        app for app in ("stapel_moderation", "stapel_cdn") if find_spec(app)
+        app
+        for app in ("stapel_moderation", "stapel_cdn", "stapel_profiles")
+        if find_spec(app)
     )
 
 
@@ -45,6 +50,41 @@ def pytest_configure(config):
 
 import pytest  # noqa: E402
 
+#: The skip reason of a PostgreSQL-only test (stapel-core's convention).
+POSTGRES_ONLY_REASON = "needs a real Postgres"
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """With STAPEL_TEST_DATABASE_URL set, a PostgreSQL-only test (marker
+    ``postgres``, or the reason above) that skips is an error: the PostgreSQL
+    job cannot go green by not running them."""
+    outcome = yield
+    report = outcome.get_result()
+    if not report.skipped or not os.environ.get("STAPEL_TEST_DATABASE_URL"):
+        return
+    longrepr = report.longrepr
+    reason = longrepr[2] if isinstance(longrepr, tuple) and len(longrepr) == 3 else str(longrepr)
+    if item.get_closest_marker("postgres") or POSTGRES_ONLY_REASON in str(reason):
+        report.outcome = "failed"
+        report.longrepr = (
+            "a PostgreSQL-only test was skipped although STAPEL_TEST_DATABASE_URL "
+            f"is set: {reason}"
+        )
+
+
+def pytest_deselected(items):
+    """The same gate for a test that never ran at all: deselected by ``-m`` or
+    ``-k`` it produces no report, and the job stays green without it."""
+    if not os.environ.get("STAPEL_TEST_DATABASE_URL"):
+        return
+    names = [item.nodeid for item in items if item.get_closest_marker("postgres")]
+    if names:
+        raise pytest.UsageError(
+            "PostgreSQL-only tests were deselected although "
+            f"STAPEL_TEST_DATABASE_URL is set (run with -m \"\"): {', '.join(names)}"
+        )
+
 
 @pytest.fixture(autouse=True)
 def _fresh_attachment_snapshot_cache():
@@ -71,6 +111,22 @@ def _no_ownership_provider():
     function_registry._providers.pop("cdn.ownership", None)
     if saved is not None:
         function_registry._providers["cdn.ownership"] = saved
+
+
+@pytest.fixture(autouse=True)
+def _no_block_provider():
+    """Every test starts in a deployment without a block provider, whether or
+    not stapel-profiles is installed. Tests of blocks install a stand-in
+    (``tests/test_blocks.py``) or the real one
+    (``tests/test_default_block_provider.py``)."""
+    from stapel_core.comm import function_registry
+
+    name = "profiles.relationships"
+    saved = function_registry._providers.pop(name, None)
+    yield
+    function_registry._providers.pop(name, None)
+    if saved is not None:
+        function_registry._providers[name] = saved
 
 
 @pytest.fixture

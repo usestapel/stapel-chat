@@ -74,7 +74,7 @@ refreshes on a timer — see *Why there is no realtime switch* below.
   `direct_key` over the participant pair (namespaced by scope), uniquely
   constrained among direct threads. Get-or-create; the create race is resolved
   by the constraint (loser returns the winner's row).
-- **Read + delivery markers** — both move forward only. `unread_count` is
+- **Read + delivery markers** — a mark below the stored one is ignored, but what the server shows is not guaranteed to be monotonic (a block, a repaired marker, an erased last message): clients MUST keep the highest value they have seen (§9). `unread_count` is
   messages newer than the read marker authored by someone else; system lines and
   tombstones never raise a badge. Both markers ride back with the conversation,
   which is what lets the live receipt be an ephemeral Signal rather than an
@@ -206,7 +206,7 @@ environment variable -> default. Read lazily at call time.
 
 | Key | Default | What it customizes | Semantics |
 |---|---|---|---|
-| `CHAT_KINDS` | `["direct","group","support"]` | Enabled conversation kinds | **axis** (list; drop `support` to disable the queue) |
+| `CHAT_KINDS` | `["direct","group","support"]` | Enabled conversation kinds | **axis** (list; drop `support` to disable the queue). Narrows the built-in kinds only: a host cannot add one, so the schema `enum` is the whole set |
 | `ATTACHMENTS` | `True` | Whether messages may carry attachments | **axis** (bool) |
 | `MAX_BODY_LENGTH` | `4000` | Hard cap on a text body (chars) | **axis** (int) |
 | `ATTACHMENT_TYPES` | `{}` | The attachment-type registry | **merge over builtins** (`None` removes) |
@@ -214,10 +214,15 @@ environment variable -> default. Read lazily at call time.
 | `ACTIVITY_STATES` | `{}` | The activity-state registry | **merge over builtins** (`None` removes) |
 | `ATTACHMENT_METADATA` | `"cdn"` | `cdn` asks `cdn.describe`; `client` trusts the sender | **axis** (enum) |
 | `MAX_ATTACHMENTS` | `10` | Attachments per message | **axis** (int) |
+| `MAX_GROUP_PARTICIPANTS` | `50` | Other people one group may be created with (§9a) | **axis** (int) |
 | `ATTACHMENT_URL_CACHE_S` | `60` | Seconds a describe snapshot (and its URLs) is reused across reads; keep under the CDN's `SIGNED_MEDIA_TTL_SECONDS`; 0 = off | tuning (int) |
 | `MAX_PREVIEW_B64_BYTES` | `4096` | Ceiling on an inline `data:` preview | **axis** (int) |
 | `EDIT_WINDOW_S` | `0` | Seconds an author may still edit (0 = forever) | **axis** (int) |
 | `MODERATION_TARGET_TYPE` | `"chat_message"` | The stapel-moderation target registered for messages (`""` = none) | **axis** (enum) |
+| `DIRECT_MESSAGE_PUSH` | `False` | Whether a direct message notifies the other person (§13) | **axis** (bool) |
+| `VIEWING_LEASE_S` | `10` | Seconds one "on screen" signal holds that notification back; 0 = never (§13) | **axis** (int) |
+| `DIRECT_MESSAGE_AUTHORIZER` | `stapel_chat.authorize.allow_any` | Who may open a direct thread with whom, write into one, and put whom into a group (§9a) | **axis** + replace (dotted path) |
+| `PUSH_URL_BUILDER` | `stapel_chat.notify.default_push_url` | The route a chat notification opens (§13); `""` / `None` = no link | replace (dotted path) |
 | `SCOPE_PROVIDER` | `stapel_chat.scope.DefaultScopeProvider` | Scope resolution/filtering | replace (dotted path) |
 
 **There is no realtime key.** See *Why there is no realtime switch*.
@@ -231,11 +236,14 @@ client shapes its UI by, with this deployment's values, read at request
 time (runtime registrations included): `chat_kinds`, `attachments`,
 `location_attachments`, `attachment_types[]` (`{name, preview_kind, media,
 point, fields[]}`, the effective registry), `attachment_metadata`,
-`max_attachments`, `max_preview_b64_bytes`, `max_body_length`,
+`max_attachments`, `max_group_participants`, `blocks_enforced` (whether blocks
+are in effect here), `max_preview_b64_bytes`, `max_body_length`,
 `edit_window_s`, `activity_states[]` (`{name, ttl_s}`), `subject_types[]`
-(names only) and `moderation_target_type` (blank when stapel-moderation is
-absent or the axis is off). Server-only axes — `SUBJECT_CARD_TIMEOUT_S` and
-the three `BLOCK_*` — are not served; `tests/test_capabilities_endpoint.py`
+(names only), `moderation_target_type` (blank when stapel-moderation is
+absent or the axis is off), `direct_message_push` and `viewing_lease_s` (0
+where the `viewing` frame changes nothing). Server-only axes —
+`SUBJECT_CARD_TIMEOUT_S`, `BLOCK_FUNCTION`, `BLOCK_TIMEOUT_S` and
+`DIRECT_MESSAGE_AUTHORIZER` (a dotted path) — are not served; `tests/test_capabilities_endpoint.py`
 fails when a new axis is neither served nor named server-only. Core has no
 shared capabilities view yet; this one is local (a core extraction
 candidate).
@@ -504,8 +512,7 @@ the message exists.
 **Reconcile / backfill**: stapel-core's generic pass,
 `manage.py cdn_claims_sync --model chat.Message`, re-asserts every live
 message's claim additively (`old_hashes=[]`, idempotent, measured `added` /
-`unresolved` when the `cdn.refs_sync` Function is reachable). The old
-`manage.py chat_backfill_cdn_refs` is a deprecated alias of it until 0.19.0.
+`unresolved` when the `cdn.refs_sync` Function is reachable).
 Check the result with the CDN's own diagnostic,
 `manage.py cdn_sweep_unclaimed --dry-run --as-of +49h --json`.
 
@@ -659,17 +666,57 @@ independently deployable.
 | Act | Blocked pair |
 |---|---|
 | `create_direct` opens a thread that does not exist | **refused** (403) |
-| `create_direct` returns a thread that already exists | **allowed** — no provider call at all |
+| `create_direct` returns a thread that already exists | **allowed** — whatever the provider says or fails to say |
 | `post_message` into any direct thread | **refused** (403) |
+| `edit_message` in a direct thread | **refused** (403) |
+| typing / activity in a direct thread, either way | **not broadcast** |
+| presence between the two (live frame and REST) | **withheld** (reads offline) |
+| `chat.read` / `chat.delivered` receipts in a direct thread | **not broadcast**; the marker itself still moves |
+| the other party's `last_read_seq` / `last_delivered_seq` over REST, in the direct thread | **held** at the seq of their own last message there |
 
-**That middle row is the design, not an oversight.** Creating is a write;
-returning the pair's existing thread is a READ of history, and across this
+Activity, presence and receipts are signals, so a failing provider withholds
+them instead of answering 503. REST presence is keyed by user per response: a
+list page that holds the blocked thread shows that person offline in its other
+rows too.
+
+**The markers over REST, two rules.**
+
+- **Under a block** the other party's markers show the seq of that party's own
+  last message in the thread, and nothing they read since. Nobody can write
+  while the block stands, so the number is frozen for as long as it does.
+  Deleted and hidden messages count; an erased one (its row gone) does not.
+- **While the block store cannot answer** the markers are the true ones. Only
+  the live receipt frames are withheld.
+
+**The markers a client sees are not guaranteed to be monotonic.** Putting up or
+lifting a block can move one either way: A writes 1, B writes 2, A writes 3, B
+reads 3, and the block shows 2. So can the repair of a marker stored past the
+thread's end, and the erasure of a last message. The module does not store what
+it last showed. **Clients MUST keep the highest value they have seen.**
+
+**What stays visible to both, and why.** The history (a block does not delete
+it), the other party's id, role and `left_at`, a deletion's tombstone, and
+system lines, `chat.participant.left` included: all of it is the thread's own
+record. A read marker past their last message is not: it moves after the
+block, whenever the other person looks. Your own markers are always yours.
+
+**Scoped to the direct thread.** Blocks apply to direct threads only; group
+conversations and rooms do not consult them, for presence, receipts and
+notifications included.
+
+**What it costs.** One question, bounded by `BLOCK_TIMEOUT_S`, for each
+conversation list page and conversation read that holds a direct thread, each
+typing / activity signal and each marker move in one, and each socket connect
+and disconnect that flips presence for somebody with direct threads.
+
+**Returning the existing thread is the design, not an oversight.** Creating is
+a write; returning the pair's existing thread is a READ of history, and across this
 fleet a block never deletes history. Both parties keep seeing what was already
-said; neither can add to it. Collapsing the two rows either way is a defect —
+said; neither can add to it. Collapsing the first two rows either way is a defect —
 refuse-always takes a conversation off two people as a side effect of one tap,
 allow-always reopens the door the enforcement exists to close. Both directions
-are asserted (`tests/test_blocks.py`). A consequence worth stating: since the
-idempotent branch never calls the provider, **no outage of the block store can
+are asserted (`tests/test_blocks.py`). A consequence worth stating: since that
+branch decides without the provider, **no outage of the block store can
 stand between somebody and their own correspondence**.
 
 | `BLOCK_ENFORCEMENT` | Provider reachable | Provider absent | Provider failing |
@@ -677,6 +724,52 @@ stand between somebody and their own correspondence**.
 | `auto` (default) | enforced | allowed, `W003` at boot | **503** |
 | `required` | enforced | **503**, `E017` at boot | **503** |
 | `off` | not asked, `W004` | not asked, `W004` | not asked, `W004` |
+
+**A provider that cannot serve this host counts as absent.** stapel-profiles in
+this process takes UUIDs only. With integer user ids, `auto` runs without
+blocks and says so (`stapel_chat.W013`, capabilities `blocks_enforced: false`),
+and `required` refuses at boot (`stapel_chat.E026`) and answers 503. This is
+read from the type of the user model's key and the registered provider, never
+from a failure at run time: a malformed id in a request fails that request and
+changes nothing for anybody else. **Known limit:** a text key holding ids that
+are not UUIDs is not seen at boot; every direct message there is a 503 until
+the host names its own `BLOCK_FUNCTION` or sets `off`. Where the default name
+is served by another service, integer ids only warn (`stapel_chat.W012`): this
+process cannot see who answers, so it goes on asking.
+
+`off` is how a deployment says it has no blocks: nobody is asked, so there is
+no outage to have.
+
+**What counts as failing.** Any answer but the strict shape
+`{"blocked": [[a, b], ...]}` (an empty list for "none of these"; missing or null
+`blocked`, `None` and `{}` are not that). The default provider,
+stapel-profiles, itself raises on a user id that is not a UUID, on more than
+`PROFILES_PAIRS_MAX` (500) pairs in one call, and on any database error. Each of
+those is an outage here, with one difference: a question longer than 500 pairs
+is asked in parts of 500 under one `BLOCK_TIMEOUT_S`, and one failed part fails
+the whole question. A host that lowers `PROFILES_PAIRS_MAX` below the size of
+its pages or of `PRESENCE_FANOUT_LIMIT` (200 each at most, by default) brings
+the outage back. A deployment whose user ids are not UUIDs needs its own
+`BLOCK_FUNCTION` to have blocks at all.
+
+| During an outage (a provider that can serve this host and does not answer), in `auto` and `required` | |
+|---|---|
+| open a new direct thread, send or edit in one | **503** `error.503.chat_blocks_unavailable` |
+| typing and other activity, live receipts | withheld; the marker itself moves |
+| presence in direct threads | withheld (reads offline) |
+| conversation list and detail | 200, with the true markers |
+| direct-message push | none, since nothing is sent |
+| existing threads and their history | unchanged |
+| groups, rooms, support | unchanged: they never ask |
+
+**What `manage.py check` can see.** In process, and over `http`, whether a
+provider is registered or routed: without one `auto` means "no blocks here"
+(`W003`) and `required` is `E017`. Over `nats` or a custom transport there is
+nothing to look at, so `auto` warns (`stapel_chat.W011`) until the host says
+`required` or `off`. Not visible at boot anywhere: a provider that is routed or
+declared but not running, too old, or answering in another shape; one that is
+registered and fails at the first call (tables not migrated); a transport that
+does not connect.
 
 The default stays `auto`, deliberately: a generic messaging library deployed
 without stapel-profiles must not 503 on every conversation. A composite that
@@ -697,6 +790,55 @@ Three rules that do not bend:
 3. **Direct threads only.** A group room is somebody else's convening;
    a support thread is never checked, because an operator is not a peer and a
    customer must not be able to mute the help desk. Both are asserted by tests.
+
+### 9a. Who may write to whom — `DIRECT_MESSAGE_AUTHORIZER` (`authorize.py`)
+
+A plain function `(initiator, target_id, context) -> bool`, called
+positionally. The default, `allow_any`, lets every signed-in user reach every
+other. `context` is a `DirectContext`: `action`, `scope_key`,
+`conversation_id` (only for `"send"`), `subject_type`, `subject_key`.
+
+| `action` | asked | initiator → target |
+|---|---|---|
+| `"open"` | before a direct thread that does not exist is created | who opens → the other person |
+| `"send"` | before a message or an edit in a direct thread | who writes → the other person |
+| `"add"` | before a group is created | who creates it → each member, once; never member → member |
+
+**The rule: it guards every act by which one person reaches another.** A denied
+pair creates no thread, adds nothing to an existing one and causes no notification; an existing thread is still returned and its
+history still read, exactly as under a block. Typing, presence and receipts
+follow blocks only. One refused member refuses the whole group and nothing is
+created. Creating the group is the only way this module puts one user into a conversation at
+another's word. Writing into a group, rooms (their membership is the scope's),
+support and system lines never ask.
+
+Blocks apply to direct threads only; group conversations do not consult them.
+
+**A group is created with at most `MAX_GROUP_PARTICIPANTS` other people** (50;
+capabilities `max_group_participants`). Repeats, other spellings of one id and
+the creator are not counted. One more is 400
+`error.400.chat_too_many_participants` (`params.max`), before anybody is looked
+up or asked about. The authorizer is called once per member, in turn, inside
+the request, so the cap is also the most calls one request costs.
+`stapel_chat.E025`: not an integer >= 1, and the default applies.
+
+In an existing thread the initiator is whoever writes, so the pair is asked in
+both directions. A rule about first contact only ("a buyer may open, the
+seller may answer") returns `True` for `"send"`.
+
+**Fail-closed, and one refusal.** Only `True` itself allows. An authorizer that
+raises, returns nothing or returns anything else (`1`, a string, a coroutine,
+an instance) refuses. The refusal is `SendRefused` — 403 `error.403.chat_send_refused`,
+socket `send_refused` — and so is naming a user id that does not exist, for a
+direct thread or a group, after the same lookups as for
+anybody else: existence and the authorizer, and for a direct thread the block
+too. The answer tells no caller which it was. A target id may therefore name nobody when the
+authorizer sees it.
+
+`stapel_chat.E023`: it cannot be imported, is not a callable, or is a class or
+an `async def`. `stapel_chat.W009`:
+`DIRECT_MESSAGE_PUSH` is on while this is the default, so any signed-in user
+can put a notification on any other user's phone.
 
 ### 10. Room access policies — per subject type, resolved per room (`access.py`)
 
@@ -853,25 +995,102 @@ hidden one does there:
 | notifications (§13) | never for a hidden message |
 | a reply's `reply_preview` (§14) | `state: "hidden"`, no text, no attachment marks, no thumbnail — for every reader, its author and moderators included; they read it whole by id (`GET …/messages/{id}`) |
 
-### 13. Notifications — mentions, replies, new topics (`notify.py`)
+### 13. Notifications — mentions, replies, direct messages, new topics (`notify.py`)
 
-General chatter is quiet. With `STAPEL_CHAT["NOTIFICATION_TYPES"]` naming a
-type per kind (all `""` = off by default), chat calls core's
-`request_notification` after commit:
+With `STAPEL_CHAT["NOTIFICATION_TYPES"]` naming a type per kind (all `""` =
+off by default), chat calls core's `request_notification` after commit:
 
 | kind | when | to whom |
 |---|---|---|
 | `mention` | a message's `mention_ids` (REST and socket `send`, ≤50) | the named users who read the conversation |
-| `reply` | a message replies to another | that message's author, if a reader (a mention wins: one notification) |
+| `reply` | a message replies to another | that message's author, if a reader |
+| `direct_message` | any message in a `direct` thread, **and `DIRECT_MESSAGE_PUSH` is on** (default off) | the other participant, unless the thread is on their screen |
 | `new_topic` | a manager creates a subjectless room over REST | `ScopeProvider.topic_audience(scope_key, room)` (base: nobody) ∩ readers |
+
+One notification per person and message: mention wins over reply, reply over
+direct message. Groups, rooms and support have no every-message kind. The
+axis on with no `direct_message` type is `stapel_chat.W008` and sends nothing;
+capabilities `direct_message_push` is true only when both are set.
 
 Never the sender, never for a system line or an idempotent retry, never for
 a message hidden or deleted by the time the commit lands. An id that is not a
 well-formed user pk is dropped, and a failure after commit is a log line,
-never the sender's response. Variables:
-`conversation_id`, `message_id`, `sender_id`, `title`, `preview` (140
-chars; `description`, `creator_id` for a topic); dedup key
-`chat.<kind>.<message or room id>.<user id>`.
+never the sender's response.
+
+**Registering and muting.** The host registers each type in
+`STAPEL_NOTIFICATIONS["TYPES"]`, with a `category` to let a user mute it.
+Quiet hours, preferences and device fan-out are stapel-notifications'.
+
+**Request.** Dedup key `chat.<kind>.<message or room id>.<user id>`.
+Variables:
+
+| variable | kinds | value |
+|---|---|---|
+| `conversation_id` | all | |
+| `object_type`, `object_id` | all | `"conversation"` and its id (the inbox item) |
+| `push_url` | all | the link below; absent when there is none |
+| `title` | all | the room's title; blank for a direct thread |
+| `message_id`, `sender_id` | `mention`, `reply`, `direct_message` | |
+| `sender_name` | `mention`, `reply`, `direct_message` | full name, else username; `""` when neither is there or both look like an e-mail address or a phone number |
+| `preview` | `mention`, `reply`, `direct_message` | the text, at most 140 characters; `""` when the message is only attachments |
+| `attachment_type` | `mention`, `reply`, `direct_message` | the first attachment's registry type (`image`, `audio`, …); `""` when none |
+| `attachment_count` | `mention`, `reply`, `direct_message` | how many; `0` when none |
+| `description`, `creator_id` | `new_topic` | |
+
+A message that is only attachments has an empty `preview`, and no text is made
+up for it: this module owns no language. `attachment_type` and
+`attachment_count` are enough for a template that can branch (a Django e-mail
+template). Push, SMS and messenger strings in stapel-notifications only
+substitute `{variables}`, so `{sender_name}: {preview}` ends in a bare colon
+for a photo. Word those so they read with nothing after them: `{sender_name}`
+as the title and `{preview}` as the body, or a body without `{preview}`. The text is read after the commit, and a message hidden or deleted
+by then sends nothing.
+
+**Link.** `push_url` comes from `PUSH_URL_BUILDER`
+(`f(*, kind, conversation, message) -> str`; default
+`/chat/<conversation id>[?message=<id>]`) and reaches the device as
+`data.url`. A builder that raises or returns something other than a string
+sends no link. stapel-notifications prefers it over the type's own `link`; a host
+that routes by `link` sets `PUSH_URL_BUILDER` to `""` or `None`, or returns
+`""` for a kind, and no `push_url` is sent. `data` carries no `conversation_id` of its own: read it from
+the URL.
+
+**On screen.** The `direct_message` kind is held back only while the
+recipient's client says the thread is on screen. The client's contract, on the
+conversation socket:
+
+- `viewing {"active": true}` when the thread is on screen (tab visible and
+  focused, app in the foreground on it), **repeated every ~4 s** while that
+  stays true. Each one holds for `VIEWING_LEASE_S` (10; capabilities
+  `viewing_lease_s`, 0 = do not send it). A host that lowers the setting keeps
+  it at two repeats or more.
+- `viewing {"active": false}` ends it at once. A client **MUST** send it when
+  it leaves the thread screen, when the tab is hidden (`visibilitychange`),
+  when the app is backgrounded or the device locks (lifecycle pause / stop),
+  and before it closes the socket.
+
+The end of the connection ends its lease too: a close from either side, or an
+error in the consumer. A lease belongs to one connection of one user, so
+ending it leaves that user's other devices and every other user alone. A
+subscribed socket alone never counts, so a client that does not send the frame
+gets every push. Mentions and replies are never held back. Suppression is per
+user, not per device: a thread on one screen silences the others.
+
+A message the recipient's read marker already covers when the commit lands is
+not pushed either; a stored marker past the thread's end is not believed.
+
+**In doubt, the push goes out**: no cache shared between processes (LocMem,
+Dummy; `stapel_chat.W010`), a cache that is down, a check that raises.
+
+**The window.** A client that dies silently (no `active: false`, no close seen
+by the server) goes on suppressing for at most `VIEWING_LEASE_S`, 10 s by
+default, after its last signal. A direct message sent inside that window is
+never pushed; it stays unread in the inbox, and the next message after the
+window is pushed. This module schedules no delayed work, so nothing re-checks
+it.
+
+**Known limitation.** Several messages in one thread arrive as separate
+notifications: the request API has no collapse key.
 
 ### 14. Replies — `reply_preview`, a message by id, the window around it
 
@@ -1025,6 +1244,7 @@ merge, erasure) also revokes the open subscription at once.
 | `read` | `{upto_seq}` | message seq, not envelope seq |
 | `delivered` | `{upto_seq}` | "my client holds this", distinct from read |
 | `activity` | `{state}` | a name from the activity registry |
+| `viewing` | `{active}` | this thread is (`true`) or is no longer (`false`) on screen; holds back the caller's own direct-message push (§13). Not re-authorized: nobody else sees it |
 
 Writes get **no direct ack**. On success the committed row comes back as a
 `live` frame to every subscriber including the sender, carrying your
@@ -1093,8 +1313,8 @@ the message rather than replaying its URL.
 Substrate: `bad_envelope`, `bad_type`, `unauthorized`. Chat: `empty`,
 `too_long`, `attachments_disabled`, `invalid_attachment`,
 `attachment_not_owned` (the message names the index), `unknown_attachment_type`, `invalid_reply`, `not_found`, `not_author`,
-`not_editable`, `deleted`, `unknown_activity`, `send_refused` (a block; says
-nothing more), `unavailable` (the block store could not be asked; retry).
+`not_editable`, `deleted`, `unknown_activity`, `send_refused` (a block or the
+deployment's authorizer; says nothing more), `unavailable` (the block store could not be asked; retry).
 `docs/wire.json` → `errors` maps each code to the frames that can draw it.
 
 An error that answers a `send` carries that send's `client_msg_id` (exactly as
@@ -1116,7 +1336,8 @@ when a re-check finds the sender no longer a participant, does not carry it.
 5. Enter sends a `send` frame with a fresh `client_msg_id` and renders the
    bubble optimistically; the `live` frame that echoes that id replaces it.
 6. `read` / `delivered` as the viewport moves; `activity` while composing,
-   re-sent no faster than the state's `ttl_s`.
+   re-sent no faster than the state's `ttl_s`; `viewing` while the thread is on
+   screen, where capabilities' `viewing_lease_s` is not 0.
 
 ### HTTP surface
 
@@ -1541,6 +1762,11 @@ Two rules hold in this suite and are worth reusing:
   `STAPEL_TEST_STRICT_SIBLINGS=1`, which turns a missing *declared* sibling
   from a skip into a failure — because there the extra is installed, so a skip
   would mean the install step silently did not run.
+
+The row-lock and race tests (`tests/test_concurrency_postgres.py`, marker
+`postgres`) run in the CI `postgres` job; with `STAPEL_TEST_DATABASE_URL` set,
+one of them skipping fails the run, and deselecting one (the default options
+do) stops it before the first test: run with `-m ""`.
 
 ## App-layer override vs upstream contribution — rule of thumb
 

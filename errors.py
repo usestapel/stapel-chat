@@ -11,6 +11,8 @@ ERR_400_EMPTY_MESSAGE = "error.400.chat_empty_message"
 ERR_400_BODY_TOO_LONG = "error.400.chat_body_too_long"
 ERR_400_ATTACHMENTS_DISABLED = "error.400.chat_attachments_disabled"
 ERR_400_INVALID_DIRECT = "error.400.chat_invalid_direct"
+# params: {"max": <MAX_GROUP_PARTICIPANTS>}.
+ERR_400_TOO_MANY_PARTICIPANTS = "error.400.chat_too_many_participants"
 ERR_400_UNKNOWN_SUBJECT_TYPE = "error.400.chat_unknown_subject_type"
 ERR_400_INCOMPLETE_SUBJECT = "error.400.chat_incomplete_subject"
 ERR_400_INVALID_REPLY = "error.400.chat_invalid_reply"
@@ -65,6 +67,7 @@ STAPEL_CHAT_ERRORS = {
     ERR_400_BODY_TOO_LONG: "Message body exceeds the maximum allowed length",
     ERR_400_ATTACHMENTS_DISABLED: "Attachments are not enabled in this deployment",
     ERR_400_INVALID_DIRECT: "A direct conversation needs exactly one other participant",
+    ERR_400_TOO_MANY_PARTICIPANTS: "A group may be created with at most {max} other people",
     ERR_400_UNKNOWN_SUBJECT_TYPE: "This subject type is not registered in this deployment",
     ERR_400_INCOMPLETE_SUBJECT: "A subject needs both a type and a key",
     ERR_400_INVALID_REPLY: "The replied-to message does not belong to this conversation",
@@ -110,6 +113,7 @@ __all__ = [
     "ERR_400_BODY_TOO_LONG",
     "ERR_400_ATTACHMENTS_DISABLED",
     "ERR_400_INVALID_DIRECT",
+    "ERR_400_TOO_MANY_PARTICIPANTS",
     "ERR_400_UNKNOWN_SUBJECT_TYPE",
     "ERR_400_INCOMPLETE_SUBJECT",
     "ERR_400_INVALID_REPLY",

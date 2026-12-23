@@ -32,10 +32,15 @@ def main(argv=None):
     #   BLOCK_ENFORCEMENT     (enum) — whether a blocked user may still send
     #   BLOCK_FUNCTION        (str)  — who is asked, by name
     #   BLOCK_TIMEOUT_S       (int)  — how long to wait for that answer
+    #   DIRECT_MESSAGE_PUSH   (bool) — whether a direct message notifies
+    #   VIEWING_LEASE_S       (int)  — how long "on screen" holds it back
+    #   MAX_GROUP_PARTICIPANTS (int) — people one request may put into a group
+    #   DIRECT_MESSAGE_AUTHORIZER (dotted path) — who may write to whom;
+    #                                 also an extension seam
     #
     # There is deliberately NO realtime axis: the socket is the path, and a
     # deployment that cannot serve one fails manage.py check rather than
-    # degrading into a polling product. SCOPE_PROVIDER is the one extension
+    # degrading into a polling product. SCOPE_PROVIDER is an extension
     # seam (curated in docs/capabilities.meta.json), not an axis.
     axes = {
         "CHAT_KINDS",
@@ -46,6 +51,7 @@ def main(argv=None):
         "ACTIVITY_STATES",
         "ATTACHMENT_METADATA",
         "MAX_ATTACHMENTS",
+        "MAX_GROUP_PARTICIPANTS",
         "MAX_PREVIEW_B64_BYTES",
         "EDIT_WINDOW_S",
         "MODERATION_TARGET_TYPE",
@@ -54,6 +60,9 @@ def main(argv=None):
         "BLOCK_ENFORCEMENT",
         "BLOCK_FUNCTION",
         "BLOCK_TIMEOUT_S",
+        "DIRECT_MESSAGE_PUSH",
+        "VIEWING_LEASE_S",
+        "DIRECT_MESSAGE_AUTHORIZER",
     }
     return run_capabilities_cli(
         argv,
@@ -70,6 +79,7 @@ def main(argv=None):
                 "LOCATION_ATTACHMENTS": "chat.attachments",
                 "ATTACHMENT_METADATA": "chat.attachments",
                 "MAX_ATTACHMENTS": "chat.attachments",
+                "MAX_GROUP_PARTICIPANTS": "chat.conversations",
                 "ACTIVITY_STATES": "chat.realtime",
                 "MAX_BODY_LENGTH": "chat.limits",
                 "MAX_PREVIEW_B64_BYTES": "chat.limits",
@@ -80,6 +90,9 @@ def main(argv=None):
                 "BLOCK_ENFORCEMENT": "chat.blocks",
                 "BLOCK_FUNCTION": "chat.blocks",
                 "BLOCK_TIMEOUT_S": "chat.blocks",
+                "DIRECT_MESSAGE_PUSH": "chat.notifications",
+                "VIEWING_LEASE_S": "chat.notifications",
+                "DIRECT_MESSAGE_AUTHORIZER": "chat.direct",
             }
         ),
         prog="stapel-chat-capabilities",

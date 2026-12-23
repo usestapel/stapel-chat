@@ -53,6 +53,7 @@ Both exclusions are asserted by tests, so neither can drift into an accident.
 from __future__ import annotations
 
 import logging
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,11 @@ ENFORCEMENT_AUTO = "auto"
 ENFORCEMENT_REQUIRED = "required"
 ENFORCEMENT_OFF = "off"
 ENFORCEMENT_MODES = (ENFORCEMENT_AUTO, ENFORCEMENT_REQUIRED, ENFORCEMENT_OFF)
+
+
+#: Pairs in one question. Not above stapel-profiles' default
+#: ``PROFILES_PAIRS_MAX``, past which that provider refuses to answer.
+PAIRS_PER_CALL = 500
 
 
 class BlockCheckUnavailable(Exception):
@@ -72,8 +78,42 @@ class BlockCheckUnavailable(Exception):
     """
 
 
+def _user_pk_field():
+    from django.contrib.auth import get_user_model
+
+    return get_user_model()._meta.pk
+
+
+def ids_mismatch_reason() -> str:
+    """Why the provider in this process cannot serve this host's user ids, or
+    ``""``: stapel-profiles answers for UUIDs only.
+
+    Read from the host's configuration (the type of the user model's key, the
+    provider registered) and from nothing else. An id in a request must never
+    be able to change the answer, or one malformed id would switch blocks off
+    for everybody. A text key holding other ids is therefore not seen here.
+    """
+    from django.db.models import IntegerField
+    from stapel_core.comm import comm_setting, function_registry
+
+    from .conf import chat_settings
+
+    if str(comm_setting("FUNCTION_TRANSPORT", "inprocess") or "") != "inprocess":
+        return ""
+    if not isinstance(_user_pk_field(), IntegerField):
+        return ""
+    try:
+        provider = function_registry.get((chat_settings.BLOCK_FUNCTION or "").strip())
+    except Exception:  # noqa: BLE001 — nobody registered: another reason
+        return ""
+    if str(getattr(provider, "__module__", "")).split(".")[0] != "stapel_profiles":
+        return ""
+    return "this project's user ids are integers and stapel-profiles takes UUIDs only"
+
+
 def provider_unreachable_reason() -> str:
-    """Why the block provider cannot be called, or ``""`` when it can."""
+    """Why the block provider cannot be used here at all, or ``""`` when it
+    can: it is not there, or it cannot serve this host's user ids."""
     from stapel_core.comm import function_unreachable_reason
 
     from .conf import chat_settings
@@ -81,7 +121,16 @@ def provider_unreachable_reason() -> str:
     name = (chat_settings.BLOCK_FUNCTION or "").strip()
     if not name:
         return "no BLOCK_FUNCTION is configured"
-    return function_unreachable_reason(name) or ""
+    return function_unreachable_reason(name) or ids_mismatch_reason()
+
+
+def blocks_enforced() -> bool:
+    """Whether blocks are in effect in this deployment. An outage does not
+    change it: a send then answers 503, never "allowed"."""
+    mode = enforcement_mode()
+    if mode == ENFORCEMENT_AUTO:
+        return not provider_unreachable_reason()
+    return mode == ENFORCEMENT_REQUIRED
 
 
 def enforcement_mode() -> str:
@@ -100,9 +149,12 @@ def blocked_pairs(pairs) -> set:
     by construction rather than by discipline.
 
     Raises :class:`BlockCheckUnavailable` when the provider is configured and
-    then fails, and when the deployment declared enforcement ``required`` and
+    then fails or answers in another shape, and when the deployment declared enforcement ``required`` and
     the provider is not there. Those are the two cases that must not read as
     "allowed".
+
+    A question longer than :data:`PAIRS_PER_CALL` is asked in parts. One part
+    without an answer leaves the whole question without one.
     """
     from stapel_core.comm import call
 
@@ -112,9 +164,10 @@ def blocked_pairs(pairs) -> set:
     if mode == ENFORCEMENT_OFF:
         return set()
 
-    wanted = [
-        [str(a), str(b)] for a, b in pairs if str(a) and str(b) and str(a) != str(b)
-    ]
+    wanted = list({
+        frozenset((str(a), str(b))): [str(a), str(b)]
+        for a, b in pairs if str(a) and str(b) and str(a) != str(b)
+    }.values())
     if not wanted:
         return set()
 
@@ -129,18 +182,42 @@ def blocked_pairs(pairs) -> set:
         return set()
 
     name = (chat_settings.BLOCK_FUNCTION or "").strip()
-    try:
-        answer = call(
-            name,
-            {"pairs": wanted},
-            timeout=float(chat_settings.BLOCK_TIMEOUT_S),
-        )
-    except Exception as exc:  # noqa: BLE001 — an outage is not consent
-        logger.warning("stapel_chat: block check via %r failed: %s", name, exc)
-        raise BlockCheckUnavailable(str(exc)) from exc
+    # One budget for the whole question, however many parts it takes.
+    budget = float(chat_settings.BLOCK_TIMEOUT_S)
+    deadline = _now() + budget
+    blocked: set = set()
+    for start in range(0, len(wanted), PAIRS_PER_CALL):
+        left = deadline - _now() if start else budget
+        if left <= 0:
+            logger.warning("stapel_chat: block check via %r ran out of time", name)
+            raise BlockCheckUnavailable(f"{name!r} ran out of time")
+        try:
+            answer = call(
+                name, {"pairs": wanted[start:start + PAIRS_PER_CALL]}, timeout=left
+            )
+        except Exception as exc:  # noqa: BLE001 — an outage is not consent
+            logger.warning("stapel_chat: block check via %r failed: %s", name, exc)
+            raise BlockCheckUnavailable(str(exc)) from exc
+        blocked |= _read_answer(name, answer)
+    return blocked
 
-    blocked = (answer or {}).get("blocked") or []
-    return {frozenset((str(a), str(b))) for a, b in blocked if a and b}
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _read_answer(name: str, answer) -> set:
+    """The pairs in ``{"blocked": [[a, b], ...]}``. Any other shape is a
+    provider that did not answer, never one that said "nobody"."""
+    collections = (list, tuple, set, frozenset)
+    blocked = answer.get("blocked") if isinstance(answer, dict) else None
+    if not isinstance(blocked, collections) or not all(
+        isinstance(pair, collections) and len(pair) == 2 and all(pair)
+        for pair in blocked
+    ):
+        logger.warning("stapel_chat: block check via %r gave a malformed answer", name)
+        raise BlockCheckUnavailable(f"{name!r} gave a malformed answer")
+    return {frozenset(str(uid) for uid in pair) for pair in blocked}
 
 
 def is_blocked(user_a, user_b) -> bool:
@@ -154,8 +231,11 @@ __all__ = [
     "ENFORCEMENT_MODES",
     "ENFORCEMENT_OFF",
     "ENFORCEMENT_REQUIRED",
+    "PAIRS_PER_CALL",
     "blocked_pairs",
+    "blocks_enforced",
     "enforcement_mode",
+    "ids_mismatch_reason",
     "is_blocked",
     "provider_unreachable_reason",
 ]

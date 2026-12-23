@@ -1438,7 +1438,17 @@
           "chat_kinds": {
             "type": "array",
             "items": {
-              "type": "string"
+              "allOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "direct",
+                    "group",
+                    "support"
+                  ],
+                  "description": "A conversation kind"
+                }
+              ]
             },
             "description": "Conversation kinds that may be created (``CHAT_KINDS``)"
           },
@@ -1467,6 +1477,14 @@
             "type": "integer",
             "description": "Attachments per message (``MAX_ATTACHMENTS``)"
           },
+          "max_group_participants": {
+            "type": "integer",
+            "description": "Other people one group may be created with (``MAX_GROUP_PARTICIPANTS``)"
+          },
+          "blocks_enforced": {
+            "type": "boolean",
+            "description": "Whether a block closes direct threads in this deployment (``BLOCK_ENFORCEMENT`` and a provider that can serve it). Says nothing about any person"
+          },
           "max_preview_b64_bytes": {
             "type": "integer",
             "description": "Ceiling on an inline ``preview_b64`` data URI a client sends (``MAX_PREVIEW_B64_BYTES``)"
@@ -1489,6 +1507,14 @@
           "moderation_target_type": {
             "type": "string",
             "description": "The stapel-moderation target type a report about a message names (``MODERATION_TARGET_TYPE``); empty when messages are not reportable here"
+          },
+          "direct_message_push": {
+            "type": "boolean",
+            "description": "Whether a message in a direct thread notifies the other person (``DIRECT_MESSAGE_PUSH`` with a notification type named)"
+          },
+          "viewing_lease_s": {
+            "type": "integer",
+            "description": "Seconds one socket ``viewing`` frame holds back the caller's own direct-message notification for that thread (``VIEWING_LEASE_S``): repeat it every ~4 seconds while the thread is on screen and send ``active: false`` when it no longer is; ``0`` = the frame changes nothing here"
           }
         },
         "required": [
@@ -1496,14 +1522,18 @@
           "attachment_metadata",
           "attachment_types",
           "attachments",
+          "blocks_enforced",
           "chat_kinds",
+          "direct_message_push",
           "edit_window_s",
           "location_attachments",
           "max_attachments",
           "max_body_length",
+          "max_group_participants",
           "max_preview_b64_bytes",
           "moderation_target_type",
-          "subject_types"
+          "subject_types",
+          "viewing_lease_s"
         ]
       },
       "ConversationResponse": {
@@ -1515,7 +1545,17 @@
             "description": "Conversation id (UUID)"
           },
           "kind": {
-            "type": "string",
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "direct",
+                  "group",
+                  "support"
+                ],
+                "description": "``direct`` / ``group`` / ``support``"
+              }
+            ],
             "description": "``direct`` / ``group`` / ``support``"
           },
           "scope_key": {
@@ -1595,7 +1635,16 @@
             "description": "Where the REQUESTING user's history of this thread starts, or ``null`` until they clear it (``POST /conversations/{id}/clear``); everything created at or before it is gone from what this caller is served — the message list, ``unread_count``, ``last_message`` and ``?search=``"
           },
           "membership": {
-            "type": "string",
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "explicit",
+                  "scope"
+                ],
+                "description": "``explicit`` (the participants are the membership) or ``scope`` (a ROOM: every member of ``scope_key`` reads and writes, and ``participants`` lists only those who have opened it)"
+              }
+            ],
             "description": "``explicit`` (the participants are the membership) or ``scope`` (a ROOM: every member of ``scope_key`` reads and writes, and ``participants`` lists only those who have opened it)"
           },
           "title": {
@@ -1663,7 +1712,17 @@
         "description": "Create a conversation.",
         "properties": {
           "kind": {
-            "type": "string",
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "direct",
+                  "group",
+                  "support"
+                ],
+                "description": "``direct`` / ``group`` / ``support``; ``direct`` takes exactly one other participant, and ``support`` opens a thread for the requesting user with no other participants"
+              }
+            ],
             "description": "``direct`` / ``group`` / ``support``; ``direct`` takes exactly one other participant, and ``support`` opens a thread for the requesting user with no other participants"
           },
           "participant_ids": {
@@ -1671,7 +1730,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Other participants to add (the requesting user is always a participant)"
+            "description": "Other participants to add (the requesting user is always a participant). A group takes at most ``max_group_participants`` of them (capabilities), repeats and the requesting user not counted"
           },
           "subject_type": {
             "type": "string",
@@ -1686,7 +1745,16 @@
             "description": "Ignored — the scope is resolved server-side from the SCOPE_PROVIDER seam; present for symmetry only"
           },
           "membership": {
-            "type": "string",
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "explicit",
+                  "scope"
+                ],
+                "description": "``explicit`` (default — the participants are the membership) or ``scope`` (a ROOM every member of the caller's scope reads and writes: ``kind=group``, no ``participant_ids``, and the scope provider's ``can_manage_rooms`` to create it)"
+              }
+            ],
             "description": "``explicit`` (default — the participants are the membership) or ``scope`` (a ROOM every member of the caller's scope reads and writes: ``kind=group``, no ``participant_ids``, and the scope provider's ``can_manage_rooms`` to create it)"
           },
           "title": {
@@ -1718,7 +1786,16 @@
             "description": "That message's position in the thread — the newest one in it — so a client can tell whether the line it holds is still the row's current one; it is NOT always equal to the conversation's ``last_seq``"
           },
           "kind": {
-            "type": "string",
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "system"
+                ],
+                "description": "``text`` or ``system``"
+              }
+            ],
             "description": "``text`` or ``system``"
           },
           "created_at": {
@@ -1782,7 +1859,7 @@
           },
           "delivered_upto_seq": {
             "type": "integer",
-            "description": "seq of the newest message the client holds; omit it (or send 0) to leave the delivery marker alone. Both markers only ever move forward"
+            "description": "seq of the newest message the client holds; omit it (or send 0) to leave the delivery marker alone. A number below the stored marker is ignored"
           }
         },
         "required": [
@@ -1791,7 +1868,7 @@
       },
       "MarkReadResponse": {
         "type": "object",
-        "description": "Whether each marker moved (a marker never goes backwards).",
+        "description": "Whether each marker moved (a number below the stored one does not).",
         "properties": {
           "updated": {
             "type": "boolean",
@@ -1828,7 +1905,16 @@
             "description": "Position in the conversation's revision journal, changing on every edit, delete, hide and unhide — the realtime resume cursor, never a sort key"
           },
           "kind": {
-            "type": "string",
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "system"
+                ],
+                "description": "``text`` or ``system``"
+              }
+            ],
             "description": "``text`` or ``system``"
           },
           "body": {
@@ -2054,16 +2140,25 @@
             "description": "The participant's user id"
           },
           "role": {
-            "type": "string",
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "member",
+                  "operator"
+                ],
+                "description": "``member`` or ``operator``"
+              }
+            ],
             "description": "``member`` or ``operator``"
           },
           "last_read_seq": {
             "type": "integer",
-            "description": "seq of the newest message this participant has read"
+            "description": "seq of the newest message this participant has read; while a block separates the two people of a direct thread (either way round), the other person's is the seq of their own last message there. Not guaranteed to be monotonic: clients MUST keep the highest value they have seen (a block, a repaired marker or an erased last message can show a lower one)"
           },
           "last_delivered_seq": {
             "type": "integer",
-            "description": "seq of the newest message their client acknowledged receiving — a weaker fact than read, so a UI that draws one tick and two ticks needs both"
+            "description": "seq of the newest message their client acknowledged receiving — a weaker fact than read, so a UI that draws one tick and two ticks needs both; held behind a block, and not guaranteed to be monotonic, like ``last_read_seq``"
           },
           "online": {
             "type": "boolean",
