@@ -53,8 +53,8 @@ CTO-facing config axes (capability-config.md §16):
   a notification to the other person (``notify.py``). Off by default.
 - ``VIEWING_LEASE_S`` — how long a client's "this thread is on screen" signal
   holds that notification back.
-- ``DIRECT_MESSAGE_AUTHORIZER`` — who may open a direct thread with whom, and
-  write into one (``authorize.py``). Everybody, by default.
+- ``DIRECT_MESSAGE_AUTHORIZER`` — who may open a direct thread with whom, write
+  into one, and put whom into a group (``authorize.py``). Everybody, by default.
 - ``PUSH_URL_BUILDER`` — what route a chat notification opens.
 - ``SUBJECT_TYPES`` — the OPEN subject-type registry (``subjects.py``), EMPTY
   out of the box. Each policy names the ``card_function`` that renders that
@@ -154,12 +154,14 @@ DEFAULTS = {
     "DIRECT_MESSAGE_PUSH": False,
     # Seconds one ``viewing`` frame ("this thread is on my screen") holds back
     # that person's direct-message notification (an "int" axis). A client
-    # repeats the frame at about half of this. It is also the longest a socket
-    # that died silently can go on suppressing. 0 = never suppress.
-    "VIEWING_LEASE_S": 25,
+    # repeats the frame every ~4 s, so one lost frame does not end the lease. It
+    # is also the longest a client that died silently can go on suppressing.
+    # 0 = never suppress.
+    "VIEWING_LEASE_S": 10,
     # Dotted path to ``f(initiator, target_id, context) -> bool``
-    # (authorize.py): may this person open a direct thread with that one, or
-    # write into it. Anything but a truthy answer refuses.
+    # (authorize.py): may this person open a direct thread with that one, write
+    # into it, or put them into a group. A plain function; anything but True
+    # refuses.
     "DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.authorize.allow_any",
     # Dotted path to ``f(*, kind, conversation, message) -> str``: the screen a
     # chat notification opens, carried as ``push_url``. "" or None = no link:

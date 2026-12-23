@@ -7,10 +7,11 @@ does not exist, is blocked or is not to be reached.
 import uuid
 
 import pytest
+from django.contrib.auth import get_user_model
 from stapel_core.comm import function, function_registry
 
 from stapel_chat import services
-from stapel_chat.authorize import ACTION_OPEN, ACTION_SEND
+from stapel_chat.authorize import ACTION_ADD, ACTION_OPEN, ACTION_SEND
 from stapel_chat.checks import check_direct_message_authorizer
 from stapel_chat.models import Conversation
 
@@ -33,6 +34,53 @@ def broken(initiator, target_id, context):
 
 def no_verdict(initiator, target_id, context):
     return None
+
+
+def yes_word(initiator, target_id, context):
+    return "yes"
+
+
+def one(initiator, target_id, context):
+    return 1
+
+
+def truthy_instance(initiator, target_id, context):
+    return object()
+
+
+async def coroutine_no(initiator, target_id, context):
+    return False
+
+
+async def coroutine_yes(initiator, target_id, context):
+    return True
+
+
+class Policy:
+    """A class where a function was meant: calling it builds an instance."""
+
+    def __init__(self, initiator, target_id, context):
+        pass
+
+
+class _AsyncPolicy:
+    async def __call__(self, initiator, target_id, context):
+        return True
+
+
+async_instance = _AsyncPolicy()
+NOT_A_FUNCTION = 1
+
+#: Everything that is not a plain yes, by name in this module.
+NOT_A_YES = [
+    "refuse", "broken", "no_verdict", "one", "yes_word", "truthy_instance",
+    "coroutine_no", "coroutine_yes", "Policy", "async_instance", "NOT_A_FUNCTION",
+]
+
+
+def not_ben(initiator, target_id, context):
+    ASKED.append((initiator.pk, target_id, context))
+    return get_user_model().objects.filter(pk=target_id).exclude(username="ben").exists()
 
 
 @pytest.fixture(autouse=True)
@@ -58,13 +106,18 @@ def test_by_default_anybody_may_write_to_anybody(pair, api_client):  # noqa: F81
     assert _open(api_client, ben.pk).status_code == 201
 
 
-@pytest.mark.parametrize("authorizer", ["refuse", "broken", "no_verdict"])
-def test_no_yes_opens_no_thread(pair, settings, authorizer):  # noqa: F811
+@pytest.mark.parametrize("authorizer", NOT_A_YES)
+def test_only_true_itself_allows(pair, settings, authorizer):  # noqa: F811
     ann, ben = pair
+    there = services.create_direct(owner=ann, other_user_id=ben.pk, scope_key="was")
     settings.STAPEL_CHAT = _use(authorizer)
     with pytest.raises(services.SendRefused):
         _direct(ann, ben)
-    assert Conversation.objects.count() == 0
+    with pytest.raises(services.SendRefused):
+        services.create_group(owner=ann, participant_ids=[ben.pk])
+    with pytest.raises(services.SendRefused):
+        services.post_message(conversation=there, sender=ann, body="x")
+    assert Conversation.objects.count() == 1
 
 
 def test_the_authorizer_is_told_who_whom_and_about_what(pair, settings):  # noqa: F811
@@ -167,11 +220,11 @@ def test_a_denied_pair_keeps_its_history_and_can_add_nothing(
     assert refused.json()["localizable_error"] == "error.403.chat_send_refused"
 
 
-def test_groups_support_and_system_lines_never_ask(pair, settings):  # noqa: F811
+def test_group_support_and_system_lines_never_ask(pair, settings):  # noqa: F811
     ann, ben = pair
     conv = _direct(ann, ben)
-    settings.STAPEL_CHAT = _use("refuse")
     group = services.create_group(owner=ann, participant_ids=[ben.pk])
+    settings.STAPEL_CHAT = _use("refuse")
     services.post_message(conversation=group, sender=ann, body="all")
     support = services.create_support(customer=ann)
     services.post_message(conversation=support, sender=ann, body="help")
@@ -185,7 +238,81 @@ def test_groups_support_and_system_lines_never_ask(pair, settings):  # noqa: F81
     ({**ON, "DIRECT_MESSAGE_AUTHORIZER": f"{__name__}.refuse"}, []),
     ({"DIRECT_MESSAGE_AUTHORIZER": "no.such.thing"}, ["stapel_chat.E023"]),
     ({"DIRECT_MESSAGE_AUTHORIZER": ""}, ["stapel_chat.E023"]),
+    *[
+        ({"DIRECT_MESSAGE_AUTHORIZER": f"{__name__}.{name}"}, ["stapel_chat.E023"])
+        for name in ("coroutine_no", "coroutine_yes", "Policy", "async_instance", "NOT_A_FUNCTION")
+    ],
 ])
 def test_the_boot_check(settings, config, ids):
     settings.STAPEL_CHAT = config
     assert [i.id for i in check_direct_message_authorizer(None)] == ids
+
+
+# ── putting somebody into a group ────────────────────────────────────────
+
+
+def _group(client, *members):
+    return client.post(
+        URL, {"kind": "group", "participant_ids": [str(m) for m in members]},
+        format="json",
+    )
+
+
+def test_a_group_is_no_way_round_the_authorizer(pair, settings, api_client):  # noqa: F811
+    from stapel_chat.conftest import _make_user
+
+    ann, ben = pair
+    cat = _make_user("cat", "cat@example.com")
+    settings.STAPEL_CHAT = _use("not_ben")
+    api_client.force_authenticate(user=ann)
+    direct = _open(api_client, ben.pk)
+    group = _group(api_client, cat.pk, ben.pk)
+    assert direct.status_code == group.status_code == 403
+    assert direct.json() == group.json()
+    assert Conversation.objects.count() == 0
+
+    # Everybody is asked about, whoever is refused; the owner never is.
+    asked = ASKED[1:]
+    assert {target for _, target, _ in asked} == {str(cat.pk), str(ben.pk)}
+    assert {(who, ctx.action, ctx.conversation_id) for who, _, ctx in asked} == {
+        (ann.pk, ACTION_ADD, None)
+    }
+    ASKED.clear()
+    assert _group(api_client, cat.pk, str(ann.pk).upper()).status_code == 201
+    assert [target for _, target, _ in ASKED] == [str(cat.pk)]
+
+
+@pytest.mark.parametrize("unknown", [uuid.uuid4(), "not-an-id"])
+def test_an_unknown_group_member_answers_what_a_refused_one_does(
+    pair, settings, api_client, unknown  # noqa: F811
+):
+    ann, ben = pair
+    api_client.force_authenticate(user=ann)
+    missing = _group(api_client, ben.pk, unknown)
+    settings.STAPEL_CHAT = _use("refuse")
+    refused = _group(api_client, ben.pk)
+    assert missing.status_code == refused.status_code == 403
+    assert missing.json() == refused.json()
+    assert Conversation.objects.count() == 0
+
+
+def test_one_member_spelled_two_ways_joins_once(pair, api_client):  # noqa: F811
+    ann, ben = pair
+    api_client.force_authenticate(user=ann)
+    made = _group(api_client, ben.pk, str(ben.pk).upper(), ben.pk.hex)
+    assert made.status_code == 201
+    assert len(made.json()["participants"]) == 2
+
+
+@pytest.mark.parametrize("spell", [str, lambda pk: str(pk).upper(), lambda pk: pk.hex])
+def test_a_direct_thread_with_oneself_is_a_400_however_the_id_is_spelled(
+    pair, api_client, spell  # noqa: F811
+):
+    ann, _ben = pair
+    api_client.force_authenticate(user=ann)
+    answer = _open(api_client, spell(ann.pk))
+    assert answer.status_code == 400
+    assert answer.json()["localizable_error"] == "error.400.chat_invalid_direct"
+    with pytest.raises(services.SendRefused):
+        services.create_direct(owner=ann, other_user_id=spell(ann.pk))
+    assert Conversation.objects.count() == 0

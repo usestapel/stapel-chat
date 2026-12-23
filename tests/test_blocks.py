@@ -700,38 +700,74 @@ class TestAnExistingThreadAfterTheBlock:
         services.mark_read(conversation=group, user=other_user, upto_seq=1)
         assert receipts == [("read", str(conv.pk), 1), ("read", str(group.pk), 1)]
 
-    @pytest.mark.parametrize("fail", [False, True])
-    def test_rest_markers_of_a_blocked_counterpart_read_zero(
-        self, user, other_user, blocking, api_client, fail
+    @staticmethod
+    def _markers(api_client, url, person):
+        """``{conversation id: (read, delivered)}`` of ``person`` over REST."""
+        body = api_client.get(url).json()
+        return {
+            row["id"]: (p["last_read_seq"], p["last_delivered_seq"])
+            for row in (body["items"] if "items" in body else [body])
+            for p in row["participants"] if p["user_id"] == str(person.pk)
+        }
+
+    def test_a_blocked_counterpart_s_markers_stop_at_their_last_message(
+        self, user, other_user, blocking, api_client
     ):
+        """What they wrote after, they had seen; what they read since is
+        theirs."""
         conv = _direct(user, other_user)
         group = services.create_group(owner=user, participant_ids=[other_user.pk])
         for thread in (conv, group):
-            services.post_message(conversation=thread, sender=user, body="x")
+            for sender in (user, other_user, user):  # seq 1, 2, 3
+                services.post_message(conversation=thread, sender=sender, body="x")
             for person in (user, other_user):
-                services.mark_read(conversation=thread, user=person, upto_seq=1)
-                services.mark_delivered(conversation=thread, user=person, upto_seq=1)
-        calls = blocking(blocked=[(user.pk, other_user.pk)], fail=fail)
+                services.mark_read(conversation=thread, user=person, upto_seq=2)
+                services.mark_delivered(conversation=thread, user=person, upto_seq=2)
         api_client.force_authenticate(user=user)
+        listing = "/chat/api/v1/conversations"
+        detail = f"{listing}/{conv.pk}"
+        before = self._markers(api_client, detail, other_user)
+        calls = blocking(blocked=[(user.pk, other_user.pk)])
+        assert self._markers(api_client, detail, other_user) == before
 
-        def markers(url):
-            body = api_client.get(url).json()
-            return {
-                (row["kind"], p["user_id"]): (p["last_read_seq"], p["last_delivered_seq"])
-                for row in (body["items"] if "items" in body else [body])
-                for p in row["participants"]
-            }
-
-        listed = markers("/chat/api/v1/conversations")
-        assert len(calls) == 1  # one question for the whole page
-        assert listed == {
-            ("direct", str(user.pk)): (1, 1),
-            ("direct", str(other_user.pk)): (0, 0),
-            ("group", str(user.pk)): (1, 1),
-            ("group", str(other_user.pk)): (1, 1),
+        for thread in (conv, group):
+            services.mark_read(conversation=thread, user=other_user, upto_seq=3)
+            services.mark_delivered(conversation=thread, user=other_user, upto_seq=3)
+        calls.clear()
+        assert self._markers(api_client, listing, other_user) == {
+            str(conv.pk): (2, 2), str(group.pk): (3, 3),
         }
-        detail = markers(f"/chat/api/v1/conversations/{conv.pk}")
-        assert detail[("direct", str(other_user.pk))] == (0, 0)
+        assert len(calls) == 1  # one question for the whole page
+        assert self._markers(api_client, listing, user)[str(conv.pk)] == (2, 2)
+
+    def test_the_floor_is_never_above_the_true_marker(
+        self, user, other_user, blocking, api_client
+    ):
+        """They wrote without ever sending a receipt."""
+        conv = _direct(user, other_user)
+        services.post_message(conversation=conv, sender=other_user, body="x")
+        blocking(blocked=[(user.pk, other_user.pk)])
+        api_client.force_authenticate(user=user)
+        url = f"/chat/api/v1/conversations/{conv.pk}"
+        assert self._markers(api_client, url, other_user) == {str(conv.pk): (0, 0)}
+
+    def test_a_block_store_outage_leaves_the_rest_markers_alone(
+        self, user, other_user, blocking, receipts, api_client
+    ):
+        conv = _direct(user, other_user)
+        services.post_message(conversation=conv, sender=user, body="x")
+        services.mark_read(conversation=conv, user=other_user, upto_seq=1)
+        services.mark_delivered(conversation=conv, user=other_user, upto_seq=1)
+        services.post_message(conversation=conv, sender=user, body="y")
+        receipts.clear()
+        blocking(fail=True)
+        services.mark_read(conversation=conv, user=other_user, upto_seq=2)
+        api_client.force_authenticate(user=user)
+        for url in ("", f"/{conv.pk}"):
+            assert self._markers(
+                api_client, f"/chat/api/v1/conversations{url}", other_user
+            ) == {str(conv.pk): (2, 1)}
+        assert receipts == []  # the live frame stays withheld
 
     def test_a_guest_learns_no_marker_through_the_block_either(
         self, user, other_user, blocking
@@ -741,7 +777,7 @@ class TestAnExistingThreadAfterTheBlock:
         conv = _direct(user, other_user)
         blocking(blocked=[(user.pk, other_user.pk)])
         answer = services.presence_for([conv], viewer=user)
-        assert answer[str(other_user.pk)]["withheld"] is True
+        assert answer[str(other_user.pk)]["seen_through"] == {conv.pk: 0}
         assert answer[str(other_user.pk)]["online"] is False
 
     def test_group_presence_and_mentions_are_not_filtered(
@@ -753,3 +789,28 @@ class TestAnExistingThreadAfterTheBlock:
         presence.on_connect(other_user.pk)
         assert flips == [str(group.pk)]
         assert services.presence_for([group], viewer=user)[str(other_user.pk)]["online"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("answer", [
+    None, {}, [], "no", {"blocked": None}, {"blocked": "none"}, {"blocked": {"a": "b"}},
+    {"blocked": [["only-one"]]}, {"blocked": [["a", None]]}, {"blocked": ["ab"]},
+])
+def test_an_answer_that_is_not_one_is_an_outage_and_never_nobody_blocked(
+    user, other_user, receipts, answer
+):
+    from stapel_chat.blocks import BlockCheckUnavailable, blocked_pairs
+
+    conv = _direct(user, other_user)
+    services.post_message(conversation=conv, sender=user, body="x")
+    function_registry._providers.pop(BLOCK_FUNCTION, None)
+    function_registry.register(BLOCK_FUNCTION, lambda payload: answer)
+    try:
+        with pytest.raises(BlockCheckUnavailable):
+            blocked_pairs([(user.pk, other_user.pk)])
+        with pytest.raises(BlockCheckUnavailable):
+            services.post_message(conversation=conv, sender=user, body="x")
+        services.mark_read(conversation=conv, user=other_user, upto_seq=1)
+        assert receipts == []
+    finally:
+        function_registry._providers.pop(BLOCK_FUNCTION, None)

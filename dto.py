@@ -11,8 +11,8 @@ class ParticipantResponse:
     Attributes:
         user_id: The participant's user id.
         role: ``member`` or ``operator``.
-        last_read_seq: seq of the newest message this participant has read; ``0`` also for the other person of a direct thread while a block separates the two (either way round), or while that cannot be checked.
-        last_delivered_seq: seq of the newest message their client acknowledged receiving — a weaker fact than read, so a UI that draws one tick and two ticks needs both; ``0`` behind a block, like ``last_read_seq``.
+        last_read_seq: seq of the newest message this participant has read; while a block separates the two people of a direct thread (either way round), the other person's is held at their own last message there.
+        last_delivered_seq: seq of the newest message their client acknowledged receiving — a weaker fact than read, so a UI that draws one tick and two ticks needs both; held behind a block like ``last_read_seq``.
         online: Whether THIS participant is connected right now, derived on the server from their own sockets (:mod:`stapel_chat.presence`) and never from the reader's.
             A client that renders "online" from its own socket state is
             stating that its own network is up and labelling it with somebody
@@ -601,7 +601,7 @@ class ChatCapabilitiesResponse:
         subject_types: Subject types a conversation may be about (``SUBJECT_TYPES``), names only.
         moderation_target_type: The stapel-moderation target type a report about a message names (``MODERATION_TARGET_TYPE``); empty when messages are not reportable here.
         direct_message_push: Whether a message in a direct thread notifies the other person (``DIRECT_MESSAGE_PUSH`` with a notification type named).
-        viewing_lease_s: Seconds one socket ``viewing`` frame holds back the caller's own direct-message notification for that thread (``VIEWING_LEASE_S``): repeat it at about half this while the thread is on screen; ``0`` = the frame changes nothing here.
+        viewing_lease_s: Seconds one socket ``viewing`` frame holds back the caller's own direct-message notification for that thread (``VIEWING_LEASE_S``): repeat it every ~4 seconds while the thread is on screen and send ``active: false`` when it no longer is; ``0`` = the frame changes nothing here.
     """
 
     chat_kinds: List[str]

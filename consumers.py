@@ -583,10 +583,24 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
     #: ``viewing`` writes nothing anybody else can see, so it is not one.
     reauthorize_frames = frozenset({SEND, EDIT, DELETE, READ, DELIVERED, ACTIVITY})
 
-    async def disconnect(self, code):
-        await super().disconnect(code)
+    async def __call__(self, scope, receive, send):
+        # Not in ``disconnect``: a consumer that dies of an error or is
+        # cancelled never gets one.
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._end_viewing()
+
+    async def close(self, *args, **kwargs):
+        # The peer of a server-side close may never answer it.
+        try:
+            await super().close(*args, **kwargs)
+        finally:
+            await self._end_viewing()
+
+    async def _end_viewing(self) -> None:
+        """Drop THIS connection's lease; safe to repeat."""
         if getattr(self, "_viewing", False):
-            self._viewing = False
             await database_sync_to_async(_viewing_ended)(
                 self._user_id(), self.conversation_id, self.channel_name
             )
@@ -687,7 +701,8 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
         await self._run(_do_activity, frame)
 
     async def on_viewing(self, frame):
-        # Set first: a close must clear whatever this frame managed to write.
+        # Set first and never unset: the end of the connection must clear
+        # whatever this frame managed to write.
         self._viewing = True
         await self._run(
             lambda c, u, p: _do_viewing(c, u, p, session_id=self.channel_name), frame

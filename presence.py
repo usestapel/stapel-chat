@@ -300,13 +300,21 @@ def viewing_cache_is_shared() -> bool:
     return _viewing_cache() is not None
 
 
+def valid_lease(value) -> bool:
+    """Whether ``value`` is a number of seconds; anything else is
+    ``stapel_chat.E024`` at boot and the default at run time."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def viewing_lease_s() -> int:
     """Seconds one ``viewing`` signal counts here; 0 when it changes nothing
     (no direct push, suppression set off, or no shared cache)."""
-    from .conf import chat_settings
+    from .conf import DEFAULTS, chat_settings
     from .notify import direct_message_push_enabled
 
-    lease = max(0, int(chat_settings.VIEWING_LEASE_S or 0))
+    lease = chat_settings.VIEWING_LEASE_S
+    if not valid_lease(lease):
+        lease = DEFAULTS["VIEWING_LEASE_S"]
     if not lease or not direct_message_push_enabled() or not viewing_cache_is_shared():
         return 0
     return lease
@@ -453,6 +461,7 @@ __all__ = [
     "start_viewing",
     "stop_viewing",
     "touch",
+    "valid_lease",
     "viewing_cache_is_shared",
     "viewing_lease_s",
 ]

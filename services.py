@@ -29,6 +29,7 @@ from django.db.models import (
     DateTimeField,
     Exists,
     IntegerField,
+    Max,
     OuterRef,
     Q,
     Subquery,
@@ -39,7 +40,7 @@ from django.utils import timezone
 from stapel_core.comm import mutate_and_emit
 
 from . import realtime
-from .authorize import ACTION_OPEN, ACTION_SEND, DirectContext, may_reach
+from .authorize import ACTION_ADD, ACTION_OPEN, ACTION_SEND, DirectContext, may_reach
 from .activity import resolve_activity
 from .attachments import prepare_attachments
 # Re-exported deliberately: every caller catches this module's refusals as
@@ -263,6 +264,8 @@ def create_direct(
 
     # One person is one key, however the caller spelled the id.
     other_pk = _user_pk(other_user_id)
+    if other_pk == owner.pk:
+        raise SendRefused()
     if other_pk is not None:
         other_user_id = other_pk
     key = _direct_key(scope_key, owner.pk, other_user_id, subject_type, subject_key)
@@ -320,7 +323,12 @@ def create_group(
 ) -> Conversation:
     """Create a group thread with ``owner`` plus ``participant_ids`` (deduped).
     Group threads are never deduplicated — each call is a new conversation, so
-    the subject here is a label rather than half of an identity."""
+    the subject here is a label rather than half of an identity.
+
+    Putting somebody into a group reaches them as a direct thread does, so
+    ``DIRECT_MESSAGE_AUTHORIZER`` is asked about each member. One refused, or
+    one who does not exist, refuses the whole group with the same
+    :class:`SendRefused`, and nothing is created."""
     subject_type = (subject_type or "").strip()
     subject_key = (subject_key or "").strip()
     if subject_type or subject_key:
@@ -329,6 +337,14 @@ def create_group(
                 "a subject needs both subject_type and subject_key"
             )
         resolve_subject_type(subject_type)
+    members = _reachable_members(
+        owner,
+        participant_ids or [],
+        DirectContext(
+            action=ACTION_ADD, scope_key=scope_key,
+            subject_type=subject_type, subject_key=subject_key,
+        ),
+    )
     with mutate_and_emit() as emit:
         conv = Conversation.objects.create(
             kind=ConversationKind.GROUP,
@@ -336,7 +352,10 @@ def create_group(
             subject_type=subject_type,
             subject_key=subject_key,
         )
-        _add_members(conv, owner, participant_ids or [])
+        ConversationParticipant.objects.bulk_create(
+            ConversationParticipant(conversation=conv, user_id=pk)
+            for pk in (owner.pk, *members)
+        )
         _emit_created(emit, conv, creator=owner)
     return conv
 
@@ -786,15 +805,26 @@ def _emit_created(emit, conv: Conversation, creator=None) -> None:
     )
 
 
-def _add_members(conv: Conversation, owner, participant_ids) -> None:
-    rows = [ConversationParticipant(conversation=conv, user=owner)]
-    seen = {str(owner.pk)}
-    for uid in participant_ids:
-        if str(uid) in seen:
-            continue
-        seen.add(str(uid))
-        rows.append(ConversationParticipant(conversation=conv, user_id=uid))
-    ConversationParticipant.objects.bulk_create(rows, ignore_conflicts=True)
+def _reachable_members(owner, participant_ids, context: DirectContext) -> list:
+    """The pks of ``participant_ids`` without ``owner`` and repeats, or
+    :class:`SendRefused` when one is unknown or refused by the authorizer.
+
+    Everybody is looked up and asked about before anybody is refused, as in
+    :func:`_refuse_unreachable_target`.
+    """
+    from django.contrib.auth import get_user_model
+
+    pks = list(dict.fromkeys(_user_pk(uid) for uid in participant_ids))
+    if None in pks:
+        raise SendRefused()
+    pks = [pk for pk in pks if pk != owner.pk]
+    if not pks:
+        return []
+    known = get_user_model().objects.filter(pk__in=pks).count()
+    allowed = [may_reach(owner, pk, context) for pk in pks]
+    if known != len(pks) or not all(allowed):
+        raise SendRefused()
+    return pks
 
 
 # ── Sending ─────────────────────────────────────────────────────────────
@@ -1706,9 +1736,14 @@ def _advance_marker(conversation, user, upto_seq, field, broadcast) -> bool:
         .first()
     )
     upto = min(int(upto_seq), last_seq or 0)
-    moved = ConversationParticipant.objects.filter(
-        conversation=conversation, user=user, **{f"{field}__lt": upto}
-    ).update(**{field: upto})
+    row = ConversationParticipant.objects.filter(conversation=conversation, user=user)
+    moved = row.filter(**{f"{field}__lt": upto}).update(**{field: upto})
+    if not moved and row.filter(**{f"{field}__gt": last_seq or 0}).exists():
+        # Stored before markers were bounded. The lock keeps a message being
+        # written now, and its marker, from looking like one of those.
+        with transaction.atomic():
+            end = _lock_conversation(conversation.pk).last_seq
+            return bool(row.filter(**{f"{field}__gt": end}).update(**{field: upto}))
     if moved and not _blocked_direct_threads([conversation.pk], user.pk):
         broadcast(conversation, user.pk, upto)
     return bool(moved)
@@ -2622,9 +2657,11 @@ def presence_for(conversations, viewer=None) -> dict:
     the unfiltered read for server-side callers; every HTTP path passes one.
 
     Somebody a block separates from the viewer in a direct thread on this page
-    is answered offline and marked ``withheld``, which also blanks their read
-    and delivery markers in that thread (``views.conversation_to_dto``). That
-    holds for a guest viewer too.
+    is answered offline, also while the block store cannot answer. A block that
+    IS known adds ``seen_through``, ``{conversation id: the seq of their own
+    last message there}``: the most their markers in that thread may show
+    (``views.conversation_to_dto``). An outage adds nothing, or every direct
+    thread's receipts would jump back with it.
     """
     from .presence import UNKNOWN, readable_by, snapshot
 
@@ -2632,6 +2669,7 @@ def presence_for(conversations, viewer=None) -> dict:
         str(p.user_id) for c in conversations for p in c.participants.all()
     }
     withheld: set = set()
+    blocked: set = set()
     if viewer is not None:
         me = str(viewer.pk)
         others = {
@@ -2639,12 +2677,35 @@ def presence_for(conversations, viewer=None) -> dict:
             for c in conversations if c.kind == ConversationKind.DIRECT
             for p in c.participants.all() if str(p.user_id) != me
         }
-        hits = _blocked_or_unknown([(me, other) for other in others])
-        withheld = {other for other in others if frozenset((me, other)) in hits}
+        pairs = [(me, other) for other in others]
+        try:
+            hits = blocked_pairs(pairs)
+            blocked = {other for other in others if frozenset((me, other)) in hits}
+            withheld = blocked
+        except BlockCheckUnavailable:
+            withheld = others
     out = {}
     if viewer is None or readable_by(viewer):
         out = snapshot(user_ids - withheld)
-    out.update({uid: {**UNKNOWN, "withheld": True} for uid in withheld})
+    out.update({uid: dict(UNKNOWN) for uid in withheld})
+    if blocked:
+        threads = {
+            (c.pk, str(p.user_id)): 0
+            for c in conversations if c.kind == ConversationKind.DIRECT
+            for p in c.participants.all() if str(p.user_id) in blocked
+        }
+        # Deleted and hidden messages count: writing them was still seeing.
+        spoke = (
+            Message.objects.filter(
+                conversation__in={cid for cid, _ in threads}, sender__in=blocked
+            )
+            .order_by()
+            .values_list("conversation", "sender")
+            .annotate(last=Max("seq"))
+        )
+        threads.update({(cid, str(uid)): last for cid, uid, last in spoke})
+        for (cid, uid), last in threads.items():
+            out[uid].setdefault("seen_through", {})[cid] = last
     return out
 
 

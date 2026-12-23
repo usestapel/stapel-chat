@@ -451,12 +451,12 @@ def conversation_to_dto(
     presence = presence or {}
 
     def marker(participant, field: str) -> int:
-        """A participant's marker; 0 for a direct counterpart behind a block
-        (``services.presence_for``): how far they read since is theirs."""
+        """A participant's marker, never past the thread's end. A direct
+        counterpart behind a block shows no more than their own last message
+        proves they saw (``services.presence_for``)."""
+        shown = min(getattr(participant, field), conv.last_seq)
         state = presence.get(str(participant.user_id)) or {}
-        if conv.kind == ConversationKind.DIRECT and state.get("withheld"):
-            return 0
-        return getattr(participant, field)
+        return min(shown, state.get("seen_through", {}).get(conv.pk, shown))
 
     # A list annotates the count for the whole page (services.with_viewer_unread)
     # — reading it per row was one query per conversation, which is the shape a
@@ -930,7 +930,8 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
         try:
             if kind == ConversationKind.DIRECT:
                 others = [
-                    pid for pid in participant_ids if str(pid) != str(request.user.id)
+                    pid for pid in participant_ids
+                    if services._user_pk(pid) != request.user.pk
                 ]
                 if len(others) != 1:
                     return StapelErrorResponse(400, ERR_400_INVALID_DIRECT)
@@ -978,7 +979,9 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
         except services.IncompleteSubject:
             return StapelErrorResponse(400, ERR_400_INCOMPLETE_SUBJECT)
         except services.SendRefused:
-            # A block stands between these two and there is no thread yet.
+            # A block stands between these two and there is no thread yet, or
+            # the authorizer refuses one of the people named, or one of them
+            # does not exist.
             # The SAME 403 and the same key a refused send answers with —
             # never a second one. A client that could tell "refused to open"
             # from "refused to send" could tell a block from a coincidence,

@@ -100,7 +100,7 @@ def blocked_pairs(pairs) -> set:
     by construction rather than by discipline.
 
     Raises :class:`BlockCheckUnavailable` when the provider is configured and
-    then fails, and when the deployment declared enforcement ``required`` and
+    then fails or answers in another shape, and when the deployment declared enforcement ``required`` and
     the provider is not there. Those are the two cases that must not read as
     "allowed".
     """
@@ -139,8 +139,21 @@ def blocked_pairs(pairs) -> set:
         logger.warning("stapel_chat: block check via %r failed: %s", name, exc)
         raise BlockCheckUnavailable(str(exc)) from exc
 
-    blocked = (answer or {}).get("blocked") or []
-    return {frozenset((str(a), str(b))) for a, b in blocked if a and b}
+    return _read_answer(name, answer)
+
+
+def _read_answer(name: str, answer) -> set:
+    """The pairs in ``{"blocked": [[a, b], ...]}``. Any other shape is a
+    provider that did not answer, never one that said "nobody"."""
+    collections = (list, tuple, set, frozenset)
+    blocked = answer.get("blocked") if isinstance(answer, dict) else None
+    if not isinstance(blocked, collections) or not all(
+        isinstance(pair, collections) and len(pair) == 2 and all(pair)
+        for pair in blocked
+    ):
+        logger.warning("stapel_chat: block check via %r gave a malformed answer", name)
+        raise BlockCheckUnavailable(f"{name!r} gave a malformed answer")
+    return {frozenset(str(uid) for uid in pair) for pair in blocked}
 
 
 def is_blocked(user_a, user_b) -> bool:

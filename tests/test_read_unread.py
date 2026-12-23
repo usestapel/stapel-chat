@@ -98,3 +98,26 @@ class TestReadUnread:
         conv = self._pair(user, other_user)
         refusal = _do_marker(conv.pk, user.pk, {"upto_seq": raw}, read=True)
         assert refusal["code"] == "bad_envelope"
+
+    def test_the_next_mark_repairs_a_stored_marker_past_the_end(
+        self, auth_client, user, other_user, monkeypatch
+    ):
+        out = []
+        monkeypatch.setattr(
+            "stapel_chat.realtime.broadcast_read",
+            lambda conv, user_id, seq: out.append(seq),
+        )
+        conv = self._pair(user, other_user)
+        for n in range(3):
+            services.post_message(conversation=conv, sender=other_user, body=str(n))
+        ConversationParticipant.objects.filter(conversation=conv, user=user).update(
+            last_read_seq=2**31 - 1
+        )
+        shown = auth_client.get(f"/chat/api/v1/conversations/{conv.pk}").json()
+        assert {p["last_read_seq"] for p in shown["participants"]} == {0, 3}
+
+        assert services.mark_read(conversation=conv, user=user, upto_seq=2)
+        p = self._participant(conv, user)
+        assert p.last_read_seq == 2
+        assert services.unread_count(conversation=conv, participant=p) == 1
+        assert out == []  # nothing moved forward

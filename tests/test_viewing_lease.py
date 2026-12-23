@@ -58,12 +58,13 @@ def test_the_lease_expires_unless_the_client_repeats_the_signal(pair, sent, cloc
     ann, ben = pair
     conv = _direct(ann, ben)
     presence.start_viewing(ben.pk, conv.pk, "s1")
-    clock.now += 20
-    presence.start_viewing(ben.pk, conv.pk, "s1")
-    clock.now += 20  # 40 s after the first signal, 20 s after the second
+    for _ in range(3):  # the documented cadence
+        clock.now += 4
+        presence.start_viewing(ben.pk, conv.pk, "s1")
+    clock.now += 9  # 21 s after the first signal, 9 s after the last
     _say(conv, ann)
     assert sent == []
-    clock.now += 6
+    clock.now += 2
     _say(conv, ann)
     assert len(sent) == 1
 
@@ -133,6 +134,15 @@ def test_a_viewing_check_that_raises_delivers(pair, sent, monkeypatch, caplog): 
     assert "viewing check" in caplog.text
 
 
+@pytest.mark.parametrize("doc", ["yes", 1, ["s1"], {"s1": True}, {"s1": "later"}, {"s1": None}])
+def test_a_lease_nobody_can_read_delivers(pair, sent, doc):  # noqa: F811
+    ann, ben = pair
+    conv = _direct(ann, ben)
+    presence._viewing_cache().set(presence._viewing_key(ben.pk, conv.pk), doc)
+    _say(conv, ann)
+    assert len(sent) == 1
+
+
 @pytest.mark.parametrize("backend", ["locmem.LocMemCache", "dummy.DummyCache"])
 def test_a_cache_no_other_process_sees_never_suppresses(pair, sent, settings, backend):  # noqa: F811
     ann, ben = pair
@@ -162,6 +172,14 @@ def test_a_lease_that_is_not_a_number_of_seconds_is_an_error(settings, bad):
     assert [i.id for i in check_viewing_lease(None)] == ["stapel_chat.E024"]
 
 
+@pytest.mark.parametrize("bad", [-1, "soon", True, None])
+def test_a_bad_lease_falls_back_to_the_default(pair, api_client, settings, bad):  # noqa: F811
+    settings.STAPEL_CHAT = {**ON, "VIEWING_LEASE_S": bad}
+    api_client.force_authenticate(user=pair[0])
+    answer = api_client.get("/chat/api/v1/capabilities")
+    assert answer.status_code == 200 and answer.json()["viewing_lease_s"] == 10
+
+
 def test_the_lease_is_read_from_the_environment(settings, monkeypatch):
     from stapel_chat.conf import chat_settings
 
@@ -171,11 +189,11 @@ def test_the_lease_is_read_from_the_environment(settings, monkeypatch):
     assert chat_settings.VIEWING_LEASE_S == 40
     monkeypatch.delenv("VIEWING_LEASE_S")
     chat_settings.reload()
-    assert chat_settings.VIEWING_LEASE_S == 25
+    assert chat_settings.VIEWING_LEASE_S == 10
 
 
 @pytest.mark.parametrize("config, expected", [
-    (ON, 25), ({**ON, "VIEWING_LEASE_S": 40}, 40), ({**ON, "VIEWING_LEASE_S": 0}, 0), ({}, 0),
+    (ON, 10), ({**ON, "VIEWING_LEASE_S": 40}, 40), ({**ON, "VIEWING_LEASE_S": 0}, 0), ({}, 0),
 ])
 def test_capabilities_tell_the_client_the_lease(
     pair, api_client, settings, config, expected  # noqa: F811
@@ -290,3 +308,83 @@ async def test_a_dead_cache_does_not_cost_the_socket(settings):
     await sock.send("viewing", {"active": True})
     await _settle(sock)
     await sock.close()
+
+
+async def _viewed(conv, user):
+    """An open socket of ``user`` that has said the thread is on screen."""
+    sock = await _subscribed(await _open(conv.pk, user))
+    await sock.send("viewing", {"active": True})
+    await _settle(sock)
+    return sock
+
+
+@pytest.fixture
+def consumers(monkeypatch):
+    """The live server-side consumers, in the order they signalled."""
+    from stapel_chat.consumers import ChatConsumer
+
+    out, real = [], ChatConsumer.on_viewing
+
+    async def _spy(self, frame):
+        out.append(self)
+        await real(self, frame)
+
+    monkeypatch.setattr(ChatConsumer, "on_viewing", _spy)
+    return out
+
+
+@pytest.mark.asyncio
+async def test_a_server_side_close_ends_the_lease_without_the_peer(consumers):
+    """The peer may never answer the close, so nothing waits for it."""
+    _ann, ben, conv = await database_sync_to_async(_setup)()
+    sock = await _viewed(conv, ben)
+    assert presence.is_viewing(ben.pk, conv.pk)
+    await consumers[0].close(code=4403)
+    assert presence.is_viewing(ben.pk, conv.pk) is False
+    await sock.close()
+
+
+@pytest.mark.asyncio
+async def test_a_consumer_that_dies_of_an_error_ends_the_lease(monkeypatch):
+    """Channels runs no ``disconnect`` after a handler raised."""
+    import asyncio
+
+    _ann, ben, conv = await database_sync_to_async(_setup)()
+    sock = await _viewed(conv, ben)
+
+    def _boom(*args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("stapel_chat.consumers._do_activity", _boom)
+    await sock.send("activity", {"state": "typing"})
+    for _ in range(100):
+        if not presence.is_viewing(ben.pk, conv.pk):
+            break
+        await asyncio.sleep(0.02)
+    assert presence.is_viewing(ben.pk, conv.pk) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["frame", "client", "server"])
+async def test_one_connection_ends_only_its_own_lease(sent, consumers, ending):  # noqa: F811
+    """Another device of the same user, and the other user, keep theirs."""
+    ann, ben, conv = await database_sync_to_async(_setup)()
+    phone, laptop, hers = [await _viewed(conv, u) for u in (ben, ben, ann)]
+    if ending == "frame":
+        await phone.send("viewing", {"active": False})
+        await _settle(phone)
+    elif ending == "client":
+        await phone.close()
+    else:
+        await consumers[0].close(code=4403)
+    assert presence.is_viewing(ben.pk, conv.pk)
+    assert presence.is_viewing(ann.pk, conv.pk)
+    await database_sync_to_async(_say)(conv, ann)
+    assert sent == []
+
+    await laptop.send("viewing", {"active": False})
+    await _settle(laptop)
+    assert presence.is_viewing(ben.pk, conv.pk) is False
+    assert presence.is_viewing(ann.pk, conv.pk)
+    for sock in (laptop, hers) if ending == "client" else (phone, laptop, hers):
+        await sock.close()

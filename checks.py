@@ -801,20 +801,21 @@ def check_direct_message_push(app_configs, **kwargs):
 def check_direct_message_authorizer(app_configs, **kwargs):
     """E023 — nothing can answer who may write to whom, so every direct
     message is refused. W009 — the push is on and the answer is "everybody"."""
-    from .authorize import allow_any
+    from .authorize import allow_any, problem_with
     from .conf import chat_settings
 
     try:
         authorizer = chat_settings.DIRECT_MESSAGE_AUTHORIZER
-        problem = "" if callable(authorizer) else "it is not a callable"
+        problem = problem_with(authorizer)
     except Exception as exc:  # noqa: BLE001 — reported, not raised
         authorizer, problem = None, f"it could not be imported: {exc}"
     if problem:
         return [
             checks.Error(
                 f"STAPEL_CHAT['DIRECT_MESSAGE_AUTHORIZER'] is unusable: {problem}. "
-                "Every new direct thread and every direct message is refused.",
-                hint="Point it at (initiator, target_id, context) -> bool, or "
+                "Every new direct thread, direct message and group with somebody "
+                "else in it is refused.",
+                hint="Point it at a plain function (initiator, target_id, context) -> bool, or "
                      "drop the setting for stapel_chat.authorize.allow_any.",
                 id="stapel_chat.E023",
             )
@@ -840,10 +841,10 @@ def check_viewing_lease(app_configs, **kwargs):
     socket and web processes share, so the push is never held back."""
     from .conf import chat_settings
     from .notify import direct_message_push_enabled
-    from .presence import viewing_cache_is_shared
+    from .presence import valid_lease, viewing_cache_is_shared
 
     lease = chat_settings.VIEWING_LEASE_S
-    if not isinstance(lease, int) or isinstance(lease, bool) or lease < 0:
+    if not valid_lease(lease):
         return [
             checks.Error(
                 "STAPEL_CHAT['VIEWING_LEASE_S'] must be an integer >= 0.",

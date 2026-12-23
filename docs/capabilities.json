@@ -190,7 +190,7 @@
     {
       "key": "VIEWING_LEASE_S",
       "kind": "enum",
-      "default": 25,
+      "default": 10,
       "group": "chat.notifications",
       "gates": {
         "operations": [],
@@ -210,10 +210,10 @@
       "gates": {
         "operations": [],
         "co_gates": [],
-        "behavior": "A dotted path to (initiator, target_id, context) -> bool. Fail-closed; the refusal is the one a block gives, and an unknown user gives it too."
+        "behavior": "A dotted path to a plain function (initiator, target_id, context) -> bool. Only True allows; the refusal is the one a block gives, and an unknown user gives it too."
       },
       "curated": {
-        "summary": "Who may open a direct thread with whom, or write into one. Everybody by default.",
+        "summary": "Who may open a direct thread with whom, write into one, or add whom to a group. Everybody by default.",
         "business_label": "Who may write to whom"
       }
     },
@@ -307,7 +307,7 @@
     {
       "name": "DIRECT_MESSAGE_AUTHORIZER",
       "kind": "dotted_path",
-      "summary": "(initiator, target_id, context) -> bool; context.action is \"open\" or \"send\". Fail-closed."
+      "summary": "(initiator, target_id, context) -> bool; context.action is \"open\", \"send\" or \"add\". Only True allows."
     },
     {
       "name": "chat.message",

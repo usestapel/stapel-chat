@@ -219,8 +219,8 @@ environment variable -> default. Read lazily at call time.
 | `EDIT_WINDOW_S` | `0` | Seconds an author may still edit (0 = forever) | **axis** (int) |
 | `MODERATION_TARGET_TYPE` | `"chat_message"` | The stapel-moderation target registered for messages (`""` = none) | **axis** (enum) |
 | `DIRECT_MESSAGE_PUSH` | `False` | Whether a direct message notifies the other person (§13) | **axis** (bool) |
-| `VIEWING_LEASE_S` | `25` | Seconds one "on screen" signal holds that notification back; 0 = never (§13) | **axis** (int) |
-| `DIRECT_MESSAGE_AUTHORIZER` | `stapel_chat.authorize.allow_any` | Who may open a direct thread with whom, and write into one (§9a) | **axis** + replace (dotted path) |
+| `VIEWING_LEASE_S` | `10` | Seconds one "on screen" signal holds that notification back; 0 = never (§13) | **axis** (int) |
+| `DIRECT_MESSAGE_AUTHORIZER` | `stapel_chat.authorize.allow_any` | Who may open a direct thread with whom, write into one, and put whom into a group (§9a) | **axis** + replace (dotted path) |
 | `PUSH_URL_BUILDER` | `stapel_chat.notify.default_push_url` | The route a chat notification opens (§13); `""` / `None` = no link | replace (dotted path) |
 | `SCOPE_PROVIDER` | `stapel_chat.scope.DefaultScopeProvider` | Scope resolution/filtering | replace (dotted path) |
 
@@ -670,18 +670,32 @@ independently deployable.
 | typing / activity in a direct thread, either way | **not broadcast** |
 | presence between the two (live frame and REST) | **withheld** (reads offline) |
 | `chat.read` / `chat.delivered` receipts in a direct thread | **not broadcast**; the marker itself still moves |
-| the other party's `last_read_seq` / `last_delivered_seq` over REST, in the direct thread | **read `0`** |
+| the other party's `last_read_seq` / `last_delivered_seq` over REST, in the direct thread | **held** at the seq of their own last message there |
 
-The last four are signals, so a failing provider withholds them instead of
-answering 503. REST presence is keyed by user per response: a list page that
-holds the blocked thread shows that person offline in its other rows too.
+Activity, presence and receipts are signals, so a failing provider withholds
+them instead of answering 503. REST presence is keyed by user per response: a
+list page that holds the blocked thread shows that person offline in its other
+rows too.
+
+**The markers over REST, two rules.**
+
+- **Under a block** the other party's markers show the lower of the true marker
+  and the seq of that party's own last message in the thread: what they wrote
+  after, they had seen. Deleted and hidden messages count. Nobody can write
+  while the block stands, so the number does not move while it does.
+- **While the block store cannot answer** the markers are the true ones. Only
+  the live receipt frames are withheld.
+
+The moment of blocking can still move a shown marker back once: A writes 1, B
+writes 2, A writes 3, B reads 3, and the block shows 2. The module does not
+store what was shown before a block, so a client keeps the highest marker it
+has seen.
 
 **What stays visible to both, and why.** The history (a block does not delete
 it), the other party's id, role and `left_at`, a deletion's tombstone, and
 system lines, `chat.participant.left` included: all of it is the thread's own
-record. A read marker is not: it moves after the block, whenever the other
-person looks. `0` and not the value it had, because the module keeps no value
-from before the block. Your own markers are always yours.
+record. A read marker past their last message is not: it moves after the
+block, whenever the other person looks. Your own markers are always yours.
 
 **Scoped to the direct thread.** Two people who share a GROUP or a room still
 see each other's presence and receipts there, and a mention or reply there
@@ -708,6 +722,9 @@ stand between somebody and their own correspondence**.
 | `required` | enforced | **503**, `E017` at boot | **503** |
 | `off` | not asked, `W004` | not asked, `W004` | not asked, `W004` |
 
+A provider that answers in any shape but `{"blocked": [[a, b], ...]}`, a missing
+or null `blocked` included, counts as failing.
+
 The default stays `auto`, deliberately: a generic messaging library deployed
 without stapel-profiles must not 503 on every conversation. A composite that
 knows it has blocks sets `required` itself.
@@ -730,30 +747,40 @@ Three rules that do not bend:
 
 ### 9a. Who may write to whom — `DIRECT_MESSAGE_AUTHORIZER` (`authorize.py`)
 
-`(initiator, target_id, context) -> bool`, called positionally. The default,
-`allow_any`, lets every signed-in user write to every other. `context` is a
-`DirectContext`: `action` (`"open"` or `"send"`), `scope_key`,
-`conversation_id` (`None` when opening), `subject_type`, `subject_key`.
+A plain function `(initiator, target_id, context) -> bool`, called
+positionally. The default, `allow_any`, lets every signed-in user reach every
+other. `context` is a `DirectContext`: `action`, `scope_key`,
+`conversation_id` (only for `"send"`), `subject_type`, `subject_key`.
 
-**The rule: it guards the two acts that reach the other person.** Opening a
-direct thread that does not exist, and writing (a message or an edit) into one
-that does. A denied pair creates no thread, adds nothing to an existing one
+| `action` | asked | initiator → target |
+|---|---|---|
+| `"open"` | before a direct thread that does not exist is created | who opens → the other person |
+| `"send"` | before a message or an edit in a direct thread | who writes → the other person |
+| `"add"` | before a group is created | who creates it → each member, once; never member → member |
+
+**The rule: it guards every act by which one person reaches another.** A denied pair creates no thread, adds nothing to an existing one
 and causes no notification; an existing thread is still returned and its
 history still read, exactly as under a block. Typing, presence and receipts
-follow blocks only. Groups, rooms, support and system lines never ask.
+follow blocks only. One refused member refuses the whole group and nothing is
+created: a group of two is not a way round a refused direct thread. Creating
+the group is the only way this module puts one user into a conversation at
+another's word. Writing into a group, rooms (their membership is the scope's),
+support and system lines never ask.
 
 In an existing thread the initiator is whoever writes, so the pair is asked in
 both directions. A rule about first contact only ("a buyer may open, the
 seller may answer") returns `True` for `"send"`.
 
-**Fail-closed, and one refusal.** An authorizer that raises or returns nothing
-refuses. The refusal is `SendRefused` — 403 `error.403.chat_send_refused`,
-socket `send_refused` — and so is opening a thread with a user id that does
-not exist, after the same existence, block and authorizer lookups: the answer
+**Fail-closed, and one refusal.** Only `True` itself allows. An authorizer that
+raises, returns nothing or returns anything else (`1`, a string, a coroutine,
+an instance) refuses. The refusal is `SendRefused` — 403 `error.403.chat_send_refused`,
+socket `send_refused` — and so is naming a user id that does not exist, for a
+direct thread or a group, after the same existence, block and authorizer lookups: the answer
 tells no caller which it was. A target id may therefore name nobody when the
 authorizer sees it.
 
-`stapel_chat.E023`: it cannot be imported or called. `stapel_chat.W009`:
+`stapel_chat.E023`: it cannot be imported, is not a callable, or is a class or
+an `async def`. `stapel_chat.W009`:
 `DIRECT_MESSAGE_PUSH` is on while this is the default, so any signed-in user
 can put a notification on any other user's phone.
 
@@ -948,34 +975,50 @@ Variables:
 | `push_url` | all | the link below; absent when there is none |
 | `title` | all | the room's title; blank for a direct thread |
 | `message_id`, `sender_id` | `mention`, `reply`, `direct_message` | |
-| `sender_name` | `mention`, `reply`, `direct_message` | full name, else username; `""` rather than an address |
+| `sender_name` | `mention`, `reply`, `direct_message` | full name, else username; `""` when neither is there or both look like an e-mail address or a phone number |
 | `preview` | `mention`, `reply`, `direct_message` | the text, at most 140 characters; `""` when the message is only attachments |
 | `attachment_type` | `mention`, `reply`, `direct_message` | the first attachment's registry type (`image`, `audio`, …); `""` when none |
 | `attachment_count` | `mention`, `reply`, `direct_message` | how many; `0` when none |
 | `description`, `creator_id` | `new_topic` | |
 
-An attachment-only message has an empty `preview`: a template words it from
-`sender_name`, `attachment_type` and `attachment_count` (this module owns no
-language). The text is read after the commit, and a message hidden or deleted
+A message that is only attachments has an empty `preview`, and no text is made
+up for it: this module owns no language. `attachment_type` and
+`attachment_count` are enough for a template that can branch (a Django e-mail
+template). Push, SMS and messenger strings in stapel-notifications only
+substitute `{variables}`, so `{sender_name}: {preview}` ends in a bare colon
+for a photo. Word those so they read with nothing after them: `{sender_name}`
+as the title and `{preview}` as the body, or a body without `{preview}`. The text is read after the commit, and a message hidden or deleted
 by then sends nothing.
 
 **Link.** `push_url` comes from `PUSH_URL_BUILDER`
 (`f(*, kind, conversation, message) -> str`; default
 `/chat/<conversation id>[?message=<id>]`) and reaches the device as
-`data.url`. stapel-notifications prefers it over the type's own `link`; a host
+`data.url`. A builder that raises or returns something other than a string
+sends no link. stapel-notifications prefers it over the type's own `link`; a host
 that routes by `link` sets `PUSH_URL_BUILDER` to `""` or `None`, or returns
 `""` for a kind, and no `push_url` is sent. `data` carries no `conversation_id` of its own: read it from
 the URL.
 
 **On screen.** The `direct_message` kind is held back only while the
-recipient's client says the thread is on screen: the socket frame
-`viewing {"active": true}`, sent when the tab is visible and focused (or the
-app is in the foreground on that thread) and repeated at about half of
-`VIEWING_LEASE_S` (capabilities `viewing_lease_s`) while that stays true.
-`{"active": false}`, the socket closing, or the lease running out ends it. A
+recipient's client says the thread is on screen. The client's contract, on the
+conversation socket:
+
+- `viewing {"active": true}` when the thread is on screen (tab visible and
+  focused, app in the foreground on it), **repeated every ~4 s** while that
+  stays true. Each one holds for `VIEWING_LEASE_S` (10; capabilities
+  `viewing_lease_s`, 0 = do not send it). A host that lowers the setting keeps
+  it at two repeats or more.
+- `viewing {"active": false}` ends it at once. A client **MUST** send it when
+  it leaves the thread screen, when the tab is hidden (`visibilitychange`),
+  when the app is backgrounded or the device locks (lifecycle pause / stop),
+  and before it closes the socket.
+
+The end of the connection ends its lease too: a close from either side, or an
+error in the consumer. A lease belongs to one connection of one user, so
+ending it leaves that user's other devices and every other user alone. A
 subscribed socket alone never counts, so a client that does not send the frame
-gets every push. Mentions and replies are never held back. It is per user, not
-per device: a thread on one screen silences the others.
+gets every push. Mentions and replies are never held back. Suppression is per
+user, not per device: a thread on one screen silences the others.
 
 A message the recipient's read marker already covers when the commit lands is
 not pushed either; a stored marker past the thread's end is not believed.
@@ -983,12 +1026,12 @@ not pushed either; a stored marker past the thread's end is not believed.
 **In doubt, the push goes out**: no cache shared between processes (LocMem,
 Dummy; `stapel_chat.W010`), a cache that is down, a check that raises.
 
-**The window.** A client that dies without closing its socket (no `active:
-false`, no close seen by the server) goes on suppressing until its last lease
-runs out: at most `VIEWING_LEASE_S` after its last frame. A direct message sent
-inside that window is never pushed; it is in the inbox and the unread count,
-and the next message after the window is pushed. This module schedules no
-delayed work, so nothing re-checks it.
+**The window.** A client that dies silently (no `active: false`, no close seen
+by the server) goes on suppressing for at most `VIEWING_LEASE_S`, 10 s by
+default, after its last signal. A direct message sent inside that window is
+never pushed; it stays unread in the inbox, and the next message after the
+window is pushed. This module schedules no delayed work, so nothing re-checks
+it.
 
 **Known limitation.** Several messages in one thread arrive as separate
 notifications: the request API has no collapse key.

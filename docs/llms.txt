@@ -24,7 +24,7 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
 - CHAT_KINDS [list, default ["direct", "group", "support"]] — Which conversation types are offered
   The enabled subset of direct (1:1), group and support threads. Drop "support" to run a pure peer-to-peer chat with no operator queue or assignment; drop "group" to allow only 1:1 direct threads. Creating (or, for support, operating on) a kind that is not enabled is refused. Values: any non-empty subset of direct, group, support.
 - DIRECT_MESSAGE_AUTHORIZER [enum, default "stapel_chat.authorize.allow_any"] — Who may write to whom
-  Who may open a direct thread with whom, or write into one. Everybody by default.
+  Who may open a direct thread with whom, write into one, or add whom to a group. Everybody by default.
 - DIRECT_MESSAGE_PUSH [bool, default false] — Notify on every direct message
   A 1:1 message notifies the other person unless they have the thread on screen. Needs NOTIFICATION_TYPES["direct_message"]. Off by default.
 - EDIT_WINDOW_S [enum, default 0] — How long a message stays editable
@@ -43,7 +43,7 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
   Seconds to wait for a subject type's card_function before rendering the conversation without its card. A header is never worth blocking a thread on.
 - SUBJECT_TYPES [enum, default {}] — What conversations can be about
   The subject types this deployment offers, each naming the batched comm Function that renders one into a card. Ships EMPTY: a generic chat has no subject types, and the obvious one ("listing") belongs to whoever owns listings, not to messaging. A marketplace declares {"listing": {"card_function": "classified.subject_cards"}}. Merge over builtins; None removes.
-- VIEWING_LEASE_S [enum, default 25] — How long "I am looking at this chat" counts
+- VIEWING_LEASE_S [enum, default 10] — How long "I am looking at this chat" counts
   Seconds one socket `viewing` frame ("on screen") holds back that person's direct-message notification. 0 = never.
 
 ## Usage surface — call these before writing your own
@@ -197,7 +197,7 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - ATTACHMENT_TYPES [merge_registry]
   The OPEN attachment-type registry — builtins (image, gif, video, audio, file) merged under the setting and then under register_attachment_type(), later wins, None removes. Stickers are the named next type: adding one is a settings line, not a contract change.
 - DIRECT_MESSAGE_AUTHORIZER [dotted_path]
-  (initiator, target_id, context) -> bool; context.action is "open" or "send". Fail-closed.
+  (initiator, target_id, context) -> bool; context.action is "open", "send" or "add". Only True allows.
 - MODERATION_TARGET_TYPE [merge_registry]
   The stapel-moderation target type registered for chat messages (chat_message) when that module is installed and no host declared the type first — the host's declaration always wins.
 - PUSH_URL_BUILDER [dotted_path]

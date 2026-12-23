@@ -1642,7 +1642,7 @@
     },
     "client.viewing": {
       "title": "viewing",
-      "description": "Whether this thread is on the caller's screen: tab visible and focused, or app in the foreground on this thread. active:true holds back the caller's own direct-message push for viewing_lease_s seconds (REST capabilities; 0 = the signal changes nothing here); repeat it at about half that while it stays true. active:false, or the socket closing, ends it at once. Nobody else is told. A client that never sends it always gets the push.",
+      "description": "Whether this thread is on the caller's screen: tab visible and focused, or app in the foreground on this thread. active:true holds back the caller's own direct-message push for viewing_lease_s seconds (REST capabilities; 0 = the signal changes nothing here); repeat it every ~4 seconds while it stays true. active:false ends it at once, and a client MUST send it when it leaves the thread, when the tab or app is hidden or backgrounded, when the device locks, and before it closes the socket. The socket closing ends it too. Only this connection's signal is ended: another device keeps its own. Nobody else is told. A client that never sends it always gets the push.",
       "type": "object",
       "properties": {
         "active": {

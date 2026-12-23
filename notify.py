@@ -19,9 +19,12 @@ stapel-notifications ships to the device as ``data.url``.
 """
 from __future__ import annotations
 
+import inspect
 import logging
+import re
 
 from django.db import transaction
+from django.utils.functional import Promise
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +81,10 @@ def _link_variables(kind: str, conversation, message=None) -> dict:
         url = builder(
             kind=kind, conversation=conversation, message=message
         ) if builder else ""
+        if inspect.iscoroutine(url):
+            url.close()
+        if not isinstance(url, (str, Promise, type(None))):
+            raise TypeError(f"expected a string, got {type(url).__name__}")
     except Exception:  # noqa: BLE001 — a link is never worth the notification
         logger.warning("stapel_chat: PUSH_URL_BUILDER failed", exc_info=True)
         url = ""
@@ -109,14 +116,23 @@ def _has_seen(conv, msg, user_id: str) -> bool:
         return False
 
 
+#: Digits and the punctuation people write a phone number with.
+_PHONE = re.compile(r"\+?[\d\s().\-]{5,}")
+
+
 def _sender_name(user) -> str:
     """The sender as a template may print them: full name, else username.
-    Never an address (a username that is one gives "")."""
-    getter = getattr(user, "get_full_name", None)
-    name = str((getter() if callable(getter) else "") or "").strip()
-    if not name and user is not None:
-        name = str(user.get_username() or "")
-    return "" if "@" in name else name
+
+    A sign-in handle is often a contact, so anything shaped like an e-mail
+    address or a phone number is passed over, and "" is the answer when
+    nothing is left: this module owns no wording for an unnamed person.
+    """
+    for source in ("get_full_name", "get_username"):
+        getter = getattr(user, source, None)
+        name = str((getter() if callable(getter) else "") or "").strip()
+        if name and "@" not in name and not _PHONE.fullmatch(name):
+            return name
+    return ""
 
 
 def _message_variables(msg) -> dict:

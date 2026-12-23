@@ -1,13 +1,14 @@
-"""Who may reach whom in a direct thread — the ``DIRECT_MESSAGE_AUTHORIZER`` seam.
+"""Who may reach whom — the ``DIRECT_MESSAGE_AUTHORIZER`` seam.
 
-A dotted path to ``(initiator, target_id, context) -> bool``, asked before a
-direct thread is opened and before anything is written into one (a message or
-an edit). The default, :func:`allow_any`, lets any signed-in user write to any
+A dotted path to a plain function ``(initiator, target_id, context) -> bool``,
+asked before a direct thread is opened, before anything is written into one (a
+message or an edit), and for each person somebody puts into a group. The default, :func:`allow_any`, lets any signed-in user write to any
 other: a marketplace or an internal directory may want that, a deployment
 where a user id is public usually does not.
 
-**Fail-closed.** An authorizer that raises, returns nothing or cannot be
-imported refuses. The refusal is ``services.SendRefused``, the same one a
+**Fail-closed.** Only ``True`` itself allows. An authorizer that raises, cannot
+be imported, or answers with anything else (nothing, a string, a coroutine)
+refuses. The refusal is ``services.SendRefused``, the same one a
 block gives, and a target that does not exist gives it too: a caller cannot
 tell the three apart.
 
@@ -17,6 +18,7 @@ answers ``True`` for :data:`ACTION_SEND`.
 """
 from __future__ import annotations
 
+import inspect
 import logging
 from dataclasses import dataclass
 
@@ -26,13 +28,15 @@ logger = logging.getLogger(__name__)
 ACTION_OPEN = "open"
 #: A message or an edit is about to be written into an existing one.
 ACTION_SEND = "send"
+#: The target is about to be put into a new group, with everybody else named.
+ACTION_ADD = "add"
 
 
 @dataclass(frozen=True)
 class DirectContext:
     """What the authorizer is told beside the two people.
 
-    ``conversation_id`` is ``None`` for :data:`ACTION_OPEN`.
+    ``conversation_id`` is ``None`` for everything but :data:`ACTION_SEND`.
     """
 
     action: str
@@ -56,9 +60,14 @@ def may_reach(initiator, target_id, context: DirectContext) -> bool:
     from .conf import chat_settings
 
     try:
-        return bool(
-            chat_settings.DIRECT_MESSAGE_AUTHORIZER(initiator, str(target_id), context)
+        answer = chat_settings.DIRECT_MESSAGE_AUTHORIZER(
+            initiator, str(target_id), context
         )
+        if inspect.iscoroutine(answer):
+            answer.close()
+        if not isinstance(answer, bool):
+            raise TypeError(f"expected a bool, got {type(answer).__name__}")
+        return answer
     except Exception:  # noqa: BLE001 — no verdict is not a yes
         logger.warning(
             "stapel_chat: DIRECT_MESSAGE_AUTHORIZER gave no verdict; refusing",
@@ -67,4 +76,26 @@ def may_reach(initiator, target_id, context: DirectContext) -> bool:
         return False
 
 
-__all__ = ["ACTION_OPEN", "ACTION_SEND", "DirectContext", "allow_any", "may_reach"]
+def problem_with(authorizer) -> str:
+    """Why ``authorizer`` can never answer ``True`` or ``False``; "" when
+    nothing visible stops it."""
+    if not callable(authorizer):
+        return "it is not a callable"
+    if inspect.isclass(authorizer):
+        return "it is a class, and calling it answers with an instance"
+    if inspect.iscoroutinefunction(authorizer) or inspect.iscoroutinefunction(
+        getattr(type(authorizer), "__call__", None)
+    ):
+        return "it is a coroutine function, and nothing awaits it"
+    return ""
+
+
+__all__ = [
+    "ACTION_ADD",
+    "ACTION_OPEN",
+    "ACTION_SEND",
+    "DirectContext",
+    "allow_any",
+    "may_reach",
+    "problem_with",
+]

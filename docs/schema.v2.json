@@ -2568,7 +2568,7 @@
           },
           "viewing_lease_s": {
             "type": "integer",
-            "description": "Seconds one socket ``viewing`` frame holds back the caller's own direct-message notification for that thread (``VIEWING_LEASE_S``): repeat it at about half this while the thread is on screen; ``0`` = the frame changes nothing here"
+            "description": "Seconds one socket ``viewing`` frame holds back the caller's own direct-message notification for that thread (``VIEWING_LEASE_S``): repeat it every ~4 seconds while the thread is on screen and send ``active: false`` when it no longer is; ``0`` = the frame changes nothing here"
           }
         },
         "required": [
@@ -3214,11 +3214,11 @@
           },
           "last_read_seq": {
             "type": "integer",
-            "description": "seq of the newest message this participant has read; ``0`` also for the other person of a direct thread while a block separates the two (either way round), or while that cannot be checked"
+            "description": "seq of the newest message this participant has read; while a block separates the two people of a direct thread (either way round), the other person's is held at their own last message there"
           },
           "last_delivered_seq": {
             "type": "integer",
-            "description": "seq of the newest message their client acknowledged receiving — a weaker fact than read, so a UI that draws one tick and two ticks needs both; ``0`` behind a block, like ``last_read_seq``"
+            "description": "seq of the newest message their client acknowledged receiving — a weaker fact than read, so a UI that draws one tick and two ticks needs both; held behind a block like ``last_read_seq``"
           },
           "online": {
             "type": "boolean",
