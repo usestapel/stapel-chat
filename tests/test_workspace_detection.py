@@ -11,6 +11,13 @@ HTTP = {
 WS = "a2f1c7c4-5df0-4b0e-9f0e-3a9d1c6f7b11"
 
 
+OWN = f"{__name__}._own_rule"
+
+
+def _own_rule(initiator, target_id, context):
+    return True
+
+
 def _ids(check):
     return [m.id.split(".")[1] for m in check(None)]
 
@@ -28,9 +35,22 @@ def _state():
     # A route to workspaces.
     (HTTP, {}, True, []),
     (HTTP, {"WORKSPACE_BOUNDARY": "off"}, False, ["W015"]),
-    (HTTP, {"DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.authorize.allow_any"}, True, ["W015"]),
+    (HTTP, {"DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.authorize.allow_any"}, True, ["W018"]),
+    (HTTP, {"DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.authorize.allow_any",
+            "WORKSPACE_BOUNDARY": "off"}, False, ["W015"]),
+    ({"FUNCTION_TRANSPORT": "nats"},
+     {"DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.authorize.allow_any",
+      "WORKSPACE_BOUNDARY": "required"}, True, ["W018"]),
     ({**HTTP, "FUNCTION_ROUTES": {"profiles.": "http://p"}}, {}, False, []),
     ({**HTTP, "FUNCTION_ROUTES": {"workspaces.check_mandate": "http://w"}}, {}, True, ["E028"]),
+    # A rule of the host's own decides direct threads and hides nothing.
+    (HTTP, {"DIRECT_MESSAGE_AUTHORIZER": OWN}, True, []),
+    (HTTP, {"DIRECT_MESSAGE_AUTHORIZER": OWN, "WORKSPACE_BOUNDARY": "required"}, True, ["W018"]),
+    (HTTP, {"DIRECT_MESSAGE_AUTHORIZER": OWN, "WORKSPACE_BOUNDARY": "off"}, False, []),
+    ({}, {"DIRECT_MESSAGE_AUTHORIZER": OWN, "WORKSPACE_BOUNDARY": "required"}, True, ["E028"]),
+    ({"FUNCTION_TRANSPORT": "nats"}, {"DIRECT_MESSAGE_AUTHORIZER": OWN}, False, ["W014"]),
+    # A catch-all route may or may not lead to workspaces.
+    ({**HTTP, "FUNCTION_ROUTES": {"": "http://gw"}}, {}, False, ["W014"]),
     # A bus: this process cannot tell.
     ({"FUNCTION_TRANSPORT": "nats"}, {}, False, ["W014"]),
     ({"FUNCTION_TRANSPORT": "nats"}, {"WORKSPACE_BOUNDARY": "off"}, False, []),
@@ -76,7 +96,9 @@ def test_the_environment_overrides(monkeypatch):
 @pytest.mark.parametrize("comm, chat, served", [
     ({}, {}, False),
     (HTTP, {}, True),
-    (HTTP, {"DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.authorize.allow_any"}, False),
+    (HTTP, {"DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.authorize.allow_any"}, True),
+    (HTTP, {"DIRECT_MESSAGE_AUTHORIZER": OWN}, True),
+    (HTTP, {"WORKSPACE_BOUNDARY": "off"}, False),
     ({"FUNCTION_TRANSPORT": "nats"}, {"WORKSPACE_BOUNDARY": "required"}, True),
 ])
 def test_capabilities_serve_the_resolved_value(settings, api_client, user, comm, chat, served):

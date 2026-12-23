@@ -700,7 +700,7 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
     from .notify import direct_message_push_enabled
     from .authorize import max_group_participants
     from .blocks import blocks_enforced
-    from .boundary import rule_applies
+    from .boundary import boundary_on
     from .presence import viewing_lease_s
     from .subjects import subject_type_names
 
@@ -722,7 +722,7 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
         max_attachments=int(chat_settings.MAX_ATTACHMENTS),
         max_group_participants=max_group_participants(),
         blocks_enforced=blocks_enforced(),
-        workspace_boundary=rule_applies(),
+        workspace_boundary=boundary_on(),
         disabled_kinds_readable=bool(chat_settings.DISABLED_KINDS_READABLE),
         max_preview_b64_bytes=int(chat_settings.MAX_PREVIEW_B64_BYTES),
         max_body_length=int(chat_settings.MAX_BODY_LENGTH),

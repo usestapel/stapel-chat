@@ -596,7 +596,7 @@ class ChatCapabilitiesResponse:
         max_attachments: Attachments per message (``MAX_ATTACHMENTS``).
         max_group_participants: Other people one group may be created with (``MAX_GROUP_PARTICIPANTS``).
         blocks_enforced: Whether a block closes direct threads in this deployment (``BLOCK_ENFORCEMENT`` and a provider that can serve it). Says nothing about any person.
-        workspace_boundary: Whether two people must share an active workspace to meet in a direct thread or a group here (``WORKSPACE_BOUNDARY`` resolved, with the default ``DIRECT_MESSAGE_AUTHORIZER``). False = another rule, or none.
+        workspace_boundary: Whether the workspace boundary is on here (``WORKSPACE_BOUNDARY`` resolved): a group reaches those who share an active workspace with its owner, mentions and presence likewise. Direct threads follow it too unless the host names its own ``DIRECT_MESSAGE_AUTHORIZER``.
         disabled_kinds_readable: Whether threads of a kind missing from ``chat_kinds`` are still listed and read (``DISABLED_KINDS_READABLE``). Nobody writes into them either way (403 ``chat_kind_disabled``).
         max_preview_b64_bytes: Ceiling on an inline ``preview_b64`` data URI a client sends (``MAX_PREVIEW_B64_BYTES``).
         max_body_length: Characters in one message body (``MAX_BODY_LENGTH``).

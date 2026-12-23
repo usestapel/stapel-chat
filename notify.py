@@ -206,7 +206,7 @@ def _within_boundary(conv, sender_id: str, user_ids: set) -> set:
     from . import boundary
     from .services import is_room
 
-    if not is_room(conv) or not user_ids or not boundary.rule_applies():
+    if not is_room(conv) or not user_ids or not boundary.boundary_on():
         return user_ids
     try:
         return user_ids - boundary.outside(boundary.MENTION, sender_id, user_ids)

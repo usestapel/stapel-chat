@@ -2,7 +2,7 @@
 
 Conversations and messaging over WebSocket: direct (1:1, idempotent by participant pair), group and support threads on one model; realtime send/edit/delete with a monotonic per-conversation seq for order and a separate revision sequence for resume, so an edit or a deletion made while a client was offline reaches it on reconnect; deletion is a tombstone the id keeps arriving under, so client caches and offline databases learn what to purge; attachments carry the render metadata a bubble needs on first paint (aspect, byte size, a 16px base64 thumbnail, voice duration and waveform, document mime and extension) behind an OPEN type registry; typing and activity states, read and delivery receipts as ephemeral signals; a live inbox stream so the conversation list does not poll either; anchor-paginated history and lists; leaving a thread, which hides it for the person who left and takes nothing away from anybody else (their messages, the other party's copy and their own history by id all stay), un-hides on the next message written there, and is undoable (the left threads are listed by ?left=true and put back by POST /conversations/{id}/rejoin, which clears the departure and nothing else); and a support layer (queue, first-come assignment, open/pending/resolved with reopen).
 
-Contract: axes 24 · surface 59 · extension points 11 · operations 23 · error codes 84.
+Contract: axes 24 · surface 60 · extension points 11 · operations 23 · error codes 84.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -86,7 +86,7 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   Which of the three body_preview: null cases this row is in — deleted, attachment or system — or None when there are words. Decided once over the same columns drawn_last_line reads, so a client that wants to say Message deleted rather than the Attachment it would otherwise guess never has to.
 - leave_conversation — stapel_chat.services.leave_conversation
   instead of: stapel_chat.models.ConversationParticipant.objects.delete
-  A person leaving a thread: stamps their participant row left_at, posts the chat.participant.left system line and revokes their live subscription — and leaves every message, every marker and every other participant untouched. Stamping the row by hand skips the line (the other side is never told) and the revoke (their socket keeps receiving a thread that is off their list); deleting the participant row instead takes the history, the read markers and a direct thread's identity away from somebody who asked only for a quieter inbox.
+  A person hiding a thread: stamps their participant row left_at, posts the chat.participant.left system line and revokes their live subscription; messages, markers, other participants and a group's owner stay. Stamping the row by hand skips the line and the revoke (their socket keeps receiving a thread that is off their list); deleting the row takes the history, the markers and a direct thread's identity from somebody who asked only for a quieter inbox.
 - mark_delivered — stapel_chat.services.mark_delivered
   instead of: stapel_chat.models.ConversationParticipant.objects.update
   Advance the DELIVERY marker (a lower number is ignored) and fan out its receipt. Delivered is a weaker fact than read and a real one, and only the client knows the difference — which is why it is an explicit call, not something inferred from an open socket.
@@ -98,7 +98,7 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   Read one message's live content for an external moderation module — body, attachment KEYS, author, conversation. Fetched when it is looked at, so a card shows the message as it is now; a deleted or erased message raises MessageNotFound instead of answering with the empty body a tombstone leaves, because a blank card looks exactly like a message that said nothing.
 - post_system_message — stapel_chat.services.post_system_message
   instead of: stapel_chat.services.post_message
-  Append ONE system line to a conversation on behalf of no user — sender null, kind system. Reach for it whenever a sibling service has to record in a thread that something happened outside chat: a call ended, an order shipped. Not `post_message` with sender=None: nothing routed through this, or through the `chat.post_system_message` Function over it, can say something AS a person. The body is a marker key the reader renders (`video.call.ended:188`), never a sentence: the reader's locale is not the writer's.
+  Append ONE system line to a conversation on behalf of no user — sender null, kind system. For a sibling service recording what happened outside chat: a call ended, an order shipped. Not `post_message` with sender=None: nothing sent this way, or by the `chat.post_system_message` Function, speaks AS a person. The body is a marker key the reader renders (`video.call.ended:188`), never a sentence: the reader's locale is not the writer's.
 - readable_recipients — stapel_chat.services.readable_recipients
   Filter a room's participant ids down to who may still read it (scope members the access policy admits) before an inbox fan-out — a participant row outlives the right that created it. Never raises; unresolvable sends to nobody.
 - refresh_room_access — stapel_chat.services.refresh_room_access
@@ -116,6 +116,8 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   Room access: asks the scope provider and the room's access policy (subject type access/access_function) every time, then creates the marker row. Raises NotScopeMember (restricted=True means answer 404) or AccessUnavailable (503).
 - set_support_status — stapel_chat.services.set_support_status
   Move a support thread between open/pending/resolved and optionally post the system line marking the transition. The one to call for pending, which has no dedicated wrapper.
+- transfer_group_ownership — stapel_chat.services.transfer_group_ownership
+  Make another participant a group's owner, whose workspaces decide whom the group reaches. Refuses somebody absent or cut off; idempotent. Assigning Conversation.owner skips both checks.
 ### predicate
 - can_moderate — stapel_chat.services.can_moderate
   Does this user moderate messages in this scope (scope provider)?
@@ -139,10 +141,10 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   One person's own cleared mark on one thread, in one query — the per-row read for a caller holding no participant row. A caller that already has the row reads participant.cleared_at off it instead.
 - create_direct — stapel_chat.services.create_direct
   instead of: stapel_chat.models.Conversation.objects.get_or_create
-  Get-or-create the 1:1 thread between two users — idempotent by an order-independent key over (scope, both ids), with the create race decided by a partial unique constraint. A hand-rolled get_or_create has nothing unique to key on and quietly hands the two users two different threads.
+  Get-or-create the 1:1 thread between two users, idempotent by an order-independent key over (scope, both ids); a partial unique constraint decides the race. A hand-rolled get_or_create has no unique key and hands the two users two threads.
 - create_group — stapel_chat.services.create_group
   instead of: stapel_chat.models.Conversation.objects.create
-  Create a group thread and seed its participant rows in one call (owner first, ids deduped). A Conversation row created by hand has no participants, and the list endpoint filters on participants — so nobody can see it.
+  Create a group thread with its participant rows in one call (owner first, ids deduped). A Conversation row created by hand has no participants, so nobody's list shows it.
 - create_room — stapel_chat.services.create_room
   Create a room: a titled group the whole scope reads and writes (membership=scope).
 - create_support — stapel_chat.services.create_support

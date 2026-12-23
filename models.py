@@ -236,16 +236,23 @@ class Conversation(models.Model):
 
     # Who created an explicit group. With the workspace boundary on, a
     # participant belongs while they share an active workspace with the owner
-    # (stapel_chat.cutoff). Null on a group = derived when it is needed
-    # (cutoff.derive_owner). Means nothing while the boundary is off, and
-    # nothing on another kind.
+    # (stapel_chat.cutoff). Null on a group, or somebody with no row in it =
+    # derived when it is needed (cutoff.derive_owner). Means nothing while the
+    # boundary is off, and nothing on another kind. No database constraint: code
+    # that does not know the column can delete the user, and adding it takes no
+    # lock on the users table. Read `owner_id`; `owner` may name nobody.
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
         blank=True,
         on_delete=models.SET_NULL,
         related_name="owned_conversations",
+        db_constraint=False,
+        db_index=False,
     )
+    # True = the library chose the owner; an operator has not confirmed it
+    # (services.transfer_group_ownership does).
+    owner_derived = models.BooleanField(null=True, default=None, editable=False)
 
     # High-water mark of Message.seq in this thread (see class docstring).
     last_seq = models.PositiveBigIntegerField(default=0)
@@ -280,6 +287,9 @@ class Conversation(models.Model):
             models.Index(
                 fields=["scope_key", "membership"], name="chat_conv_scope_rooms"
             ),
+            # Built without blocking writers (migration 0015). Deleting a user
+            # looks up the groups they own.
+            models.Index(fields=["owner"], name="chat_conv_owner"),
         ]
         constraints = [
             # At most one direct thread per (scope, participant-pair). Partial
@@ -372,7 +382,19 @@ class ConversationParticipant(models.Model):
     # was last served up to when they fell outside the workspace boundary: a
     # ceiling on Message.rev_seq, so neither a later message nor a later change
     # to an old one reaches them. Written and lifted by stapel_chat.cutoff.
-    cut_seq = models.PositiveBigIntegerField(null=True, blank=True, default=None)
+    # Not a Positive field: its CHECK would scan the table when it is added.
+    cut_seq = models.BigIntegerField(null=True, blank=True, default=None)
+    # True = the mark was set with no answer about this person (an outage, a row
+    # saved by hand). It bounds reads like any other; the first answer removes
+    # it or makes it a confirmed one at the same position, and until then they
+    # may still come to own the group (cutoff.derive_owner).
+    cut_provisional = models.BooleanField(null=True, default=None, editable=False)
+    # The workspace this participant was last confirmed to share with the group's
+    # owner: asked first next time, and what is still known about them once that
+    # owner is gone. Never an answer by itself.
+    via_workspace = models.CharField(
+        max_length=64, null=True, blank=True, default=None, editable=False
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

@@ -1,21 +1,26 @@
-"""Count the conversations that reach across the workspace boundary.
+"""Count the conversations the workspace boundary and the kind settings close.
 
     python manage.py chat_audit_workspace_boundary [--verbose]
 
-Read-only. A direct thread is counted when its two people share no active
-workspace, a group when a participant shares none with its owner, a support thread when an operator is not an active member of
-``SUPPORT_WORKSPACE_ID``. Groups for which no owner can be derived (read-only
-under the rule) are counted separately, whether or not the rule is on. Threads of a kind missing from ``CHAT_KINDS`` are
-counted too. ``--verbose`` prints the conversation ids. Nothing is
-deleted or changed: the threads stay readable up to where the rule cuts them.
+Read-only; run it with ``WORKSPACE_BOUNDARY=off`` before the rule goes on.
+Counted: direct threads whose two people share no active workspace, groups with
+a participant who shares none with the owner, support threads with an operator
+who is not an active member of ``SUPPORT_WORKSPACE_ID``; groups nobody can be
+the owner of, or whose owner is in no workspace (read-only under the rule); groups whose owner the library derived
+instead of storing at creation; rooms whose subject type is not registered
+(closed to every reader); threads of a kind missing from ``CHAT_KINDS``.
+
+``--verbose`` prints the conversation ids, and for a derived owner the user id:
+review those, and correct one with ``chat_transfer_group_ownership``.
 """
 from django.core.management.base import BaseCommand, CommandError
 
 
 class Command(BaseCommand):
     help = (
-        "Count direct, group and support conversations whose participants the "
-        "workspace boundary separates. Read-only."
+        "Count the direct, group and support conversations and the rooms that "
+        "the workspace boundary, CHAT_KINDS or an unregistered subject type "
+        "closes. Read-only."
     )
 
     def add_arguments(self, parser):
@@ -28,31 +33,36 @@ class Command(BaseCommand):
         from ... import boundary
 
         self._print(self._disabled_kinds(), options["verbose"])
-        self._print(self._undecidable(), options["verbose"])
-        reason = boundary.unaskable_reason()
-        if reason and not boundary.boundary_on():
-            self.stdout.write(f"People were not compared: {reason}")
-            return
-        if reason:
-            raise CommandError(f"workspace membership cannot be asked: {reason}")
+        self._print(self._unregistered_rooms(), options["verbose"])
         try:
+            self._print(self._owners(), options["verbose"])
+            reason = boundary.unaskable_reason()
+            if reason and not boundary.boundary_on():
+                self.stdout.write(f"People were not compared: {reason}")
+                return
+            if reason:
+                raise CommandError(f"workspace membership cannot be asked: {reason}")
             found = self._scan()
         except boundary.WorkspaceCheckUnavailable as exc:
             raise CommandError(f"workspace membership was not answered: {exc}") from exc
         self._print(found, options["verbose"])
-        if not boundary.rule_applies():
+        if not boundary.boundary_on():
             self.stdout.write(
-                "The shared-workspace rule is not in force here "
-                "(WORKSPACE_BOUNDARY, DIRECT_MESSAGE_AUTHORIZER): these "
+                "The workspace boundary is off here (WORKSPACE_BOUNDARY): these "
                 "conversations are not cut off."
+            )
+        elif not boundary.rule_applies():
+            self.stdout.write(
+                "Direct threads follow this project's own DIRECT_MESSAGE_AUTHORIZER, "
+                "not the workspace boundary."
             )
 
     def _print(self, found: dict, verbose: bool) -> None:
         for name, (ids, total) in found.items():
             self.stdout.write(f"{name}: {len(ids)} of {total}")
             if verbose:
-                for pk in ids:
-                    self.stdout.write(f"  {pk}")
+                for line in ids:
+                    self.stdout.write(f"  {line}")
 
     def _disabled_kinds(self) -> dict:
         from ...gate import disabled_kinds
@@ -69,19 +79,45 @@ class Command(BaseCommand):
             for kind in disabled_kinds()
         }
 
-    def _undecidable(self) -> dict:
-        from ...cutoff import derive_owner
+    def _unregistered_rooms(self) -> dict:
+        from ...access import unregistered_rooms
+        from ...models import Conversation, Membership
+
+        closed = unregistered_rooms(Conversation.objects.all()).order_by("created_at")
+        return {
+            "rooms of a subject type that is not registered, closed to every reader": (
+                [f"{pk} {name}" for pk, name in closed.values_list("pk", "subject_type")],
+                Conversation.objects.filter(membership=Membership.SCOPE).count(),
+            )
+        }
+
+    def _groups(self):
         from ...models import Conversation, ConversationKind, Membership
 
-        groups = Conversation.objects.filter(
+        return Conversation.objects.filter(
             kind=ConversationKind.GROUP, membership=Membership.EXPLICIT
         )
-        unnamed = groups.filter(owner__isnull=True).values_list("pk", flat=True)
+
+    def _owners(self) -> dict:
+        from ...cutoff import derive_owner, ownerless
+
+        groups, none, derived = self._groups(), [], []
+        missing = ownerless(groups).order_by("created_at")
+        for pk in missing.values_list("pk", flat=True).iterator():
+            owner = derive_owner(pk)
+            if owner is None:
+                none.append(pk)
+            else:
+                derived.append(f"{pk} owner {owner}")
+        kept = groups.filter(owner_derived=True).exclude(pk__in=missing.values("pk"))
+        derived += [
+            f"{pk} owner {owner}"
+            for pk, owner in kept.order_by("created_at").values_list("pk", "owner_id")
+        ]
+        total = groups.count()
         return {
-            "groups without a derivable owner": (
-                [pk for pk in unnamed.iterator() if derive_owner(pk) is None],
-                groups.count(),
-            )
+            "groups without a derivable owner": (none, total),
+            "groups whose owner was derived, not stored at creation": (derived, total),
         }
 
     def _scan(self) -> dict:
@@ -95,7 +131,7 @@ class Command(BaseCommand):
             qs = explicit.filter(kind=kind).prefetch_related("participants")
             return qs.order_by("created_at").iterator(chunk_size=500)
 
-        direct, groups, support = [], [], []
+        direct, groups, adrift, support = [], [], [], []
         met: dict = {}
         totals = dict.fromkeys(ConversationKind.values, 0)
         for conv in rows(ConversationKind.DIRECT):
@@ -110,7 +146,11 @@ class Command(BaseCommand):
         for conv in rows(ConversationKind.GROUP):
             totals[conv.kind] += 1
             owner = owner_of(conv)
-            if owner is not None and boundary.outside(
+            if owner is None:
+                continue
+            if not boundary.active(boundary.GROUP_MEMBERS, [owner]):
+                adrift.append(conv.pk)
+            elif boundary.outside(
                 boundary.GROUP_MEMBERS, owner,
                 [p.user_id for p in conv.participants.all()],
             ):
@@ -128,6 +168,8 @@ class Command(BaseCommand):
                 direct, totals[ConversationKind.DIRECT]),
             "groups with a participant outside the owner's workspaces": (
                 groups, totals[ConversationKind.GROUP]),
+            "groups whose owner is in no workspace, read-only until transferred": (
+                adrift, totals[ConversationKind.GROUP]),
             "support threads with an operator outside SUPPORT_WORKSPACE_ID": (
                 support, totals[ConversationKind.SUPPORT]),
         }

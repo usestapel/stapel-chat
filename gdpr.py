@@ -12,6 +12,7 @@ module subscribes to ``user.deleted`` and erases/anonymizes that data.
   content on the server and left every copy on every other participant's
   device, because nothing told those devices which ids had ceased to exist. It
   also dropped revisions an offline client's replay still expects.
+- The groups they own pass to another participant (:func:`cutoff.hand_over`).
 - The user's participations are removed (membership is their PII).
 - A ``direct`` conversation that is left with fewer than two participants after
   the erasure carries no further purpose and is deleted (cascading its
@@ -43,9 +44,11 @@ class ChatGDPRProvider(GDPRProvider):
         }
 
     def delete(self, user_id) -> None:
-        from . import services
+        from . import cutoff, services
         from .models import Conversation, ConversationKind, ConversationParticipant
 
+        # First, while who shares a workspace with them can still be told.
+        cutoff.hand_over(user_id)
         # Conversations the user touched — candidates for direct-thread cleanup.
         conv_ids = set(
             ConversationParticipant.objects.filter(user_id=user_id).values_list(
@@ -62,7 +65,7 @@ class ChatGDPRProvider(GDPRProvider):
                 conv_id, user_id, reason=services.realtime.KICK_ACCOUNT_DELETED
             )
         ConversationParticipant.objects.filter(user_id=user_id).delete()
-        # The user row may outlive its data; a group they made does not name them.
+        # Normally none is left: a group they came to own meanwhile.
         Conversation.objects.filter(owner_id=user_id).update(owner=None)
 
         # A direct thread with fewer than two remaining participants is dead.

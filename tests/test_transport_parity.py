@@ -120,6 +120,13 @@ def _authorizer(world, settings):
     settings.STAPEL_CHAT = {"DIRECT_MESSAGE_AUTHORIZER": f"{__name__}._refuse"}
 
 
+ROOM_TYPES = {"SUBJECT_TYPES": {"post": {"label": "Post"}}}
+
+
+def _unregistered(world, settings):
+    settings.STAPEL_CHAT = {"SUBJECT_TYPES": {}}
+
+
 # closure -> (thread, how it closes, REST status of a send, socket code of a
 # send or None where the socket is not admitted, is the history readable)
 CLOSED = {
@@ -128,6 +135,7 @@ CLOSED = {
     "hidden kind": ("group", _kind_hidden, 404, None, False),
     "host filter": ("group", _host_filter, 404, None, False),
     "authorizer": ("direct", _authorizer, 403, consumers.ERROR_SEND_REFUSED, True),
+    "unregistered type": ("room", _unregistered, 404, None, False),
 }
 
 
@@ -146,7 +154,7 @@ def test_every_frame_and_every_route_is_listed():
     assert {p.name for p in urlpatterns} == REST_ONLY | ON_BOTH
 
 
-def _world(kind):
+def _world(kind, settings=None):
     from stapel_workspaces.models import Workspace
 
     from stapel_chat.conftest import _make_user
@@ -157,6 +165,12 @@ def _world(kind):
         join(ours, user)
     if kind == "direct":
         conv = services.create_direct(owner=me, other_user_id=gone.pk)
+    elif kind == "room":
+        settings.STAPEL_CHAT = ROOM_TYPES
+        conv, _made = services.open_subject_room(
+            scope_key="", subject_type="post", subject_key="1", title="t", creator=me
+        )
+        services.room_participant(conv, gone)
     else:
         conv = services.create_group(owner=me, participant_ids=[mate.pk, gone.pk])
     first = services.post_message(conversation=conv, sender=gone, body="before")
@@ -186,7 +200,7 @@ def test_rest_refuses(closure, action, settings, api_client, signals):
     call = ACTIONS[action][0]
     if call is None:
         return
-    world = _world(kind)
+    world = _world(kind, settings)
     close(world, settings)
     before, base = _state(world), f"{URL}/{world['conv'].pk}"
     signals.clear()
@@ -232,7 +246,7 @@ async def test_the_socket_refuses(closure, action, opened, settings, signals):
     """``before``: the socket was open when the conversation closed."""
     db = database_sync_to_async
     kind, close, _status, code, readable = CLOSED[closure]
-    world = await db(_world)(kind)
+    world = await db(_world)(kind, settings)
     if opened == "before":
         sock = await _open(world["conv"], world["gone"])
         assert sock.connected
@@ -333,7 +347,9 @@ async def test_an_owner_means_nothing_while_the_boundary_is_off(
 
     def prepare():
         # No owner stored, and none that could be derived.
-        ConversationParticipant.objects.update(created_at=timezone.now())
+        ConversationParticipant.objects.update(
+            created_at=timezone.now(), via_workspace=None
+        )
         Message.objects.all().delete()
         Conversation.objects.update(owner=None)
         call_command("chat_audit_workspace_boundary")

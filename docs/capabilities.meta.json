@@ -89,14 +89,14 @@
   "surface": {
     "create_direct": {
       "kind": "factory",
-      "intent": "Get-or-create the 1:1 thread between two users — idempotent by an order-independent key over (scope, both ids), with the create race decided by a partial unique constraint. A hand-rolled get_or_create has nothing unique to key on and quietly hands the two users two different threads.",
+      "intent": "Get-or-create the 1:1 thread between two users, idempotent by an order-independent key over (scope, both ids); a partial unique constraint decides the race. A hand-rolled get_or_create has no unique key and hands the two users two threads.",
       "instead_of": [
         "stapel_chat.models.Conversation.objects.get_or_create"
       ]
     },
     "create_group": {
       "kind": "factory",
-      "intent": "Create a group thread and seed its participant rows in one call (owner first, ids deduped). A Conversation row created by hand has no participants, and the list endpoint filters on participants — so nobody can see it.",
+      "intent": "Create a group thread with its participant rows in one call (owner first, ids deduped). A Conversation row created by hand has no participants, so nobody's list shows it.",
       "instead_of": [
         "stapel_chat.models.Conversation.objects.create"
       ]
@@ -181,7 +181,7 @@
     },
     "leave_conversation": {
       "kind": "gate_function",
-      "intent": "A person leaving a thread: stamps their participant row left_at, posts the chat.participant.left system line and revokes their live subscription — and leaves every message, every marker and every other participant untouched. Stamping the row by hand skips the line (the other side is never told) and the revoke (their socket keeps receiving a thread that is off their list); deleting the participant row instead takes the history, the read markers and a direct thread's identity away from somebody who asked only for a quieter inbox.",
+      "intent": "A person hiding a thread: stamps their participant row left_at, posts the chat.participant.left system line and revokes their live subscription; messages, markers, other participants and a group's owner stay. Stamping the row by hand skips the line and the revoke (their socket keeps receiving a thread that is off their list); deleting the row takes the history, the markers and a direct thread's identity from somebody who asked only for a quieter inbox.",
       "instead_of": [
         "stapel_chat.models.ConversationParticipant.objects.delete"
       ]
@@ -323,9 +323,13 @@
         "stapel_chat.models.UserPresence.objects.filter"
       ]
     },
+    "transfer_group_ownership": {
+      "kind": "gate_function",
+      "intent": "Make another participant a group's owner, whose workspaces decide whom the group reaches. Refuses somebody absent or cut off; idempotent. Assigning Conversation.owner skips both checks."
+    },
     "post_system_message": {
       "kind": "gate_function",
-      "intent": "Append ONE system line to a conversation on behalf of no user — sender null, kind system. Reach for it whenever a sibling service has to record in a thread that something happened outside chat: a call ended, an order shipped. Not `post_message` with sender=None: nothing routed through this, or through the `chat.post_system_message` Function over it, can say something AS a person. The body is a marker key the reader renders (`video.call.ended:188`), never a sentence: the reader's locale is not the writer's.",
+      "intent": "Append ONE system line to a conversation on behalf of no user — sender null, kind system. For a sibling service recording what happened outside chat: a call ended, an order shipped. Not `post_message` with sender=None: nothing sent this way, or by the `chat.post_system_message` Function, speaks AS a person. The body is a marker key the reader renders (`video.call.ended:188`), never a sentence: the reader's locale is not the writer's.",
       "instead_of": [
         "stapel_chat.services.post_message"
       ]
@@ -515,7 +519,7 @@
     "WORKSPACE_BOUNDARY": {
       "business_label": "Whether people meet across workspaces",
       "summary": "auto: a shared active workspace is asked for where the project has workspaces. required: always. off: never.",
-      "behavior": "Over a bus auto cannot tell and stays off (W014): set required. No answer is a 503. A group goes on without a participant who left its owner's workspaces."
+      "behavior": "Over a bus auto cannot tell and stays off (W014): set required. No answer is a 503. Groups, mentions and presence follow it whatever DIRECT_MESSAGE_AUTHORIZER is; a group goes on without a participant who left its owner's workspaces."
     },
     "WORKSPACE_TIMEOUT_S": {
       "business_label": "How long to wait for a membership answer",

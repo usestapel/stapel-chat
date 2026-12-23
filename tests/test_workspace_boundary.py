@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from django.core.cache import cache
 
 from stapel_chat import boundary, services
 from stapel_chat.models import Conversation, ConversationParticipant, Message
@@ -307,6 +308,36 @@ def test_presence_is_told_only_within_a_shared_workspace(people, monkeypatch):  
         assert services.presence_for(page, viewer=viewer)[str(me.pk)]["online"] is sees
 
 
+@pytest.mark.parametrize("rule", ["shared_workspace", "allow_any"])
+def test_presence_in_a_room_is_told_only_within_a_shared_workspace(
+    people, monkeypatch, settings, rule  # noqa: F811
+):
+    from stapel_chat import presence, realtime
+
+    settings.STAPEL_CHAT = {"DIRECT_MESSAGE_AUTHORIZER": f"stapel_chat.authorize.{rule}"}
+    told = []
+    monkeypatch.setattr(
+        realtime, "broadcast_presence", lambda cid, uid, **kw: told.append(cid)
+    )
+    me, mate, foreign = people["me"], people["mate"], people["foreign"]
+    near = services.create_room(scope_key="", creator=me)
+    mixed = services.create_room(scope_key="", creator=me)
+    services.room_participant(near, mate)
+    for user in (mate, foreign):
+        services.room_participant(mixed, user)
+    direct = services.create_direct(owner=me, other_user_id=mate.pk)
+    presence.on_connect(me.pk)
+    # One frame serves a whole stream, so a room with an outsider gets none.
+    assert set(told) == {near.pk, direct.pk}
+    presence.on_disconnect(me.pk)
+    for viewer, sees in ((mate, True), (foreign, False)):
+        state = services.presence_for([mixed], viewer=viewer)[str(me.pk)]
+        assert bool(state.get("last_seen_at") or state.get("online")) is sees
+    silence_workspaces()
+    state = services.presence_for([mixed], viewer=mate)[str(me.pk)]
+    assert not (state.get("last_seen_at") or state.get("online"))
+
+
 # ── support ──────────────────────────────────────────────────────────────
 
 
@@ -406,20 +437,166 @@ def test_a_question_that_runs_out_of_time_is_no_answer(people, monkeypatch):  # 
         services.create_direct(owner=people["me"], other_user_id=people["mate"].pk)
 
 
-def test_what_a_group_message_costs(people, monkeypatch):  # noqa: F811
-    """One question about everybody: the owner's workspaces, then one call per
-    workspace until everybody is found. Not one per participant."""
-    asked = []
-    real = boundary._ask
+@pytest.fixture
+def asked(monkeypatch):
+    """The name of every question put to workspaces."""
+    names, real = [], boundary._ask
     monkeypatch.setattr(
-        boundary, "_ask", lambda name, *a: asked.append(name) or real(name, *a)
+        boundary, "_ask", lambda name, *a: names.append(name) or real(name, *a)
     )
-    group = services.create_group(
-        owner=people["me"], participant_ids=[people["mate"].pk, people["gone"].pk]
+    return names
+
+
+def _workspaces(people, count, *names):  # noqa: F811
+    from stapel_workspaces.models import Workspace
+
+    made = []
+    for i in range(count):
+        made.append(Workspace.objects.create(name=f"w{i}", slug=f"w{i}", owner=people["me"]))
+        for name in ("me", *names):
+            join(made[-1], people[name])
+    return made
+
+
+LIST, CHECK = boundary.USER_WORKSPACES, boundary.CHECK_MEMBERSHIPS
+
+
+@pytest.mark.parametrize("more, falling_out", [(0, [CHECK, LIST]), (40, [CHECK, LIST, LIST])])
+def test_what_a_group_message_costs(people, asked, more, falling_out):  # noqa: F811
+    """The formula in MODULE.md: one call while everybody is where they were,
+    whatever the number of the owner's workspaces; the one who fell out costs
+    the owner's list and their own, once."""
+    _workspaces(people, more)
+    gone, mate = people["gone"], people["mate"]
+    group = services.create_group(owner=people["me"], participant_ids=[mate.pk, gone.pk])
+
+    def cost(who=mate):
+        asked.clear()
+        services.post_message(conversation=group, sender=who, body="hi")
+        return list(asked)
+
+    assert cost() == [CHECK]
+    suspend(gone)
+    assert cost() == falling_out
+    assert ConversationParticipant.objects.get(user=gone).cut_seq is not None
+    assert cost() == [CHECK]
+    assert cost(people["me"]) == [CHECK]
+
+
+def test_the_first_message_of_an_old_group_is_bounded_by_its_people(people, asked):  # noqa: F811
+    """Nothing remembered, an owner in 41 workspaces, nobody in the same one."""
+    names = ["foreign", "nobody", "gone"]
+    suspend(people["gone"])
+    made = _workspaces(people, 40)
+    for workspace, name in zip(made[-2:], names):
+        join(workspace, people[name])
+    group = services.create_group(owner=people["me"], participant_ids=[people["mate"].pk])
+    ConversationParticipant.objects.bulk_create(
+        [ConversationParticipant(conversation=group, user=people[n]) for n in names]
     )
+    ConversationParticipant.objects.update(via_workspace=None)
     asked.clear()
     services.post_message(conversation=group, sender=people["mate"], body="hi")
-    assert asked == [boundary.USER_WORKSPACES, boundary.CHECK_MEMBERSHIPS]
+    people_left = 4
+    assert len(asked) <= 1 + 2 * people_left
+    cut = ConversationParticipant.objects.filter(cut_seq__isnull=False)
+    assert [row.user for row in cut] == [people["gone"]]
+    asked.clear()
+    services.post_message(conversation=group, sender=people["mate"], body="hi")
+    assert asked == [CHECK] * 3  # one per workspace remembered
+
+
+def test_a_cut_off_person_asks_only_when_they_act_and_not_every_time(
+    people, api_client, asked  # noqa: F811
+):
+    gone = people["gone"]
+    group = services.create_group(
+        owner=people["me"], participant_ids=[people["mate"].pk, gone.pk]
+    )
+    suspend(gone)
+    services.post_message(conversation=group, sender=people["me"], body="x")
+    client, where = as_user(api_client, gone), f"{URL}/{group.pk}/messages"
+    asked.clear()
+    assert client.get(where).status_code == 200
+    assert asked
+    asked.clear()
+    assert client.get(where).status_code == 200
+    refused(client.post(where, {"body": "x"}, format="json"))
+    assert asked == []
+    suspend(gone, on=False)
+    cache.clear()  # LIFT_ANSWER_S later
+    assert client.post(where, {"body": "x"}, format="json").status_code == 201
+
+
+def test_who_fell_out_is_settled_although_the_rest_takes_the_time(
+    people, monkeypatch  # noqa: F811
+):
+    """They are remembered in the last workspace asked: refuted once, they are
+    asked about first."""
+    made = _workspaces(people, 40)
+    for workspace, name in zip(made, ["foreign", "nobody", "gone"]):
+        join(workspace, people[name])
+    suspend(people["gone"], on=False)
+    group = services.create_group(
+        owner=people["me"],
+        participant_ids=[people[n].pk for n in ("mate", "foreign", "nobody", "gone")],
+    )
+    where = {"mate": people["ours"], "foreign": made[0], "nobody": made[1], "gone": made[2]}
+    for name, workspace in where.items():
+        ConversationParticipant.objects.filter(user=people[name]).update(
+            via_workspace=workspace.pk
+        )
+    suspend(people["gone"])
+    now, real = [0.0], boundary._ask
+
+    def slow(name, payload, budget, key):
+        budget.left()
+        now[0] += 0.45
+        return real(name, payload, budget, key)
+
+    monkeypatch.setattr(boundary, "_now", lambda: now[0])
+    monkeypatch.setattr(boundary, "_ask", slow)
+    for _attempt in range(4):
+        try:
+            services.post_message(conversation=group, sender=people["mate"], body="x")
+            break
+        except boundary.WorkspaceCheckUnavailable:
+            pass
+    else:
+        pytest.fail("never answered")
+    assert ConversationParticipant.objects.get(user=people["gone"]).cut_seq == 0
+
+
+def test_a_slow_service_delays_a_group_and_does_not_close_it(
+    people, api_client, monkeypatch  # noqa: F811
+):
+    """What was answered before the time ran out is kept, so repeating the
+    message gets through although one attempt cannot ask everything."""
+    from .space import UNAVAILABLE as KEY
+
+    made = _workspaces(people, 40)
+    names = ["foreign", "nobody", "suspended"]
+    for workspace, name in zip(made, names):
+        join(workspace, people[name])
+    group = services.create_group(owner=people["me"], participant_ids=[people["mate"].pk])
+    ConversationParticipant.objects.bulk_create(
+        [ConversationParticipant(conversation=group, user=people[n]) for n in names]
+    )
+    now, real = [0.0], boundary._ask
+
+    def slow(name, payload, budget, key):
+        budget.left()
+        now[0] += 0.45  # of 2 s: four or five questions an attempt
+        return real(name, payload, budget, key)
+
+    monkeypatch.setattr(boundary, "_now", lambda: now[0])
+    monkeypatch.setattr(boundary, "_ask", slow)
+    client, where = as_user(api_client, people["mate"]), f"{URL}/{group.pk}/messages"
+    first = client.post(where, {"body": "x"}, format="json")
+    refused(first, KEY, 503)
+    answers = [client.post(where, {"body": "x"}, format="json").status_code for _ in range(4)]
+    assert answers[-1] == 201
+    assert not ConversationParticipant.objects.filter(cut_seq__isnull=False).exists()
 
 
 # ── whose decision it is ─────────────────────────────────────────────────
@@ -429,14 +606,9 @@ def _everybody(initiator, target_id, context):
     return True
 
 
-@pytest.mark.parametrize("config", [
-    {"DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.authorize.allow_any"},
-    {"DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.tests.test_workspace_boundary._everybody"},
-    {"WORKSPACE_BOUNDARY": "off"},
-])
 @pytest.mark.django_db(transaction=True)
-def test_the_host_may_decide_otherwise(people, api_client, settings, notified, config):  # noqa: F811
-    settings.STAPEL_CHAT = {**MENTIONS, **config}
+def test_the_host_may_switch_it_off(people, api_client, settings, notified):  # noqa: F811
+    settings.STAPEL_CHAT = {**MENTIONS, "WORKSPACE_BOUNDARY": "off"}
     silence_workspaces()  # nobody is asked
     me, foreign = people["me"], people["foreign"]
     client = as_user(api_client, me)
@@ -450,6 +622,54 @@ def test_the_host_may_decide_otherwise(people, api_client, settings, notified, c
     services.post_message(conversation=room, sender=me, body="hi", mention_ids=[foreign.pk])
     assert notified == [str(foreign.pk)]
     assert not ConversationParticipant.objects.filter(cut_seq__isnull=False).exists()
+
+
+OWN_RULES = [
+    "stapel_chat.authorize.allow_any",
+    "stapel_chat.tests.test_workspace_boundary._everybody",
+    "stapel_chat.tests.test_workspace_boundary._mine",
+]
+
+
+@pytest.mark.parametrize("mode", ["auto", "required"])
+@pytest.mark.parametrize("rule", OWN_RULES)
+@pytest.mark.django_db(transaction=True)
+def test_a_host_s_own_rule_for_direct_threads_leaves_groups_bounded(
+    people, api_client, settings, notified, rule, mode  # noqa: F811
+):
+    settings.STAPEL_CHAT = {
+        **MENTIONS, "DIRECT_MESSAGE_AUTHORIZER": rule, "WORKSPACE_BOUNDARY": mode,
+    }
+    me, mate, gone, foreign = (people[n] for n in ("me", "mate", "gone", "foreign"))
+    client = as_user(api_client, me)
+    met = create(client, "direct", foreign).status_code
+    assert met == (403 if rule.endswith("_mine") else 201)
+    refused(create(client, "group", mate, foreign))
+    group = services.create_group(owner=me, participant_ids=[mate.pk, gone.pk])
+    suspend(gone)
+    services.post_message(conversation=group, sender=me, body="zebra")
+    client = as_user(api_client, gone)
+    where = f"{URL}/{group.pk}/messages"
+    assert client.get(where).json()["items"] == []
+    listed = client.get(URL)
+    assert str(group.pk) in listed.content.decode()
+    assert "zebra" not in listed.content.decode()
+    refused(client.post(where, {"body": "x"}, format="json"))
+    assert client.get("/chat/api/v1/capabilities").json()["workspace_boundary"] is True
+    room = services.create_room(scope_key="", creator=me)
+    services.post_message(conversation=room, sender=me, body="hi", mention_ids=[foreign.pk])
+    assert notified == []
+    suspend(gone, on=False)
+    cache.clear()  # LIFT_ANSWER_S later
+    assert "zebra" in client.get(where).content.decode()
+
+
+def test_a_group_takes_both_answers(people, api_client, settings):  # noqa: F811
+    settings.STAPEL_CHAT = {
+        "DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.tests.test_workspace_boundary._nobody"
+    }
+    client = as_user(api_client, people["me"])
+    refused(create(client, "group", people["mate"]), "error.403.chat_send_refused")
 
 
 def test_a_host_s_own_rule_keeps_its_own_refusal(people, api_client, settings):  # noqa: F811

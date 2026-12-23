@@ -9,6 +9,7 @@ import uuid
 
 import pytest
 from channels.db import database_sync_to_async
+from django.core.cache import cache
 from django.utils import timezone
 
 from stapel_chat import boundary, cutoff, presence, realtime, services
@@ -320,8 +321,6 @@ def test_nothing_is_sent_to_them(people, settings, frames, monkeypatch):  # noqa
 
 @pytest.mark.django_db(transaction=True)
 def test_typing_reaches_them_no_more(people, frames):  # noqa: F811
-    from django.core.cache import cache
-
     me, mate, gone = people["me"], people["mate"], people["gone"]
     conv = services.create_group(owner=me, participant_ids=[mate.pk, gone.pk])
     services.post_message(conversation=conv, sender=me, body="hi")
@@ -384,6 +383,7 @@ async def test_an_open_socket_is_closed_without_the_message():
     again = await _open(conv.pk, gone)
     assert (again.connected, again.close_code) == (False, CLOSE_FORBIDDEN)
     await db(suspend)(gone, on=False)
+    cache.clear()  # the last "still outside", good for LIFT_ANSWER_S seconds
     back = await _open(conv.pk, gone)
     assert back.connected
     await back.close()
@@ -438,6 +438,7 @@ def test_a_system_line_with_no_answer_is_kept_for_later(people, api_client, fram
     refused(client.post(where, {"body": "x"}, format="json"), UNAVAILABLE, 503)
     assert [m["body"] for m in _items(client.get(where))] == ["before"]
     function_registry._providers.update(working)
+    cache.clear()  # the last "nobody could say", good for LIFT_ANSWER_S seconds
     assert len(_items(client.get(where))) == 2
     assert client.post(where, {"body": "x"}, format="json").status_code == 201
 
@@ -458,31 +459,37 @@ def _same_instant(conv):
     ConversationParticipant.objects.filter(conversation=conv).update(
         created_at=timezone.now()
     )
-    Conversation.objects.filter(pk=conv.pk).update(owner=None)
+    _as_legacy(conv)
+
+
+def _as_legacy(conv):
+    """Neither an owner stored nor a workspace remembered."""
+    Conversation.objects.filter(pk=conv.pk).update(owner=None, owner_derived=None)
+    ConversationParticipant.objects.filter(conversation=conv).update(via_workspace=None)
     conv.refresh_from_db()
 
 
 def test_a_group_with_no_stored_owner_takes_its_first_participant(world):
-    Conversation.objects.filter(pk=world["conv"].pk).update(owner=None)
-    conv = Conversation.objects.get(pk=world["conv"].pk)
+    conv = world["conv"]
+    _as_legacy(conv)
     services.post_message(conversation=conv, sender=world["mate"], body="x")
     conv.refresh_from_db()
-    assert conv.owner == world["me"]
+    assert (conv.owner, conv.owner_derived) == (world["me"], True)
     # Still cut off, and back once inside, with nothing stored about an owner.
     row = ConversationParticipant.objects.get(user=world["gone"])
     assert row.cut_seq == 4
-    Conversation.objects.filter(pk=conv.pk).update(owner=None)
+    _as_legacy(conv)
     suspend(world["gone"], on=False)
     cutoff.lift(world["gone"].pk)
     row.refresh_from_db()
     assert row.cut_seq is None
 
 
-def test_a_first_participant_who_left_is_not_derived(world):
+def test_a_first_participant_who_hid_the_thread_is_derived(world):
     conv = world["conv"]
     services.leave_conversation(conversation=conv, user=world["me"])
-    Conversation.objects.filter(pk=conv.pk).update(owner=None)
-    assert cutoff.derive_owner(conv.pk) == world["mate"].pk
+    _as_legacy(conv)
+    assert cutoff.derive_owner(conv.pk) == world["me"].pk
 
 
 def test_of_participants_added_at_once_the_first_to_write_is_the_owner(world):
@@ -500,20 +507,58 @@ def test_a_group_nobody_can_be_derived_for_is_read_only(people, api_client):  # 
     assert client.get(where).status_code == 200
 
 
+def test_an_owner_left_with_nobody_inside_still_writes(people, api_client):  # noqa: F811
+    me, gone = people["me"], people["gone"]
+    conv = services.create_group(owner=me, participant_ids=[gone.pk])
+    suspend(gone)
+    for _again in range(2):
+        services.post_message(conversation=conv, sender=me, body=SECRET)
+    client = as_user(api_client, gone)
+    assert _items(client.get(f"{URL}/{conv.pk}/messages")) == []
+
+
 def test_an_owner_alone_still_writes(people):  # noqa: F811
     conv = Conversation.objects.create(kind=ConversationKind.GROUP, owner=people["me"])
     ConversationParticipant.objects.create(conversation=conv, user=people["me"])
     services.post_message(conversation=conv, sender=people["me"], body="note")
 
 
-def test_an_erased_owner_is_replaced_and_erasure_needs_no_answer(world):
+def test_an_owner_in_no_workspace_anchors_nobody(people, api_client):  # noqa: F811
+    """Two people found in one workspace share it with the owner only if the
+    owner is in it. The owner fell out; the list of their workspaces is late."""
+    from stapel_core.comm import function_registry
+
+    conv = services.create_group(owner=people["me"], participant_ids=[people["mate"].pk])
+    suspend(people["me"])
+    stale = {"workspaces": [{"id": str(people["ours"].pk)}]}
+    function_registry._providers[boundary.USER_WORKSPACES] = lambda payload: stale
+    readers = cutoff.ask(conv)
+    assert (readers.outside, readers.writable) == (frozenset(), False)
+    client = as_user(api_client, people["mate"])
+    refused(client.post(f"{URL}/{conv.pk}/messages", {"body": "x"}, format="json"))
+
+
+def test_an_erased_owner_is_replaced_and_erasure_needs_no_answer(world, api_client):
+    from stapel_core.comm import function_registry
+
     from stapel_chat.gdpr import ChatGDPRProvider
 
+    working = dict(function_registry._providers)
     silence_workspaces()
     ChatGDPRProvider().delete(world["me"].pk)
     conv = Conversation.objects.get(pk=world["conv"].pk)
-    assert conv.owner_id is None
-    assert cutoff.owner_of(conv) == world["mate"].pk
+    # One candidate is left: nobody has to be asked.
+    assert conv.owner_id == cutoff.owner_of(conv) == world["mate"].pk
+    # Whoever was cut off reads up to the mark, before and after an answer.
+    client = as_user(api_client, world["gone"])
+    where = f"{URL}/{conv.pk}/messages"
+    for providers in ({}, working):
+        function_registry._providers.update(providers)
+        cache.clear()
+        _nothing_later(client.get(where).json(), world)
+    services.post_message(conversation=conv, sender=world["mate"], body=SECRET)
+    _nothing_later(client.get(where).json(), world)
+    assert ConversationParticipant.objects.get(user=world["gone"]).cut_seq == 4
 
 
 def test_a_cut_off_participant_s_words_are_exported_and_erased(people, api_client):  # noqa: F811
@@ -547,6 +592,7 @@ def test_a_participant_saved_by_hand_starts_unconfirmed(world, api_client):
         client = as_user(api_client, world[name])
         assert len(_items(client.get(f"{URL}/{world['conv'].pk}/messages"))) == sees
     suspend(world["suspended"], on=False)
+    cache.clear()  # LIFT_ANSWER_S later
     client = as_user(api_client, world["suspended"])
     assert _items(client.get(f"{URL}/{world['conv'].pk}/messages"))
 

@@ -1487,7 +1487,7 @@
           },
           "workspace_boundary": {
             "type": "boolean",
-            "description": "Whether two people must share an active workspace to meet in a direct thread or a group here (``WORKSPACE_BOUNDARY`` resolved, with the default ``DIRECT_MESSAGE_AUTHORIZER``). False = another rule, or none"
+            "description": "Whether the workspace boundary is on here (``WORKSPACE_BOUNDARY`` resolved): a group reaches those who share an active workspace with its owner, mentions and presence likewise. Direct threads follow it too unless the host names its own ``DIRECT_MESSAGE_AUTHORIZER``"
           },
           "disabled_kinds_readable": {
             "type": "boolean",

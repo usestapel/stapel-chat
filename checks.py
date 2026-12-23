@@ -977,9 +977,11 @@ def check_workspace_boundary(app_configs, **kwargs):
     """Whether people meet across workspaces here, said at every boot.
 
     E027 — an unknown ``WORKSPACE_BOUNDARY``. E028 — the boundary is on and
-    membership cannot be asked. W014 — ``auto`` over a transport that cannot
-    say whether workspaces exist, so the rule is off. W015 — a project with
-    workspaces lets everybody write to everybody.
+    membership cannot be asked. W014 — ``auto`` where this process cannot say
+    whether workspaces exist, so the rule is off, whatever the authorizer is.
+    W015 — a project with workspaces lets everybody write to everybody. W018 —
+    direct threads follow another authorizer than the boundary, which the host
+    asked for by name (``required``) or may take for switched off (``allow_any``).
     """
     from . import boundary
     from .authorize import allow_any, shared_workspace
@@ -1000,18 +1002,16 @@ def check_workspace_boundary(app_configs, **kwargs):
         authorizer = chat_settings.DIRECT_MESSAGE_AUTHORIZER
     except Exception:  # noqa: BLE001 — reported by E023
         return []
-    if authorizer not in (allow_any, shared_workspace):
-        return []
-
-    present = boundary.workspaces_present()
-    if authorizer is allow_any or not boundary.boundary_on():
-        if present:
+    present, on = boundary.workspaces_present(), boundary.boundary_on()
+    reason = boundary.unaskable_reason() if on else ""
+    if not on:
+        if present and authorizer in (allow_any, shared_workspace):
             return [
                 checks.Warning(
                     "Chat kinds are enabled with no authorizer in a project with "
                     "workspaces: any signed-in user can open a direct thread or a "
                     "group with any other, whatever workspaces they are in.",
-                    hint="Drop STAPEL_CHAT['WORKSPACE_BOUNDARY'] = 'off' or the "
+                    hint="Drop STAPEL_CHAT['WORKSPACE_BOUNDARY'] = 'off' and the "
                          "allow_any authorizer to ask for a shared workspace, or "
                          "name a rule of your own in DIRECT_MESSAGE_AUTHORIZER. "
                          "Where this is meant, silence stapel_chat.W015.",
@@ -1022,9 +1022,11 @@ def check_workspace_boundary(app_configs, **kwargs):
             return [
                 checks.Warning(
                     "STAPEL_CHAT['WORKSPACE_BOUNDARY'] is 'auto', and over the "
-                    f"{boundary._transport()!r} transport this process cannot tell "
-                    "whether the project has workspaces. The shared-workspace rule "
-                    "is OFF: any signed-in user can write to any other.",
+                    f"{boundary._transport()!r} transport as it is routed here this "
+                    "process cannot tell whether the project has workspaces. The "
+                    "shared-workspace rule is OFF: nobody is cut off from a group, and "
+                    "without an authorizer of its own any signed-in user can write to "
+                    "any other.",
                     hint="Set 'required' if stapel-workspaces is deployed in this "
                          "fleet, 'off' if it is not or if everybody may write to "
                          "everybody.",
@@ -1033,14 +1035,42 @@ def check_workspace_boundary(app_configs, **kwargs):
             ]
         return []
 
-    reason = boundary.unaskable_reason()
     if not reason:
+        if authorizer is allow_any:
+            return [
+                checks.Warning(
+                    "DIRECT_MESSAGE_AUTHORIZER is allow_any and the workspace "
+                    "boundary is on: any signed-in user can open a direct thread "
+                    "with any other, whatever workspaces they are in, while groups, "
+                    "mentions and presence still ask for a shared workspace.",
+                    hint="To open everything set STAPEL_CHAT['WORKSPACE_BOUNDARY'] = "
+                         "'off'. Where only direct threads are meant to be open, "
+                         "silence stapel_chat.W018.",
+                    id="stapel_chat.W018",
+                )
+            ]
+        if (
+            authorizer is not shared_workspace
+            and boundary.configured_mode() == boundary.MODE_REQUIRED
+            and "direct" in chat_settings.CHAT_KINDS
+        ):
+            return [
+                checks.Warning(
+                    "STAPEL_CHAT['WORKSPACE_BOUNDARY'] is 'required', and direct "
+                    "threads are decided by STAPEL_CHAT['DIRECT_MESSAGE_AUTHORIZER'] "
+                    "instead. The boundary holds for "
+                    "groups, mentions and presence only.",
+                    hint="If your rule calls stapel_chat.authorize.shared_workspace, "
+                         "direct threads are covered: silence stapel_chat.W018.",
+                    id="stapel_chat.W018",
+                )
+            ]
         return []
     return [
         checks.Error(
             f"The workspace boundary is on and membership cannot be asked: {reason}. "
             "Every new direct thread, direct message, group and group message "
-            "answers 503.",
+            "that depends on it answers 503.",
             hint="Deploy stapel-workspaces >= 0.42.0; over http route "
                  f"{boundary.USER_WORKSPACES} and {boundary.CHECK_MEMBERSHIPS} to it.",
             id="stapel_chat.E028",

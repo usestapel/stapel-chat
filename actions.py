@@ -224,6 +224,17 @@ def _merge_participations(from_user_id, into_user_id) -> None:
             survivor.save(
                 update_fields=["last_read_seq", "last_delivered_seq", "updated_at"]
             )
+        # One person now: what either account was still served, they were. The
+        # group's next message asks about them again.
+        if survivor.cut_seq is not None:
+            survivor.cut_seq = (
+                None if guest.cut_seq is None else max(survivor.cut_seq, guest.cut_seq)
+            )
+            # Unconfirmed if either was: the next answer is about this person.
+            survivor.cut_provisional = survivor.cut_seq is not None and bool(
+                survivor.cut_provisional or guest.cut_provisional
+            )
+            survivor.save(update_fields=["cut_seq", "cut_provisional"])
         guest.delete()
 
 

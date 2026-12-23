@@ -1,17 +1,18 @@
 """The workspace boundary: which two people the deployment lets meet in a chat.
 
-Where stapel-workspaces is deployed and the host names no
-``DIRECT_MESSAGE_AUTHORIZER`` of its own, two people reach each other when both
-hold an ACTIVE membership in one workspace at the moment of the action. A
-pending invitation and a suspended membership do not count. Without workspaces
-nothing here is asked.
+Where stapel-workspaces is deployed, two people reach each other when both hold
+an ACTIVE membership in one workspace at the moment of the action. A pending
+invitation and a suspended membership do not count. Without workspaces nothing
+here is asked. In direct threads a host's own ``DIRECT_MESSAGE_AUTHORIZER``
+decides instead; groups, mentions and presence follow the boundary whatever
+that authorizer is.
 
 ``WORKSPACE_BOUNDARY`` says whether the rule is on: ``required``, ``off``, or
 ``auto`` (:func:`boundary_on`). Once it is on, a question nobody answered is
 :class:`WorkspaceCheckUnavailable` (503, retryable), never a yes.
 
 Every place where a second person appears is a DOOR, listed in :data:`DOORS`,
-and :func:`outside` is the only way to ask. What a conversation does with the
+and :func:`shared` (or :func:`outside`) is the only way to ask. What a conversation does with the
 answer (who may write, who stops receiving) is :mod:`stapel_chat.cutoff`.
 
 Workspaces is reached by name, never imported: ``workspaces.user_workspaces``
@@ -22,6 +23,8 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from collections import Counter
+from dataclasses import dataclass, field
 
 from .blocks import BlockCheckUnavailable
 
@@ -53,7 +56,7 @@ DOORS = {
     GROUP_CREATE: "the people a new group is created with",
     GROUP_MEMBERS: "a group's participants, for every write and delivery in it",
     MENTION: "the notification of a mention or a reply in a room",
-    PRESENCE: "whether somebody is online",
+    PRESENCE: "whether somebody is online, in any conversation",
     SUPPORT_OPERATE: "the support queue, claiming a thread and operating it",
 }
 
@@ -62,8 +65,11 @@ class WorkspaceCheckUnavailable(BlockCheckUnavailable):
     """Workspace membership could not be asked (503, retryable).
 
     A subclass, so a caller that already turns a block-store outage into a 503
-    does the same with this one.
+    does the same with this one. ``known`` is what :func:`shared` had
+    established by then.
     """
+
+    known = None
 
 
 def configured_mode() -> str:
@@ -89,7 +95,8 @@ def _installed() -> bool:
 
 def workspaces_present() -> bool | None:
     """Whether this project has workspaces, or ``None`` when this process
-    cannot tell (a bus transport names no providers).
+    cannot tell (a bus transport names no providers, nor does a catch-all http
+    route).
 
     Read from what is installed and how calls are routed. A
     ``STAPEL_WORKSPACES`` settings dict says nothing: a service may carry one
@@ -105,10 +112,14 @@ def workspaces_present() -> bool | None:
     if transport == "http":
         # Any route into workspaces counts, also one too narrow for the two
         # questions asked here: stapel_chat.E028 then says so.
-        return any(
+        routes = list(comm_setting("FUNCTION_ROUTES", {}) or {})
+        if any(
             prefix and (prefix.startswith("workspaces.") or USER_WORKSPACES.startswith(prefix))
-            for prefix in comm_setting("FUNCTION_ROUTES", {}) or {}
-        )
+            for prefix in routes
+        ):
+            return True
+        # A catch-all route leads everywhere and says nothing.
+        return None if "" in routes else False
     return None
 
 
@@ -122,8 +133,9 @@ def boundary_on() -> bool:
 
 
 def rule_applies() -> bool:
-    """Whether the shared-workspace rule decides who meets whom: the boundary
-    is on and the host names no authorizer of its own."""
+    """Whether the shared-workspace rule decides about DIRECT THREADS: the
+    boundary is on and the host names no authorizer of its own. Everything else
+    asks :func:`boundary_on`."""
     from .authorize import shared_workspace
     from .conf import chat_settings
 
@@ -198,6 +210,14 @@ def _ask(name: str, payload: dict, budget: _Budget, key: str) -> list:
         raise WorkspaceCheckUnavailable(str(exc)) from exc
 
 
+def _workspaces_of(user_id: str, budget: _Budget) -> list:
+    """The ids of the workspaces ``user_id`` is an active member of."""
+    rows = _ask(USER_WORKSPACES, {"user_id": user_id}, budget, "workspaces")
+    if not all(row.get("id") for row in rows):
+        raise WorkspaceCheckUnavailable(f"{USER_WORKSPACES} named no id")
+    return [str(row["id"]) for row in rows]
+
+
 def _members_of(workspace_id: str, user_ids, budget: _Budget) -> set:
     """The active members of one workspace among ``user_ids``."""
     ids = [str(uid) for uid in user_ids]
@@ -210,34 +230,162 @@ def _members_of(workspace_id: str, user_ids, budget: _Budget) -> set:
     return {uid for uid in ids if verdicts[uid]}
 
 
-def outside(door: str, anchor_id, user_ids) -> frozenset:
-    """Those of ``user_ids`` (as str) who share no active workspace with
-    ``anchor_id`` now. An id that names nobody is outside too.
+@dataclass(frozen=True)
+class Shared:
+    """Who shares an active workspace with the anchor: ``inside`` maps a person
+    (str id) to a workspace they share, ``outside`` are those who share none.
+    ``moved``, in an unfinished answer, are those not where their hint says and
+    not found elsewhere yet. ``anchor_active`` is False when the anchor is an
+    active member of no workspace at all."""
 
-    One call for the anchor's workspaces, then one per workspace until
-    everybody is found. Raises :class:`WorkspaceCheckUnavailable`.
+    inside: dict = field(default_factory=dict)
+    outside: frozenset = frozenset()
+    moved: frozenset = frozenset()
+    anchor_active: bool = True
+
+
+def shared(door: str, anchor_id, user_ids, hints=None) -> Shared:
+    """Which of ``user_ids`` share an active workspace with ``anchor_id`` now.
+    An id that names nobody is outside.
+
+    ``hints`` maps a person to the workspace they were last found in. It only
+    decides what is asked first: whoever is inside was confirmed by this call,
+    together with the anchor.
+
+    The number of calls does not grow with the anchor's workspaces: one per
+    distinct hint, and for whoever that leaves, the anchor's list and at most
+    two per person (their own list, one confirmation). A confirmation is asked
+    about everybody left, so one settles all who are in that workspace. A common
+    workspace that lists somebody without admitting them adds one.
+
+    Raises :class:`WorkspaceCheckUnavailable`, carrying what was established
+    before the answers stopped.
     """
     if door not in DOORS:
         raise LookupError(f"unknown door {door!r}")
     anchor = str(anchor_id)
     left = {str(uid) for uid in user_ids} - {anchor}
+    inside: dict = {}
+    out: set = set()
     if not left:
-        return frozenset()
-    budget = _Budget()
-    for row in _ask(USER_WORKSPACES, {"user_id": anchor}, budget, "workspaces"):
-        if not row.get("id"):
-            raise WorkspaceCheckUnavailable(f"{USER_WORKSPACES} named no id")
+        return Shared()
+    places = {str(uid): str(ws) for uid, ws in (hints or {}).items() if ws and str(uid) in left}
+    budget, asked, moved, listed, refused = _Budget(), set(), set(), [], set()
+
+    def confirm(workspace_id: str) -> None:
+        asked.add(workspace_id)
         waiting, step = sorted(left), MEMBERS_PER_CALL - 1
         for start in range(0, len(waiting), step):
             members = _members_of(
-                str(row["id"]), [anchor, *waiting[start:start + step]], budget
+                workspace_id, [anchor, *waiting[start:start + step]], budget
             )
             if anchor not in members:
-                break
+                refused.add(workspace_id)
+                return
+            inside.update(dict.fromkeys(members - {anchor}, workspace_id))
+            left.difference_update(members)
+            moved.update(uid for uid in left if places.get(uid) == workspace_id)
+
+    def settle(people) -> None:
+        """Look for ``people`` in the anchor's workspaces not asked yet."""
+        if not left & people:
+            return
+        if not listed:
+            listed.append(_workspaces_of(anchor, budget))
+        rest = [ws for ws in listed[0] if ws not in asked]
+        # By workspace where that is cheaper. A caller that keeps hints goes
+        # person by person sooner: each answer then settles somebody for good,
+        # and a question that ran out of time has less left the next time.
+        many = 2 * len(left) if hints is None else len(left) // 4
+        if len(rest) <= max(2, many):
+            for workspace_id in rest:
+                if left:
+                    confirm(workspace_id)
+            out.update(left)
+            left.clear()
+            return
+        for uid in sorted(people):
+            if uid not in left:
+                continue
+            theirs = set(_workspaces_of(uid, budget))
+            # A list may name a workspace that does not admit them (it requires
+            # a second factor), so membership is still what decides.
+            for workspace_id in rest:
+                if uid in left and workspace_id in theirs and workspace_id not in asked:
+                    confirm(workspace_id)
+            if uid in left:
+                left.discard(uid)
+                out.add(uid)
+
+    def anchored() -> bool:
+        return bool(inside) or (bool(listed) and not set(listed[0]) <= refused)
+
+    try:
+        # Whoever has no hint goes first: hints are asked again by every
+        # attempt, so what they leave no time for would never be answered.
+        settle(left - set(places))
+        for workspace_id, _count in Counter(places.values()).most_common():
+            if workspace_id not in asked and any(
+                places.get(uid) == workspace_id for uid in left
+            ):
+                confirm(workspace_id)
+        settle(set(left))
+        return Shared(inside, frozenset(out), anchor_active=anchored())
+    except WorkspaceCheckUnavailable as exc:
+        exc.known = Shared(
+            inside, frozenset(out), frozenset(moved - set(inside) - out), anchored()
+        )
+        raise
+
+
+def outside(door: str, anchor_id, user_ids) -> frozenset:
+    """Those of ``user_ids`` (as str) who share no active workspace with
+    ``anchor_id`` now: :func:`shared` without the rest of its answer."""
+    return shared(door, anchor_id, user_ids).outside
+
+
+def active(door: str, user_ids) -> frozenset:
+    """Those of ``user_ids`` (as str) who are an active member of any workspace
+    now. One call per person."""
+    if door not in DOORS:
+        raise LookupError(f"unknown door {door!r}")
+    budget = _Budget()
+    return frozenset(
+        uid for uid in sorted({str(u) for u in user_ids}) if _workspaces_of(uid, budget)
+    )
+
+
+def found_in(door: str, workspace_ids, user_ids) -> dict:
+    """Which of ``user_ids`` (as str) are active members, now, of one of
+    ``workspace_ids``, and of which. At most one call per workspace."""
+    if door not in DOORS:
+        raise LookupError(f"unknown door {door!r}")
+    budget, found, left = _Budget(), {}, {str(uid) for uid in user_ids}
+    for workspace_id in sorted({str(ws) for ws in workspace_ids}):
+        people = sorted(left)
+        for start in range(0, len(people), MEMBERS_PER_CALL):
+            members = _members_of(
+                workspace_id, people[start:start + MEMBERS_PER_CALL], budget
+            )
+            found.update(dict.fromkeys(members, workspace_id))
             left -= members
-        if not left:
-            break
-    return frozenset(left)
+    return found
+
+
+def still_in(door: str, places: dict) -> frozenset:
+    """Those people (str ids) who are active members, now, of the workspace
+    ``places`` names for them. One call per workspace."""
+    if door not in DOORS:
+        raise LookupError(f"unknown door {door!r}")
+    budget, found, groups = _Budget(), set(), {}
+    for uid, workspace_id in places.items():
+        groups.setdefault(str(workspace_id), []).append(str(uid))
+    for workspace_id, people in sorted(groups.items()):
+        for start in range(0, len(people), MEMBERS_PER_CALL):
+            found |= _members_of(
+                workspace_id, people[start:start + MEMBERS_PER_CALL], budget
+            )
+    return frozenset(found)
 
 
 # ── support ──────────────────────────────────────────────────────────────
@@ -300,12 +448,17 @@ __all__ = [
     "MODE_REQUIRED",
     "PRESENCE",
     "SUPPORT_OPERATE",
+    "Shared",
     "WorkspaceCheckUnavailable",
     "boundary_on",
+    "active",
     "configured_mode",
     "not_support",
     "outside",
     "rule_applies",
+    "shared",
+    "found_in",
+    "still_in",
     "support_ruled",
     "unaskable_reason",
     "workspaces_present",

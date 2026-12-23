@@ -6,10 +6,12 @@ message or an edit), and for each person somebody puts into a group.
 
 The default, :func:`shared_workspace`, lets two people meet who share an active
 workspace, and in a project without workspaces any signed-in user write to any
-other (:mod:`stapel_chat.boundary`). While that default rules, it also holds
-where no authorizer is asked: a group's later messages, the notification of a
-mention, presence. :func:`allow_any` is the open rule, named by a host that
-wants it everywhere: a marketplace, one directory over many workspaces.
+other (:mod:`stapel_chat.boundary`). :func:`allow_any` is the open rule, named by
+a host that wants it: a marketplace, one directory over many workspaces.
+
+Whatever is named here decides direct threads. A group's participants, the
+notification of a mention and presence follow the workspace boundary as well;
+only ``WORKSPACE_BOUNDARY=off`` opens those.
 
 **Fail-closed.** Only ``True`` itself allows. An authorizer that raises, cannot
 be imported, or answers with anything else (nothing, a string, a coroutine)
@@ -52,7 +54,8 @@ class DirectContext:
 
 
 def allow_any(initiator, target_id: str, context: DirectContext) -> bool:
-    """Everybody may write to everybody, across workspaces too."""
+    """Everybody may write to everybody in a direct thread, across workspaces
+    too."""
     return True
 
 

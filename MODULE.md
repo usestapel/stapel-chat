@@ -219,7 +219,7 @@ environment variable -> default. Read lazily at call time.
 
 | Key | Default | What it customizes | Semantics |
 |---|---|---|---|
-| `CHAT_KINDS` | `["direct","group","support"]` | Enabled conversation kinds | **axis** (list; drop `support` to disable the queue). Narrows the built-in kinds only: a host cannot add one, so the schema `enum` is the whole set. Existing explicit threads of a dropped kind are read-only on REST and the socket: 403 `error.403.chat_kind_disabled`, socket `kind_disabled`, no frames, typing, receipts or presence. A system line is stored and not pushed; hiding a message still works. Rooms are exempt: to switch them off, stop registering their subject types, so none is opened, and close or hide those that exist (an unregistered type loses its access policy, so do not only unregister) |
+| `CHAT_KINDS` | `["direct","group","support"]` | Enabled conversation kinds | **axis** (list; drop `support` to disable the queue). Narrows the built-in kinds only: a host cannot add one, so the schema `enum` is the whole set. Existing explicit threads of a dropped kind are read-only on REST and the socket: 403 `error.403.chat_kind_disabled`, socket `kind_disabled`, no frames, typing, receipts or presence. A system line is stored and not pushed; hiding a message still works. Rooms are exempt: close a room to stop messages, hide it to take it off the lists. Unregistering its subject type closes it to every reader (§10) |
 | `DISABLED_KINDS_READABLE` | `True` | Whether those threads are still listed and read; off = 404, and the socket is refused | **axis** (bool) |
 | `ATTACHMENTS` | `True` | Whether messages may carry attachments | **axis** (bool) |
 | `MAX_BODY_LENGTH` | `4000` | Hard cap on a text body (chars) | **axis** (int) |
@@ -236,7 +236,7 @@ environment variable -> default. Read lazily at call time.
 | `DIRECT_MESSAGE_PUSH` | `False` | Whether a direct message notifies the other person (§13) | **axis** (bool) |
 | `VIEWING_LEASE_S` | `10` | Seconds one "on screen" signal holds that notification back; 0 = never (§13) | **axis** (int) |
 | `DIRECT_MESSAGE_AUTHORIZER` | `stapel_chat.authorize.shared_workspace` | Who may open a direct thread with whom, write into one, and put whom into a group (§9a) | **axis** + replace (dotted path) |
-| `WORKSPACE_BOUNDARY` | `"auto"` | Whether that default asks for a shared workspace: `auto`, `required`, `off` (§9b) | **axis** (enum) |
+| `WORKSPACE_BOUNDARY` | `"auto"` | Whether people meet only within a shared workspace: `auto`, `required`, `off` (§9b) | **axis** (enum) |
 | `WORKSPACE_TIMEOUT_S` | `2.0` | Seconds one membership question may take, all its calls together | **axis** (float) |
 | `SUPPORT_WORKSPACE_ID` | `""` | The workspace whose active members operate support (§9b) | **axis** (uuid) |
 | `PUSH_URL_BUILDER` | `stapel_chat.notify.default_push_url` | The route a chat notification opens (§13); `""` / `None` = no link | replace (dotted path) |
@@ -817,6 +817,10 @@ positionally. The default, `shared_workspace`, asks for a shared active
 workspace where the project has workspaces and lets everybody reach everybody
 where it has none (§9b). `allow_any` is the open rule, for a host that wants it
 by name. A rule of your own may call `shared_workspace` and add to it.
+**It decides direct threads.** While the boundary is on (§9b), groups, mentions
+and presence follow the boundary whatever this names: creating a group asks both,
+and nobody's rule keeps a participant whom the boundary cuts off. Only
+`WORKSPACE_BOUNDARY=off` does.
 `context` is a `DirectContext`: `action`, `scope_key`,
 `conversation_id` (only for `"send"`), `subject_type`, `subject_key`.
 
@@ -828,8 +832,9 @@ by name. A rule of your own may call `shared_workspace` and add to it.
 
 **The rule: it guards every act by which one person reaches another.** A denied
 pair creates no thread, adds nothing to an existing one and causes no notification; an existing thread is still returned and its
-history still read, exactly as under a block. Typing, presence and receipts
-follow blocks and the shipped rule, not a host's own. One refused member refuses the whole group and nothing is
+history still read, exactly as under a block. Typing and receipts
+follow blocks and the shipped rule, presence blocks and the boundary (§9b); none
+follows a host's own. One refused member refuses the whole group and nothing is
 created. Creating the group is the only way this module puts one user into a conversation at
 another's word. Writing into a group, rooms (their membership is the scope's),
 support and system lines never ask the authorizer.
@@ -866,17 +871,19 @@ signed-in user can put a notification on any other user's phone.
 ### 9b. The workspace boundary — `WORKSPACE_BOUNDARY` (`boundary.py`, `cutoff.py`)
 
 Two people meet when both hold an ACTIVE membership in one workspace at the
-moment of the action; an invitation or a suspended membership is none. In force
-while the boundary is on and `DIRECT_MESSAGE_AUTHORIZER` is the default.
+moment of the action; an invitation or a suspended membership is none. While the
+boundary is on it holds at every door below; at the two of a direct thread only
+where `DIRECT_MESSAGE_AUTHORIZER` is the default (`stapel_chat.W018`: `required`
+with another one, or the boundary on with `allow_any`). Capabilities `workspace_boundary` serve the resolved value.
 
 | `WORKSPACE_BOUNDARY` | the rule |
 |---|---|
-| `auto` | on where stapel-workspaces is installed in this process or `FUNCTION_ROUTES` leads to `workspaces.`; off without either. **Over a bus nothing here can tell: off, and `stapel_chat.W014` asks for a choice.** A `STAPEL_WORKSPACES` dict decides nothing |
+| `auto` | on where stapel-workspaces is installed in this process or `FUNCTION_ROUTES` leads to `workspaces.`; off without either. **Over a bus, or with a catch-all route, nothing here can tell: off, and `stapel_chat.W014` asks for a choice.** A `STAPEL_WORKSPACES` dict decides nothing |
 | `required` | on. Membership that cannot be asked is `stapel_chat.E028` |
 | `off` | off (`stapel_chat.W015` where there are workspaces). Any other value reads as `required` (`stapel_chat.E027`) |
 
 `boundary.DOORS` lists every place a second person appears, and
-`boundary.outside(door, anchor, people)` is the only way to ask:
+`boundary.shared(door, anchor, people)` (or `outside`) is the only way to ask:
 
 | Door | Outside |
 |---|---|
@@ -884,7 +891,7 @@ while the boundary is on and `DIRECT_MESSAGE_AUTHORIZER` is the default.
 | write, edit in a direct thread | 403; the history stays readable; no typing, receipts or presence |
 | a group's participant | cut off, below |
 | a mention or reply in a room | the message is sent, that person is not notified |
-| presence | offline |
+| online and last seen, in every kind of conversation: direct, group, support, room | offline, no last-seen. A stream has one frame for all, so with anybody outside on it none is sent; REST answers per reader |
 | operate support | 403 |
 
 The refusal is `error.403.chat_workspace_boundary` (socket
@@ -899,32 +906,70 @@ that writes that message, and every read is bounded by it: history, one
 message, quotes, attachments, search, counters, the last line, the replay. They
 get no frame, notification or presence, their socket is closed (kick
 `workspace_boundary`, 4410), and write, edit and delete are refused. A message
-edited or deleted after the cut leaves their history. Each read of theirs asks
-again; back inside, they see everything, the interval included.
+edited or deleted after the cut leaves their history. What they do or read asks
+again, at most once in 5 s; back inside, they see everything, the interval
+included. Nobody else's message asks about them.
 
-- The owner outside everybody's workspaces: read-only for all.
-- A group with no stored owner (made before the column, or its owner erased) is
-  anchored on its earliest participant still present; rows of one instant are
-  told apart by who wrote first. The next write stores the answer. Only a group
-  where that names nobody is read-only; the audit counts those. With the
-  boundary off an owner means nothing.
+- A mark goes only on a yes about an owner who is somebody else: not without an
+  owner, not without an answer.
+- A mark takes two answers: the owner is an active member somewhere, the
+  participant is in none of those workspaces.
+- **The owner active in no workspace** (suspended, say): read-only for all, as
+  with no owner, and nobody is cut because of it. The group works again once
+  they are back, once it is transferred, or, if they are erased, under the heir.
+- **The owner is gone** when their participant row is: erased, deleted, merged
+  away. Hiding a thread is not leaving; who hid it stays the owner. The heir is
+  a participant who is present and not cut off: the earliest who shares a
+  workspace with the owner at erasure; later, who was last found in one with
+  them and is still in it; where nothing is known, the earliest; rows of one
+  instant are told apart by who wrote first. Needing an answer nobody gives is a
+  503 and stores nothing. A group made before the column is treated the same.
+- Nobody qualifies: read-only, nobody is newly cut, lines are stored and not
+  sent. The audit counts these.
+- `services.transfer_group_ownership(conversation=, new_owner_id=)`, or
+  `manage.py chat_transfer_group_ownership --conversation ID --owner USER_ID
+  [--apply]`, makes another participant the owner; `OwnershipRefused` for
+  somebody absent or with a confirmed cut. A provisional mark is lifted and
+  logged. Idempotent. Naming a derived owner confirms them
+  (`Conversation.owner_derived`). With the boundary off an owner means nothing
+  and can be set in advance.
 - No answer: a person's write is 503. A system line is stored, not pushed, and
   whoever is unconfirmed sees it on their next confirmed read.
-- A participant row saved by hand starts cut off, until confirmed.
-- **Cost**: one `workspaces.user_workspaces` and one
-  `workspaces.check_memberships` per message (one more per further workspace of
-  the owner until everybody is found). Typing and receipts reuse the last
-  answer for 5 s.
+- A mark set without an answer about the person (that system line, a
+  participant row saved by hand) is **provisional**
+  (`ConversationParticipant.cut_provisional`). It bounds reads like a cut. Their
+  next read or act asks: a yes lifts it, a no confirms it at the same position.
+- With nobody unmarked left, the heir is a provisionally marked participant who
+  is an active member of a workspace this group was last found in; their mark is
+  lifted. Never one whose cut is confirmed. No answer: 503. Nobody: read-only.
+- **Cost** of a message, in calls: `H`, and where that leaves `U` people
+  unconfirmed, `1 + W` more if `W <= 2` or `4W <= U`, else at most `1 + 2U`.
+  `H` = distinct workspaces remembered for the participants not cut off
+  (`via_workspace`; 1 where everybody is in one), `W` = the owner's other
+  workspaces. Everybody where they were: `H`,
+  whatever `W`. Somebody falls out: up to 3 more, once. Already cut off: 0. A
+  common workspace that lists a person and does not admit them (a second
+  factor) adds one. Typing and receipts reuse the last answer for 5 s.
+- **A slow service**: all calls of one message share `WORKSPACE_TIMEOUT_S`; past
+  it the message is 503. Who was confirmed or cut by then stays so, and the next
+  attempt asks about the rest. Only `H` calls are repeated every time: a group
+  where those alone take longer than `WORKSPACE_TIMEOUT_S` stays unavailable
+  until it is raised. The log names it, at most once a minute per group: warning
+  `stapel_chat: group <conversation id> takes no messages now`, with `H`.
 
 **Support.** The customer is never asked about: a person with no workspace opens
 a thread and writes, also while workspaces is down. Operators are the active
 members of `SUPPORT_WORKSPACE_ID` (the shipped `can_operate` only); unset while
 the boundary is on, nobody claims (`stapel_chat.W016`; `E029` for a bad id).
+With the boundary on, a customer who shares no workspace with an operator does
+not see them online, nor the operator them.
 
 `python manage.py chat_audit_workspace_boundary [--verbose]` counts the threads
-the rule separates and those of disabled kinds. Read-only.
+the rule separates and those of disabled kinds, groups with no owner or a derived
+one, and rooms of unregistered types (§10). Read-only; run it with
+`WORKSPACE_BOUNDARY=off` before the rule goes on.
 
-Known limits: no route transfers a group or removes a participant. Whoever is
+Known limits: no HTTP route transfers a group or removes a participant. Whoever is
 cut off cannot delete their own messages there; export and erasure of their data
 are unaffected. Typing and receipts may reach somebody for 5 s after they fell
 outside. An unknown user id answers with the boundary code. A host whose scope
@@ -981,6 +1026,12 @@ kicks every participant the policy no longer admits (kick reason
 answers an invalid policy: the door answers `503
 error.503.chat_access_unavailable`, the list leaves the row out, the inbox
 fan-out leaves the recipient out. Never the scope-wide default.
+
+**An unregistered type is closed.** A room whose `subject_type` nobody registers
+has lost its policy, so it has no reader on either transport: 404
+`error.404.chat_conversation_not_found`, the answer for a room that does not
+exist; it is on no list and sends no frame. System lines, the admin and erasure
+still reach it. Registering the type again opens it as before.
 
 Enforcement, one choke point per path:
 

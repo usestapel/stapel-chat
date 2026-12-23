@@ -38,5 +38,8 @@ def start_unconfirmed(sender, instance, **kwargs):
     if not instance._state.adding or instance.cut_seq is not None:
         return
     conv = instance.conversation
+    if instance.user_id == conv.owner_id:
+        return  # the anchor itself
     if conv.kind == ConversationKind.GROUP and cutoff.governs(conv):
         instance.cut_seq = 0
+        instance.cut_provisional = True

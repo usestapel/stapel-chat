@@ -41,6 +41,12 @@ leaves that room unreadable for that check: a single read answers 503
 (:class:`AccessUnavailable`), a list leaves the row out, a fan-out leaves the
 recipient out. Never the scope-wide default — that would publish the very
 correspondence the policy exists to keep private.
+
+**An unregistered subject type is closed too.** The policy went with the
+registration, and nobody can tell a room everybody read from one kept for two
+people. Such a room answers 404 to every reader, is on no list and refuses the
+socket. What acts for no user still reaches it (system lines, the admin,
+erasure). Registering the type again opens it as before.
 """
 from __future__ import annotations
 
@@ -56,6 +62,8 @@ MODE_SCOPE = "scope"
 MODE_RESTRICTED = "restricted"
 MODE_STAFF = "staff"
 MODES = (MODE_SCOPE, MODE_RESTRICTED, MODE_STAFF)
+#: Not a mode a host can name: the room's subject type is not registered.
+MODE_UNREGISTERED = "unregistered"
 
 
 class InvalidAccessPolicy(ValueError):
@@ -90,6 +98,10 @@ class RoomAccess:
 
 #: The 0.13 room: the whole scope reads and writes.
 OPEN = RoomAccess()
+
+
+#: A room whose subject type nobody registers: no reader at all.
+UNREGISTERED = RoomAccess(mode=MODE_UNREGISTERED)
 
 
 def parse_policy(raw) -> RoomAccess:
@@ -131,6 +143,26 @@ def restricted_subject_types() -> tuple[str, ...]:
     return tuple(sorted(n for n, p in get_subject_types().items() if declares_access(p)))
 
 
+def unregistered_rooms(qs):
+    """The rooms of ``qs`` about a subject type that is not registered."""
+    from .models import Membership
+    from .subjects import get_subject_types
+
+    return qs.filter(membership=Membership.SCOPE).exclude(
+        subject_type__in=["", *get_subject_types()]
+    )
+
+
+def is_unregistered(conv, types: dict | None = None) -> bool:
+    if conv.membership != "scope" or not conv.subject_type:
+        return False
+    if types is None:
+        from .subjects import get_subject_types
+
+        types = get_subject_types()
+    return conv.subject_type not in types
+
+
 def _is_policy_room(conv, types: dict) -> bool:
     if conv.membership != "scope" or not conv.subject_type:
         return False
@@ -143,7 +175,8 @@ def resolve_access(conversations: Iterable) -> dict:
 
     ``None`` means "could not be resolved" and is closed for every caller. A
     conversation that is not a room, has no subject, or whose subject type
-    declares no access gets :data:`OPEN`. One comm call per (subject type,
+    declares no access gets :data:`OPEN`; a room of a type that is not
+    registered gets :data:`UNREGISTERED`. One comm call per (subject type,
     scope), never one per room.
     """
     from stapel_core.comm import call
@@ -155,6 +188,9 @@ def resolve_access(conversations: Iterable) -> dict:
     out: dict = {}
     wanted: dict[tuple, list] = {}
     for conv in conversations:
+        if is_unregistered(conv, types):
+            out[conv.pk] = UNREGISTERED
+            continue
         if not _is_policy_room(conv, types):
             out[conv.pk] = OPEN
             continue
@@ -248,7 +284,7 @@ class AccessChecker:
         return self._caps[key]
 
     def can_read(self, user, conv, access: Optional[RoomAccess]) -> bool:
-        if access is None or user is None:
+        if access is None or user is None or access.mode == MODE_UNREGISTERED:
             return False
         if not self.is_member(user, conv.scope_key):
             return False
@@ -289,7 +325,7 @@ class AccessChecker:
     def readers(self, conv, access: Optional[RoomAccess], user_ids) -> set:
         """The subset of ``user_ids`` (str) that may read ``conv`` — batched."""
         ids = {str(u) for u in user_ids}
-        if access is None or not ids:
+        if access is None or not ids or access.mode == MODE_UNREGISTERED:
             return set()
         members = set(self.provider.scope_members(ids, conv.scope_key))
         if access.mode == MODE_SCOPE:
@@ -315,11 +351,15 @@ __all__ = [
     "MODE_RESTRICTED",
     "MODE_SCOPE",
     "MODE_STAFF",
+    "MODE_UNREGISTERED",
     "OPEN",
     "RoomAccess",
+    "UNREGISTERED",
     "access_of",
     "declares_access",
+    "is_unregistered",
     "parse_policy",
     "resolve_access",
     "restricted_subject_types",
+    "unregistered_rooms",
 ]

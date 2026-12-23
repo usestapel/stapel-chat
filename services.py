@@ -393,8 +393,8 @@ def create_group(
             owner=owner,
         )
         ConversationParticipant.objects.bulk_create(
-            ConversationParticipant(conversation=conv, user_id=pk)
-            for pk in (owner.pk, *members)
+            ConversationParticipant(conversation=conv, user_id=pk, via_workspace=via)
+            for pk, via in {owner.pk: None, **members}.items()
         )
         _emit_created(emit, conv, creator=owner)
     return conv
@@ -784,7 +784,12 @@ def _exclude_foreign_rooms(qs, *, viewer):
     now. Their participant rows stay (history and markers), the rooms leave
     the list — and with it the unread badge, the search and the preview,
     which all read this same queryset."""
-    from .access import AccessChecker, resolve_access, restricted_subject_types
+    from .access import (
+        AccessChecker,
+        resolve_access,
+        restricted_subject_types,
+        unregistered_rooms,
+    )
     from .scope import get_scope_provider
 
     provider = get_scope_provider()
@@ -794,6 +799,7 @@ def _exclude_foreign_rooms(qs, *, viewer):
     gone = [key for key in scopes if not provider.is_scope_member(viewer, key)]
     if gone:
         qs = qs.exclude(membership=Membership.SCOPE, scope_key__in=gone)
+    qs = qs.exclude(pk__in=unregistered_rooms(Conversation.objects.all()).values("pk"))
     restricted = restricted_subject_types()
     if not restricted:
         return qs
@@ -845,8 +851,9 @@ def _emit_created(emit, conv: Conversation, creator=None) -> None:
     )
 
 
-def _reachable_members(owner, participant_ids, context: DirectContext) -> list:
-    """The pks of ``participant_ids`` without ``owner`` and repeats, or
+def _reachable_members(owner, participant_ids, context: DirectContext) -> dict:
+    """The pks of ``participant_ids`` without ``owner`` and repeats, each with
+    the workspace shared with ``owner`` (``None`` where nobody asked), or
     :class:`SendRefused` when one is unknown or refused by the authorizer.
 
     Everybody is looked up and asked about before anybody is refused, as in
@@ -867,29 +874,39 @@ def _reachable_members(owner, participant_ids, context: DirectContext) -> list:
     if None in pks:
         raise SendRefused()
     if not pks:
-        return []
+        return {}
     known = get_user_model().objects.filter(pk__in=pks).count()
-    _refuse_unauthorized(owner, pks, context, boundary.GROUP_CREATE, known == len(pks))
-    return pks
+    places = _refuse_unauthorized(
+        owner, pks, context, boundary.GROUP_CREATE, known == len(pks)
+    )
+    return {pk: places.get(str(pk)) for pk in pks}
 
 
 def _refuse_unauthorized(
     initiator, target_pks, context: DirectContext, door: str, others_admit: bool = True
-) -> None:
+) -> dict:
     """Raise unless the authorizer lets ``initiator`` reach every target and
     ``others_admit`` (what the caller already found: existence, blocks).
 
     The shipped rule is asked once for everybody and answers before
     ``others_admit`` does, so an id that names nobody reads as somebody of
-    another workspace. A host's own authorizer is asked per person.
+    another workspace. A host's own authorizer is asked per person; it replaces
+    the rule in direct threads and adds to it for a group, whose participants
+    the boundary goes on deciding about.
+
+    Returns the workspace shared with each target, where the rule was asked.
     """
-    if boundary.rule_applies():
-        if boundary.outside(door, initiator.pk, target_pks):
+    shipped, places = boundary.rule_applies(), {}
+    if shipped or (door == boundary.GROUP_CREATE and boundary.boundary_on()):
+        found = boundary.shared(door, initiator.pk, target_pks)
+        if found.outside:
             raise BoundaryRefused()
-    elif not all([may_reach(initiator, pk, context) for pk in target_pks]):
+        places = found.inside
+    if not shipped and not all([may_reach(initiator, pk, context) for pk in target_pks]):
         raise SendRefused()
     if not others_admit:
         raise SendRefused()
+    return places
 
 
 # ── Sending ─────────────────────────────────────────────────────────────
@@ -1076,7 +1093,7 @@ def _refuse_write(conv: Conversation, author) -> cutoff.Readers:
     """
     _refuse_disabled_kind(conv, author)
     _refuse_direct_write(conv, author)
-    readers = cutoff.ask(conv)
+    readers = cutoff.ask(conv, author)
     cutoff.refuse_writer(conv, readers, author)
     return readers
 
@@ -1130,17 +1147,18 @@ def _refuse_direct_write(conv: Conversation, sender) -> None:
     _refuse_unauthorized(sender, others, context, boundary.DIRECT_WRITE)
 
 
-def _separated(user_id, others, door: str = boundary.DIRECT_WRITE) -> set:
+def _separated(user_id, others, *, across: bool = False) -> set:
     """Those of ``others`` no ephemeral signal passes to or from: a block or
-    the workspace boundary stands between them and ``user_id``. When either
+    the workspace boundary stands between them and ``user_id`` (``across``: the
+    boundary is asked about by the caller). When either
     cannot be asked, everybody counts. Nothing is owed for a withheld typing
     or presence signal, so there is no 503 to raise."""
     others = {str(uid) for uid in others}
     try:
         hits = blocked_pairs([(str(user_id), other) for other in others])
         out = {other for other in others if frozenset((str(user_id), other)) in hits}
-        if boundary.rule_applies():
-            out |= boundary.outside(door, user_id, others - out)
+        if boundary.rule_applies() and not across:
+            out |= boundary.outside(boundary.DIRECT_WRITE, user_id, others - out)
         return out
     except BlockCheckUnavailable:
         return others
@@ -1160,11 +1178,11 @@ def _direct_counterparts(conversation_ids, user_id) -> dict:
     return {cid: str(uid) for cid, uid in rows}
 
 
-def _separated_direct_threads(conversation_ids, user_id) -> set:
+def _separated_direct_threads(conversation_ids, user_id, *, across: bool = False) -> set:
     """The direct threads among ``conversation_ids`` whose two people are
     :func:`_separated`, in one question per provider."""
     others = _direct_counterparts(conversation_ids, user_id)
-    apart = _separated(user_id, others.values())
+    apart = _separated(user_id, others.values(), across=across)
     return {cid for cid, other in others.items() if other in apart}
 
 
@@ -1302,7 +1320,12 @@ def _resurface_participants(
 
 def _delivers(conv: Conversation, msg: Message) -> bool:
     """A thread of a disabled kind sends no frame but the one that takes a
-    message away. A line stored there on nobody's behalf waits in its history."""
+    message away, and a room whose subject type is not registered sends none. A
+    line stored there on nobody's behalf waits in its history."""
+    from .access import is_unregistered
+
+    if is_unregistered(conv):
+        return False
     return gate.kind_enabled(conv) or bool(msg.deleted_at or msg.hidden_at)
 
 
@@ -1399,6 +1422,47 @@ def leave_conversation(*, conversation: Conversation, user) -> bool:
         transaction.on_commit(
             lambda: realtime.revoke_participant(conversation.pk, user.pk)
         )
+    return True
+
+
+class OwnershipRefused(ChatError):
+    """The group cannot be handed to that person; the text says why. Raised to
+    an operator's tool, never to a client."""
+
+
+def transfer_group_ownership(*, conversation: Conversation, new_owner_id) -> bool:
+    """Make ``new_owner_id`` the owner of a group. True if anything changed.
+
+    With the workspace boundary on, a group reaches the people who share a
+    workspace with its owner, so this decides who writes and who is cut off from
+    the next message on. The new owner must be a participant (one who only hid
+    the thread is) and not cut off. A provisional mark, set while nobody could
+    say, does not stand in the way and is lifted. Otherwise :class:`OwnershipRefused`. Naming
+    the owner the library derived confirms the choice. Nobody is asked whether
+    they share a workspace: that is the caller's to know. Also works while the
+    boundary is off, to prepare for it.
+    """
+    pk = _user_pk(new_owner_id)
+    with transaction.atomic():
+        conv = _lock_conversation(conversation.pk)
+        if conv.kind != ConversationKind.GROUP or is_room(conv):
+            raise OwnershipRefused("only a group with its own participants has an owner")
+        row = pk is not None and ConversationParticipant.objects.filter(
+            conversation=conv, user_id=pk
+        ).first()
+        if not row:
+            raise OwnershipRefused("the new owner is not a participant of this group")
+        if row.cut_seq is not None and not row.cut_provisional:
+            raise OwnershipRefused("the new owner is cut off from this group")
+        lifted = cutoff.lift_provisional(conv.pk, pk)
+        if conv.owner_id == pk and not conv.owner_derived and not lifted:
+            return False
+        Conversation.objects.filter(pk=conv.pk).update(owner_id=pk, owner_derived=False)
+        transaction.on_commit(lambda: cutoff.forget(conv.pk))
+    logger.info(
+        "chat group %s: owner is now %s (was %s)%s", conv.pk, pk, conv.owner_id,
+        ", their provisional cut-off is lifted" if lifted else "",
+    )
     return True
 
 
@@ -1784,7 +1848,7 @@ def delete_message(*, message: Message, actor, hard: bool = False) -> Message:
     # Not `_refuse_write`: taking back one's own words crosses a block. Whoever
     # is cut off from a group changes nothing in it, a delete included.
     _refuse_disabled_kind(message.conversation, actor)
-    readers = cutoff.ask(message.conversation)
+    readers = cutoff.ask(message.conversation, actor)
     cutoff.refuse_writer(message.conversation, readers, actor)
 
     with mutate_and_emit() as emit:
@@ -1851,7 +1915,7 @@ def erase_user_messages(user_id) -> int:
     )
     now = timezone.now()
     for conv_id in conv_ids:
-        readers = cutoff.ask(Conversation.objects.get(pk=conv_id))
+        readers = cutoff.ask(Conversation.objects.get(pk=conv_id), leaving=user_id)
         with transaction.atomic():
             conv = Conversation.objects.select_for_update().get(pk=conv_id)
             rows = list(
@@ -2880,7 +2944,7 @@ def conversation_participants(conversation_ids) -> dict:
             "participants": [
                 {"user_id": str(p.user_id), "role": p.role}
                 for p in conv.participants.all()
-                if str(p.user_id) not in readers.outside
+                if readers.anchored and str(p.user_id) not in readers.outside
             ],
         }
     return out
@@ -2928,7 +2992,9 @@ def presence_for(conversations, viewer=None) -> dict:
         except BlockCheckUnavailable:
             withheld = others
         apart, unsure = _presence_withheld(conversations, me)
-        blocked = blocked | apart
+        if boundary.rule_applies():
+            # Where a host's own rule keeps direct threads open, so do receipts.
+            blocked = blocked | apart
         withheld = withheld | apart | unsure
     out = {}
     if viewer is None or readable_by(viewer):
@@ -2956,9 +3022,10 @@ def presence_for(conversations, viewer=None) -> dict:
 
 
 def _presence_withheld(conversations, me: str) -> tuple[set, set]:
-    """Whose presence ``me`` is not told on this page because of the workspace
-    boundary: the people of direct and group threads they share no active
-    workspace with, and support customers once they no longer operate.
+    """Whose presence ``me`` is not told on this page: with the workspace
+    boundary on, everybody they share no active workspace with, whatever the
+    conversation (rooms and support included); support customers once ``me`` no
+    longer operates.
     ``(known, unsure)``, the second being whom nobody could answer for."""
     met, served = set(), set()
     shown, silent = set(), set()
@@ -2967,15 +3034,13 @@ def _presence_withheld(conversations, me: str) -> tuple[set, set]:
         (shown if gate.kind_enabled(c) else silent).update(everybody - {me})
         rows = {str(p.user_id): p.role for p in c.participants.all()}
         role = rows.pop(me, None)
-        if c.kind == ConversationKind.SUPPORT:
-            if role == ParticipantRole.OPERATOR:
-                served |= set(rows)
-        elif not is_room(c):
-            met |= set(rows)
+        if c.kind == ConversationKind.SUPPORT and role == ParticipantRole.OPERATOR:
+            served |= set(rows)
+        met |= set(rows)
     known: set = set()
     # Somebody met only in threads of a disabled kind.
     unsure: set = silent - shown
-    if met and boundary.rule_applies():
+    if met and boundary.boundary_on():
         try:
             known |= boundary.outside(boundary.PRESENCE, me, met)
         except WorkspaceCheckUnavailable:
@@ -3113,7 +3178,7 @@ def hide_message(
     Authority is the caller's (the view asks :func:`can_moderate`; a
     verdict is its own authority). Emits ``chat.message.hidden``.
     """
-    readers = cutoff.ask(message.conversation)
+    readers = cutoff.ask(message.conversation, actor)
     cutoff.refuse_writer(message.conversation, readers, actor)
     with mutate_and_emit() as emit:
         # The caller's instance may be stale (a verdict and a moderator can
@@ -3146,7 +3211,7 @@ def unhide_message(*, message: Message, actor=None, source: str = HIDE_SOURCE_MO
     """Lift a hide: the message is re-delivered whole under a fresh
     ``rev_seq``. Emits ``chat.message.unhidden``. A verdict lifts only what a
     verdict hid (``source="verdict"``); a moderator lifts either."""
-    readers = cutoff.ask(message.conversation)
+    readers = cutoff.ask(message.conversation, actor)
     cutoff.refuse_writer(message.conversation, readers, actor)
     with mutate_and_emit() as emit:
         _lock_conversation(message.conversation_id)

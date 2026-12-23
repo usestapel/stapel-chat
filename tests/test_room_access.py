@@ -529,3 +529,47 @@ def test_policy_parsing():
     assert access.parse_policy(
         {"mode": "staff", "read_capability": "c", "participants": ["1"]}
     ).participants == frozenset()
+
+
+# ── a type that is not registered any more ───────────────────────────────
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("restricted", [False, True])
+def test_a_room_of_an_unregistered_type_is_closed_to_every_reader(
+    settings, api_client, user, other_user, capsys, restricted
+):
+    """Its policy is gone, so nobody can say whom it was kept from."""
+    from django.core.management import call_command
+
+    from .space import URL, as_user
+
+    policy = {"label": "Memo"}
+    if restricted:
+        policy["access"] = {"mode": "restricted", "participants": [str(user.pk)]}
+    settings.STAPEL_CHAT = {"SUBJECT_TYPES": {"memo": policy}}
+    room, _made = services.open_subject_room(
+        scope_key="", subject_type="memo", subject_key="1", title="t", creator=user
+    )
+    plain = services.create_room(scope_key="", creator=user)
+    services.post_message(conversation=room, sender=user, body="zebra")
+    settings.STAPEL_CHAT = {"SUBJECT_TYPES": {}}
+    where = f"{URL}/{room.pk}"
+    for reader in (user, other_user):
+        client = as_user(api_client, reader)
+        for path in (where, f"{where}/messages"):
+            answer = client.get(path)
+            assert answer.status_code == 404
+            assert answer.json()["localizable_error"] == (
+                "error.404.chat_conversation_not_found"
+            )
+        assert str(room.pk) not in client.get(URL).content.decode()
+        assert client.get(f"{URL}/{plain.pk}").status_code == 200
+    services.post_system_message(room.pk, "chat.call.ended")
+    assert Message.objects.filter(conversation=room).count() == 2
+    call_command("chat_audit_workspace_boundary", "--verbose")
+    out = capsys.readouterr().out
+    assert "not registered, closed to every reader: 1 of 2" in out
+    assert f"{room.pk} memo" in out
+    settings.STAPEL_CHAT = {"SUBJECT_TYPES": {"memo": policy}}
+    assert as_user(api_client, user).get(f"{where}/messages").status_code == 200

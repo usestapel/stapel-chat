@@ -437,7 +437,8 @@ def announce(user_id, *, online: bool, last_seen_at=None, online_until=None) -> 
     from .models import Conversation, Membership
     from .services import _separated_direct_threads
 
-    silent = _separated_direct_threads(conversation_ids, user_id)
+    # Blocks, then the workspace boundary, which holds in every kind.
+    silent = _separated_direct_threads(conversation_ids, user_id, across=True)
     silent |= silent_threads(conversation_ids, user_id)
     kinds = disabled_kinds()
     if kinds:
