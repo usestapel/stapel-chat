@@ -213,7 +213,7 @@ def _merge_participations(from_user_id, into_user_id) -> None:
             # revoked by stapel_chat.signals).
             _revoke_on_commit(guest.conversation_id, from_user_id)
             continue
-        # Read markers only ever move forward: fold by max, never by "the
+        # A mark is never undone: fold by max, never by "the
         # merged-away row wins".
         read = max(survivor.last_read_seq, guest.last_read_seq)
         delivered = max(survivor.last_delivered_seq, guest.last_delivered_seq)

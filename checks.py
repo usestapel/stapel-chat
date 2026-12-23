@@ -701,9 +701,29 @@ def check_block_enforcement(app_configs, **kwargs):
         ]
 
     reason = provider_unreachable_reason()
-    if not reason:
-        return []
     name = (chat_settings.BLOCK_FUNCTION or "").strip()
+    if not reason:
+        from stapel_core.comm import comm_setting
+
+        transport = str(comm_setting("FUNCTION_TRANSPORT", "inprocess") or "")
+        if (
+            mode == ENFORCEMENT_REQUIRED
+            or transport in _DECIDABLE_FUNCTION_TRANSPORTS
+            or "direct" not in chat_settings.CHAT_KINDS
+        ):
+            return []
+        return [
+            checks.Warning(
+                "STAPEL_CHAT['BLOCK_ENFORCEMENT'] is 'auto', and over the "
+                f"{transport!r} transport this process cannot tell whether "
+                f"anybody serves {name!r}. If nobody does, every new direct "
+                "thread and every direct message answers 503.",
+                hint="Say which it is: 'required' if a provider is deployed, "
+                     "'off' if this deployment has no blocks (nobody is asked, "
+                     "so nothing can be down).",
+                id="stapel_chat.W011",
+            )
+        ]
     if mode == ENFORCEMENT_REQUIRED:
         return [
             checks.Error(

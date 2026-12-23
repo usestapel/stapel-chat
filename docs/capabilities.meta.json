@@ -117,7 +117,7 @@
     },
     "mark_read": {
       "kind": "gate_function",
-      "intent": "Advance a read marker to upto_seq and never backwards, and fan out the receipt when it moves. Assigning last_read_seq yourself lets an out-of-order client rewind the marker, resurrect read messages as unread, and tells nobody's screen anything.",
+      "intent": "Advance a read marker to upto_seq (a lower number is ignored), and fan out the receipt when it moves. Assigning last_read_seq yourself lets an out-of-order client rewind the marker, resurrect read messages as unread, and tells nobody's screen anything.",
       "instead_of": [
         "stapel_chat.models.ConversationParticipant.objects.update"
       ]
@@ -275,7 +275,7 @@
     },
     "mark_delivered": {
       "kind": "gate_function",
-      "intent": "Advance the DELIVERY marker (never backwards) and fan out its receipt. Delivered is a weaker fact than read and a real one, and only the client knows the difference — which is why it is an explicit call, not something inferred from an open socket.",
+      "intent": "Advance the DELIVERY marker (a lower number is ignored) and fan out its receipt. Delivered is a weaker fact than read and a real one, and only the client knows the difference — which is why it is an explicit call, not something inferred from an open socket.",
       "instead_of": [
         "stapel_chat.models.ConversationParticipant.objects.update"
       ]

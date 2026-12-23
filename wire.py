@@ -404,7 +404,10 @@ READ_RECEIPT = Payload(
     description=(
         "A participant's read marker moved forward. The durable answer is "
         "last_read_seq on the participant row over REST. Not sent in a "
-        "direct thread between two people a block separates."
+        "direct thread between two people a block separates. Markers are not "
+        "guaranteed to be monotonic when visibility changes (a block, a "
+        "repaired marker, an erased last message): clients MUST keep the "
+        "highest value they have seen."
     ),
     fields=(
         _CONVERSATION_ID,
@@ -418,7 +421,7 @@ DELIVERED_RECEIPT = Payload(
     description=(
         "A participant's delivery marker moved forward: their client holds "
         "the message, nobody has necessarily looked at it. Withheld "
-        "behind a block, like chat.read."
+        "behind a block, and not guaranteed to be monotonic, like chat.read."
     ),
     fields=(
         _CONVERSATION_ID,
@@ -619,7 +622,7 @@ DELETE = Payload(
 
 READ = Payload(
     name="read",
-    description="Move the caller's read marker forward (never backwards, never past the thread's last_seq).",
+    description="Move the caller's read marker up to upto_seq, or to the thread's last_seq if that is lower. A number below the stored marker is ignored.",
     strict=False,
     fields=(
         Field(
@@ -632,7 +635,7 @@ READ = Payload(
 
 DELIVERED = Payload(
     name="delivered",
-    description="Move the caller's delivery marker forward (never backwards, never past the thread's last_seq).",
+    description="Move the caller's delivery marker up to upto_seq, or to the thread's last_seq if that is lower. A number below the stored marker is ignored.",
     strict=False,
     fields=(
         Field(

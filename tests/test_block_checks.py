@@ -89,6 +89,50 @@ class TestBlockChecks:
         settings.STAPEL_CHAT = {"BLOCK_ENFORCEMENT": "required", "BLOCK_FUNCTION": ""}
         assert _ids(check_block_enforcement(None)) == ["stapel_chat.E017"]
 
+    @pytest.mark.parametrize("transport", ["nats", "acme.rpc.transport"])
+    @pytest.mark.parametrize("config, ids", [
+        ({}, ["stapel_chat.W011"]),
+        ({"BLOCK_ENFORCEMENT": "auto"}, ["stapel_chat.W011"]),
+        ({"BLOCK_ENFORCEMENT": "required"}, []),  # a provider, declared
+        ({"BLOCK_ENFORCEMENT": "off"}, ["stapel_chat.W004"]),  # no blocks, declared
+        ({"CHAT_KINDS": ["group"]}, []),  # nothing asks
+    ])
+    def test_a_transport_nobody_can_see_through_asks_for_a_decision(
+        self, settings, transport, config, ids
+    ):
+        """'auto' cannot tell an absent provider from a present one there, so
+        a missing service is a 503 on every direct message."""
+        settings.STAPEL_COMM = {"FUNCTION_TRANSPORT": transport}
+        settings.STAPEL_CHAT = config
+        assert _ids(check_block_enforcement(None)) == ids
+
+    @pytest.mark.parametrize("routes, ids", [
+        ({}, ["stapel_chat.W003"]),
+        ({"profiles.": "http://profiles/fn"}, []),
+    ])
+    def test_over_http_the_route_is_the_declaration(self, settings, routes, ids):
+        settings.STAPEL_COMM = {"FUNCTION_TRANSPORT": "http", "FUNCTION_ROUTES": routes}
+        settings.STAPEL_CHAT = {}
+        assert _ids(check_block_enforcement(None)) == ids
+
+
+@pytest.mark.django_db
+def test_off_asks_nobody_and_has_no_outage(settings, user, other_user):
+    from stapel_chat import services
+
+    asked = []
+
+    @function(BLOCK_FUNCTION)
+    def _down(payload):
+        asked.append(payload)
+        raise RuntimeError("down")
+
+    settings.STAPEL_CHAT = {"BLOCK_ENFORCEMENT": "off"}
+    conv = services.create_direct(owner=user, other_user_id=other_user.pk)
+    services.post_message(conversation=conv, sender=user, body="x")
+    services.presence_for([conv], viewer=user)
+    assert asked == []
+
 
 class TestSubjectChecks:
     def test_the_empty_registry_is_silent(self):

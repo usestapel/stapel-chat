@@ -324,7 +324,7 @@ class ActivityRequestSerializer(StapelDataclassSerializer):
 
 
 class MarkReadResponseSerializer(serializers.Serializer):
-    """Whether each marker moved (a marker never goes backwards)."""
+    """Whether each marker moved (a number below the stored one does not)."""
 
     updated = serializers.BooleanField(help_text="The read marker moved.")
     delivered = serializers.BooleanField(help_text="The delivery marker moved.")

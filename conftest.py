@@ -7,7 +7,9 @@ def _optional_test_apps() -> tuple:
     # stapel-cdn too, so the attachment seam (tests/test_cdn_seam.py) runs
     # against the real describe, signer and signed-media route.
     return tuple(
-        app for app in ("stapel_moderation", "stapel_cdn") if find_spec(app)
+        app
+        for app in ("stapel_moderation", "stapel_cdn", "stapel_profiles")
+        if find_spec(app)
     )
 
 
@@ -109,6 +111,22 @@ def _no_ownership_provider():
     function_registry._providers.pop("cdn.ownership", None)
     if saved is not None:
         function_registry._providers["cdn.ownership"] = saved
+
+
+@pytest.fixture(autouse=True)
+def _no_block_provider():
+    """Every test starts in a deployment without a block provider, whether or
+    not stapel-profiles is installed. Tests of blocks install a stand-in
+    (``tests/test_blocks.py``) or the real one
+    (``tests/test_default_block_provider.py``)."""
+    from stapel_core.comm import function_registry
+
+    name = "profiles.relationships"
+    saved = function_registry._providers.pop(name, None)
+    yield
+    function_registry._providers.pop(name, None)
+    if saved is not None:
+        function_registry._providers[name] = saved
 
 
 @pytest.fixture

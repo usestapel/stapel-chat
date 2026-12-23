@@ -11,8 +11,8 @@ class ParticipantResponse:
     Attributes:
         user_id: The participant's user id.
         role: ``member`` or ``operator``.
-        last_read_seq: seq of the newest message this participant has read; while a block separates the two people of a direct thread (either way round), the other person's is held at their own last message there.
-        last_delivered_seq: seq of the newest message their client acknowledged receiving — a weaker fact than read, so a UI that draws one tick and two ticks needs both; held behind a block like ``last_read_seq``.
+        last_read_seq: seq of the newest message this participant has read; while a block separates the two people of a direct thread (either way round), the other person's is the seq of their own last message there. Not guaranteed to be monotonic: clients MUST keep the highest value they have seen (a block, a repaired marker or an erased last message can show a lower one).
+        last_delivered_seq: seq of the newest message their client acknowledged receiving — a weaker fact than read, so a UI that draws one tick and two ticks needs both; held behind a block, and not guaranteed to be monotonic, like ``last_read_seq``.
         online: Whether THIS participant is connected right now, derived on the server from their own sockets (:mod:`stapel_chat.presence`) and never from the reader's.
             A client that renders "online" from its own socket state is
             stating that its own network is up and labelling it with somebody
@@ -528,7 +528,7 @@ class MarkReadRequest:
 
     Attributes:
         upto_seq: seq of the newest message now considered read.
-        delivered_upto_seq: seq of the newest message the client holds; omit it (or send 0) to leave the delivery marker alone. Both markers only ever move forward.
+        delivered_upto_seq: seq of the newest message the client holds; omit it (or send 0) to leave the delivery marker alone. A number below the stored marker is ignored.
     """
 
     upto_seq: int

@@ -740,16 +740,32 @@ class TestAnExistingThreadAfterTheBlock:
         assert len(calls) == 1  # one question for the whole page
         assert self._markers(api_client, listing, user)[str(conv.pk)] == (2, 2)
 
-    def test_the_floor_is_never_above_the_true_marker(
-        self, user, other_user, blocking, api_client
+    @pytest.mark.parametrize("lines, before, frozen", [
+        # who writes, in order; what `other` had read; what a block shows
+        ("uou", 1, 2),
+        ("uou", 3, 2),
+        ("o", 0, 1),  # they wrote without ever sending a receipt
+        ("u", 1, 0),
+    ])
+    def test_the_marker_does_not_move_while_the_block_stands(
+        self, user, other_user, blocking, api_client, lines, before, frozen
     ):
-        """They wrote without ever sending a receipt."""
         conv = _direct(user, other_user)
-        services.post_message(conversation=conv, sender=other_user, body="x")
+        for who in lines:
+            services.post_message(
+                conversation=conv, sender=user if who == "u" else other_user, body="x"
+            )
+        services.mark_read(conversation=conv, user=other_user, upto_seq=before)
+        services.mark_delivered(conversation=conv, user=other_user, upto_seq=before)
         blocking(blocked=[(user.pk, other_user.pk)])
         api_client.force_authenticate(user=user)
         url = f"/chat/api/v1/conversations/{conv.pk}"
-        assert self._markers(api_client, url, other_user) == {str(conv.pk): (0, 0)}
+        for seq in (before, len(lines)):
+            services.mark_read(conversation=conv, user=other_user, upto_seq=seq)
+            services.mark_delivered(conversation=conv, user=other_user, upto_seq=seq)
+            assert self._markers(api_client, url, other_user) == {
+                str(conv.pk): (frozen, frozen)
+            }
 
     def test_a_block_store_outage_leaves_the_rest_markers_alone(
         self, user, other_user, blocking, receipts, api_client
@@ -814,3 +830,114 @@ def test_an_answer_that_is_not_one_is_an_outage_and_never_nobody_blocked(
         assert receipts == []
     finally:
         function_registry._providers.pop(BLOCK_FUNCTION, None)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_a_block_never_reaches_a_group_even_of_two(
+    user, other_user, blocking, api_client, fail
+):
+    calls = blocking(blocked=[(user.pk, other_user.pk)], fail=fail)
+    api_client.force_authenticate(user=user)
+    base = "/chat/api/v1/conversations"
+    made = api_client.post(
+        base, {"kind": "group", "participant_ids": [str(other_user.pk)]}, format="json"
+    )
+    assert made.status_code == 201
+    said = api_client.post(
+        f"{base}/{made.json()['id']}/messages",
+        {"body": "hey", "mention_ids": [str(other_user.pk)]}, format="json",
+    )
+    assert said.status_code == 201
+    assert calls == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_what_an_outage_stops_and_what_it_leaves(
+    user, other_user, blocking, api_client, flips, activity, receipts, settings,
+    monkeypatch,
+):
+    """The outage table of MODULE.md."""
+    sent = []
+    monkeypatch.setattr(
+        "stapel_core.notifications.publish.request_notification",
+        lambda *a, **kw: sent.append(a) or True,
+    )
+    settings.STAPEL_CHAT = {
+        "DIRECT_MESSAGE_PUSH": True,
+        "NOTIFICATION_TYPES": {"direct_message": "chat_direct_message"},
+    }
+    conv = _direct(user, other_user)
+    msg = services.post_message(conversation=conv, sender=user, body="x")
+    stranger = _make_user("zoe", "zoe@example.com")
+    sent.clear()
+    blocking(fail=True)
+    api_client.force_authenticate(user=user)
+    base = "/chat/api/v1/conversations"
+    one = f"{base}/{conv.pk}"
+    assert [
+        api_client.post(
+            base, {"kind": "direct", "participant_ids": [str(stranger.pk)]}, format="json"
+        ).status_code,
+        api_client.post(f"{one}/messages", {"body": "y"}, format="json").status_code,
+        api_client.patch(
+            f"{one}/messages/{msg.pk}", {"body": "y"}, format="json"
+        ).status_code,
+    ] == [503, 503, 503]
+    assert [api_client.get(url).status_code for url in (base, one)] == [200, 200]
+    services.announce_activity(conversation=conv, user=user, state="typing")
+    services.mark_read(conversation=conv, user=other_user, upto_seq=1)
+    presence.on_connect(user.pk)
+    assert (activity, receipts, flips, sent) == ([], [], [], [])
+
+
+@pytest.fixture
+def in_parts(monkeypatch):
+    """Three pairs a call, and a provider that records and may fail one."""
+    monkeypatch.setattr("stapel_chat.blocks.PAIRS_PER_CALL", 3)
+    state = {"sizes": [], "fail_on": None}
+
+    def _provider(payload):
+        state["sizes"].append(len(payload["pairs"]))
+        if len(state["sizes"]) == state["fail_on"]:
+            raise RuntimeError("down")
+        return {"blocked": [p for p in payload["pairs"] if "x" in p[1]]}
+
+    function_registry._providers.pop(BLOCK_FUNCTION, None)
+    function_registry.register(BLOCK_FUNCTION, _provider)
+    return state
+
+
+def test_a_large_question_is_asked_in_parts_and_each_pair_once(in_parts):
+    pairs = [("a", "b1"), ("a", "b2"), ("b2", "a"), ("a", "b3"), ("a", "x4")]
+    assert blocked_pairs(pairs) == {frozenset(("a", "x4"))}
+    assert in_parts["sizes"] == [3, 1]
+
+
+@pytest.mark.parametrize("fail_on", [1, 2])
+def test_one_failed_part_is_an_outage_for_the_whole_question(in_parts, fail_on):
+    in_parts["fail_on"] = fail_on
+    with pytest.raises(BlockCheckUnavailable):
+        blocked_pairs([("a", f"b{n}") for n in range(5)])
+
+
+def test_all_parts_share_one_timeout(in_parts, settings, monkeypatch):
+    import itertools
+
+    settings.STAPEL_CHAT = {"BLOCK_TIMEOUT_S": 2.0}
+    clock = itertools.count(0, 1.5)
+    monkeypatch.setattr("stapel_chat.blocks._now", lambda: next(clock))
+    with pytest.raises(BlockCheckUnavailable):
+        blocked_pairs([("a", f"b{n}") for n in range(9)])
+    assert len(in_parts["sizes"]) < 3
+
+
+def test_presence_past_the_provider_s_limit_still_reaches_the_unblocked(
+    user, in_parts, flips, settings
+):
+    settings.STAPEL_CHAT = {"PRESENCE_FANOUT_LIMIT": 1000}
+    for n in range(4):
+        _direct(user, _make_user(f"p{n}", f"p{n}@example.com"))
+    in_parts["sizes"].clear()
+    presence.on_connect(user.pk)
+    assert len(flips) == 4
+    assert in_parts["sizes"] == [3, 1]

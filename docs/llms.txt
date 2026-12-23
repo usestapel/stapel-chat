@@ -79,10 +79,10 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   A person leaving a thread: stamps their participant row left_at, posts the chat.participant.left system line and revokes their live subscription — and leaves every message, every marker and every other participant untouched. Stamping the row by hand skips the line (the other side is never told) and the revoke (their socket keeps receiving a thread that is off their list); deleting the participant row instead takes the history, the read markers and a direct thread's identity away from somebody who asked only for a quieter inbox.
 - mark_delivered — stapel_chat.services.mark_delivered
   instead of: stapel_chat.models.ConversationParticipant.objects.update
-  Advance the DELIVERY marker (never backwards) and fan out its receipt. Delivered is a weaker fact than read and a real one, and only the client knows the difference — which is why it is an explicit call, not something inferred from an open socket.
+  Advance the DELIVERY marker (a lower number is ignored) and fan out its receipt. Delivered is a weaker fact than read and a real one, and only the client knows the difference — which is why it is an explicit call, not something inferred from an open socket.
 - mark_read — stapel_chat.services.mark_read
   instead of: stapel_chat.models.ConversationParticipant.objects.update
-  Advance a read marker to upto_seq and never backwards, and fan out the receipt when it moves. Assigning last_read_seq yourself lets an out-of-order client rewind the marker, resurrect read messages as unread, and tells nobody's screen anything.
+  Advance a read marker to upto_seq (a lower number is ignored), and fan out the receipt when it moves. Assigning last_read_seq yourself lets an out-of-order client rewind the marker, resurrect read messages as unread, and tells nobody's screen anything.
 - moderation_content — stapel_chat.services.moderation_content
   instead of: stapel_chat.models.Message.objects.get
   Read one message's live content for an external moderation module — body, attachment KEYS, author, conversation. Fetched when it is looked at, so a card shows the message as it is now; a deleted or erased message raises MessageNotFound instead of answering with the empty body a tombstone leaves, because a blank card looks exactly like a message that said nothing.

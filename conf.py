@@ -253,7 +253,10 @@ DEFAULTS = {
     #                them: an unreachable provider is E017 at check time and a
     #                503 at both doors, never an allowed message and never a
     #                thread opened anyway.
-    #   "off"      — deliberately not enforced (W004). A choice on the record.
+    #   "off"      — this deployment has no blocks (W004): nobody is asked, so
+    #                nothing can be down. A choice on the record.
+    # Over nats or a custom transport "auto" cannot tell whether a provider
+    # exists, and a missing one is a 503: W011 asks for one of the other two.
     "BLOCK_ENFORCEMENT": "auto",
     # The comm Function asked, BY NAME — never an import. stapel-profiles owns
     # blocks; `profiles.relationships` takes {"pairs": [[a, b], ...]} and

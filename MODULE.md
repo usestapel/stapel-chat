@@ -74,7 +74,7 @@ refreshes on a timer — see *Why there is no realtime switch* below.
   `direct_key` over the participant pair (namespaced by scope), uniquely
   constrained among direct threads. Get-or-create; the create race is resolved
   by the constraint (loser returns the winner's row).
-- **Read + delivery markers** — both move forward only. `unread_count` is
+- **Read + delivery markers** — a mark below the stored one is ignored, but what the server shows is not guaranteed to be monotonic (a block, a repaired marker, an erased last message): clients MUST keep the highest value they have seen (§9). `unread_count` is
   messages newer than the read marker authored by someone else; system lines and
   tombstones never raise a badge. Both markers ride back with the conversation,
   which is what lets the live receipt be an ephemeral Signal rather than an
@@ -679,17 +679,18 @@ rows too.
 
 **The markers over REST, two rules.**
 
-- **Under a block** the other party's markers show the lower of the true marker
-  and the seq of that party's own last message in the thread: what they wrote
-  after, they had seen. Deleted and hidden messages count. Nobody can write
-  while the block stands, so the number does not move while it does.
+- **Under a block** the other party's markers show the seq of that party's own
+  last message in the thread, and nothing they read since. Nobody can write
+  while the block stands, so the number is frozen for as long as it does.
+  Deleted and hidden messages count; an erased one (its row gone) does not.
 - **While the block store cannot answer** the markers are the true ones. Only
   the live receipt frames are withheld.
 
-The moment of blocking can still move a shown marker back once: A writes 1, B
-writes 2, A writes 3, B reads 3, and the block shows 2. The module does not
-store what was shown before a block, so a client keeps the highest marker it
-has seen.
+**The markers a client sees are not guaranteed to be monotonic.** Putting up or
+lifting a block can move one either way: A writes 1, B writes 2, A writes 3, B
+reads 3, and the block shows 2. So can the repair of a marker stored past the
+thread's end, and the erasure of a last message. The module does not store what
+it last showed. **Clients MUST keep the highest value they have seen.**
 
 **What stays visible to both, and why.** The history (a block does not delete
 it), the other party's id, role and `left_at`, a deletion's tombstone, and
@@ -699,9 +700,10 @@ block, whenever the other person looks. Your own markers are always yours.
 
 **Scoped to the direct thread.** Two people who share a GROUP or a room still
 see each other's presence and receipts there, and a mention or reply there
-still notifies.
+still notifies. A block does not stop one of them from creating that group
+either, even a group of two: `DIRECT_MESSAGE_AUTHORIZER` (§9a) is what can.
 
-**What it costs.** One provider call, bounded by `BLOCK_TIMEOUT_S`, for each
+**What it costs.** One question, bounded by `BLOCK_TIMEOUT_S`, for each
 conversation list page and conversation read that holds a direct thread, each
 typing / activity signal and each marker move in one, and each socket connect
 and disconnect that flips presence for somebody with direct threads.
@@ -722,8 +724,39 @@ stand between somebody and their own correspondence**.
 | `required` | enforced | **503**, `E017` at boot | **503** |
 | `off` | not asked, `W004` | not asked, `W004` | not asked, `W004` |
 
-A provider that answers in any shape but `{"blocked": [[a, b], ...]}`, a missing
-or null `blocked` included, counts as failing.
+`off` is how a deployment says it has no blocks: nobody is asked, so there is
+no outage to have.
+
+**What counts as failing.** Any answer but the strict shape
+`{"blocked": [[a, b], ...]}` (an empty list for "none of these"; missing or null
+`blocked`, `None` and `{}` are not that). The default provider,
+stapel-profiles, itself raises on a user id that is not a UUID, on more than
+`PROFILES_PAIRS_MAX` (500) pairs in one call, and on any database error. Each of
+those is an outage here, with one difference: a question longer than 500 pairs
+is asked in parts of 500 under one `BLOCK_TIMEOUT_S`, and one failed part fails
+the whole question. A host that lowers `PROFILES_PAIRS_MAX` below the size of
+its pages or of `PRESENCE_FANOUT_LIMIT` (200 each at most, by default) brings
+the outage back. A deployment whose user ids are not UUIDs needs its own
+`BLOCK_FUNCTION`, or `off`.
+
+| During an outage | |
+|---|---|
+| open a new direct thread, send or edit in one | **503** `error.503.chat_blocks_unavailable` |
+| typing and other activity, live receipts | withheld; the marker itself moves |
+| presence in direct threads | withheld (reads offline) |
+| conversation list and detail | 200, with the true markers |
+| direct-message push | none, since nothing is sent |
+| existing threads and their history | unchanged |
+| groups, rooms, support | unchanged: they never ask |
+
+**What `manage.py check` can see.** In process, and over `http`, whether a
+provider is registered or routed: without one `auto` means "no blocks here"
+(`W003`) and `required` is `E017`. Over `nats` or a custom transport there is
+nothing to look at, so `auto` warns (`stapel_chat.W011`) until the host says
+`required` or `off`. Not visible at boot anywhere: a provider that is routed or
+declared but not running, too old, or answering in another shape; one that is
+registered and fails at the first call (tables not migrated); a transport that
+does not connect.
 
 The default stays `auto`, deliberately: a generic messaging library deployed
 without stapel-profiles must not 503 on every conversation. A composite that
@@ -758,14 +791,22 @@ other. `context` is a `DirectContext`: `action`, `scope_key`,
 | `"send"` | before a message or an edit in a direct thread | who writes → the other person |
 | `"add"` | before a group is created | who creates it → each member, once; never member → member |
 
-**The rule: it guards every act by which one person reaches another.** A denied pair creates no thread, adds nothing to an existing one
-and causes no notification; an existing thread is still returned and its
+**The rule: it guards every act by which one person reaches another.** A denied
+pair creates no thread, adds nothing to an existing one and causes no notification; an existing thread is still returned and its
 history still read, exactly as under a block. Typing, presence and receipts
 follow blocks only. One refused member refuses the whole group and nothing is
 created: a group of two is not a way round a refused direct thread. Creating
 the group is the only way this module puts one user into a conversation at
 another's word. Writing into a group, rooms (their membership is the scope's),
 support and system lines never ask.
+
+**A group asks nothing about blocks.** They are scoped to direct threads, so at
+the default a blocked person can create a group with whoever blocked them, a
+group of two included, and a mention there reaches them.
+
+**A group costs one call per member**, in turn, inside the request: 300 members
+are 300 calls of the authorizer (and one existence query). This module sets no
+limit on `participant_ids`; keep the authorizer cheap, or cache in it.
 
 In an existing thread the initiator is whoever writes, so the pair is asked in
 both directions. A rule about first contact only ("a buyer may open, the
@@ -775,8 +816,9 @@ seller may answer") returns `True` for `"send"`.
 raises, returns nothing or returns anything else (`1`, a string, a coroutine,
 an instance) refuses. The refusal is `SendRefused` — 403 `error.403.chat_send_refused`,
 socket `send_refused` — and so is naming a user id that does not exist, for a
-direct thread or a group, after the same existence, block and authorizer lookups: the answer
-tells no caller which it was. A target id may therefore name nobody when the
+direct thread or a group, after the same lookups as for
+anybody else: existence and the authorizer, and for a direct thread the block
+too. The answer tells no caller which it was. A target id may therefore name nobody when the
 authorizer sees it.
 
 `stapel_chat.E023`: it cannot be imported, is not a callable, or is a class or

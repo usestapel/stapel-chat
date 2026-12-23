@@ -1705,7 +1705,7 @@ def announce_activity(*, conversation: Conversation, user, state: str) -> dict:
 
 
 def mark_read(*, conversation: Conversation, user, upto_seq: int) -> bool:
-    """Advance ``user``'s read marker to ``upto_seq`` (never backwards).
+    """Advance ``user``'s read marker to ``upto_seq``; a lower number is ignored.
 
     Returns True if the marker moved — and, when it did, fans out a
     ``chat.read`` receipt. The receipt is a Signal, not an event: the durable
@@ -1750,7 +1750,7 @@ def _advance_marker(conversation, user, upto_seq, field, broadcast) -> bool:
 
 
 def mark_delivered(*, conversation: Conversation, user, upto_seq: int) -> bool:
-    """Advance ``user``'s **delivery** marker (never backwards).
+    """Advance ``user``'s **delivery** marker; a lower number is ignored.
 
     Delivered is a weaker fact than read and a real one: the recipient's
     client holds the message, nobody has looked at it. Keeping the two apart
@@ -2659,7 +2659,7 @@ def presence_for(conversations, viewer=None) -> dict:
     Somebody a block separates from the viewer in a direct thread on this page
     is answered offline, also while the block store cannot answer. A block that
     IS known adds ``seen_through``, ``{conversation id: the seq of their own
-    last message there}``: the most their markers in that thread may show
+    last message there}``: what their markers in that thread show instead
     (``views.conversation_to_dto``). An outage adds nothing, or every direct
     thread's receipts would jump back with it.
     """

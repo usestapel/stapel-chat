@@ -78,6 +78,11 @@ NOT_A_YES = [
 ]
 
 
+def yes_and_note(initiator, target_id, context):
+    ASKED.append((initiator.pk, target_id, context))
+    return True
+
+
 def not_ben(initiator, target_id, context):
     ASKED.append((initiator.pk, target_id, context))
     return get_user_model().objects.filter(pk=target_id).exclude(username="ben").exists()
@@ -316,3 +321,17 @@ def test_a_direct_thread_with_oneself_is_a_400_however_the_id_is_spelled(
     with pytest.raises(services.SendRefused):
         services.create_direct(owner=ann, other_user_id=spell(ann.pk))
     assert Conversation.objects.count() == 0
+
+
+def test_three_hundred_members_are_one_lookup_and_one_question_each(
+    pair, settings, django_assert_max_num_queries  # noqa: F811
+):
+    ann, _ben = pair
+    users = get_user_model().objects.bulk_create(
+        get_user_model()(username=f"m{n}", email=f"m{n}@example.com") for n in range(300)
+    )
+    settings.STAPEL_CHAT = _use("yes_and_note")
+    with django_assert_max_num_queries(12):
+        conv = services.create_group(owner=ann, participant_ids=[u.pk for u in users])
+    assert conv.participants.count() == 301
+    assert len(ASKED) == 300

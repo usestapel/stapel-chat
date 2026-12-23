@@ -451,12 +451,12 @@ def conversation_to_dto(
     presence = presence or {}
 
     def marker(participant, field: str) -> int:
-        """A participant's marker, never past the thread's end. A direct
-        counterpart behind a block shows no more than their own last message
-        proves they saw (``services.presence_for``)."""
-        shown = min(getattr(participant, field), conv.last_seq)
+        """A participant's marker, never past the thread's end. For a direct
+        counterpart behind a block it is their own last message instead
+        (``services.presence_for``), whatever they read since."""
         state = presence.get(str(participant.user_id)) or {}
-        return min(shown, state.get("seen_through", {}).get(conv.pk, shown))
+        held = state.get("seen_through", {}).get(conv.pk)
+        return min(getattr(participant, field), conv.last_seq) if held is None else held
 
     # A list annotates the count for the whole page (services.with_viewer_unread)
     # — reading it per row was one query per conversation, which is the shape a

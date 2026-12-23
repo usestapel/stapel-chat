@@ -6,6 +6,23 @@ Direct-message notifications, a rule for who may write to whom, a screen link
 on every chat notification, and blocks closing the rest of an existing direct
 thread. No migration.
 
+### Upgrade
+
+- **A custom `BLOCK_FUNCTION` that returns `None`, `{}` or `{"blocked": null}`
+  is now an outage**: opening a new direct thread, sending and editing in one
+  answer 503 until it returns the strict shape, `{"blocked": [[a, b], ...]}`
+  with `{"blocked": []}` for nobody. stapel-profiles already returns it.
+- **`BLOCK_ENFORCEMENT` over `nats` or a custom transport**: `auto` cannot see
+  whether a provider exists there, and a missing one is a 503 on every direct
+  message. `manage.py check` now warns (`stapel_chat.W011`) until the host sets
+  `required` (a provider is deployed) or `off` (this deployment has no blocks).
+- **A host that sets `DIRECT_MESSAGE_AUTHORIZER` gets refusals on groups too.**
+  Creating a group asks it once per member (who creates → who is added,
+  `context.action == "add"`), and one refused member refuses the whole request
+  with `error.403.chat_send_refused`. At the default nothing changes.
+- **Clients MUST keep the highest read and delivery marker they have seen.** A
+  block, a repaired marker or an erased last message can show a lower one.
+
 ### Added
 
 - `DIRECT_MESSAGE_PUSH` (default **off**) with
@@ -50,17 +67,10 @@ thread. No migration.
   in a direct thread, and a socket connect or disconnect that flips presence.
   Each waits at most `BLOCK_TIMEOUT_S`, and a provider that fails withholds the
   signal rather than failing the request.
-- **Upgrade note: a host that sets `DIRECT_MESSAGE_AUTHORIZER` gets refusals on
-  groups too.** Creating a group asks it once per member (who creates → who is
-  added, `context.action == "add"`), and one refused member refuses the whole
-  request with `error.403.chat_send_refused`. At the default nothing changes.
 - Opening a direct thread with, or creating a group containing, a user id that
   does not exist or is not an id answers 403 `error.403.chat_send_refused`
   instead of a server error, and creates nothing. Ids are compared as ids: your
   own in another spelling is the usual 400 `error.400.chat_invalid_direct`.
-- A block provider whose answer is not `{"blocked": [[a, b], ...]}` counts as one
-  that failed (503 on a send, signals withheld), where a missing or null
-  `blocked` used to read as "nobody is blocked".
 - Read and delivery markers stop at the conversation's `last_seq`: a larger
   `upto_seq` is stored and broadcast as `last_seq`. A larger one stored by an
   earlier version keeps that person's unread count at 0 until their next read
@@ -71,7 +81,7 @@ thread. No migration.
 - Edits, typing, presence, and read and delivery receipts no longer cross a
   block in an existing direct thread. An edit is refused as a send is (REST
   403 / 503, socket `send_refused` / `unavailable`); the other party reads as
-  offline, with both markers held at their own last message. Typing, presence
+  offline, with both markers frozen at their own last message. Typing, presence
   and live receipts are also withheld while the block store cannot answer; the
   REST markers are then the true ones. Blocks are scoped to the direct thread: presence,
   receipts, mentions and replies in a GROUP or room the two share are not
@@ -83,6 +93,11 @@ thread. No migration.
 
 ### Known limitations
 
+- A block does not reach groups: a blocked person can create a group with
+  whoever blocked them, even a group of two, and a mention there notifies them.
+  `DIRECT_MESSAGE_AUTHORIZER` can refuse that; nothing does by default.
+- The last marker shown is not stored, so the value the server shows is not
+  fully monotonic (see Upgrade).
 - A client that dies silently, without `active: false` or a close the server
   sees, suppresses a direct-message push for at most 10 s (`VIEWING_LEASE_S`)
   after its last signal. A message sent in that time is not pushed later; it
@@ -92,6 +107,8 @@ thread. No migration.
 
 ### Tests
 
+- The default `BLOCK_FUNCTION` is tested against stapel-profiles itself, now in
+  the `test` extra.
 - With `STAPEL_TEST_DATABASE_URL` set, a PostgreSQL-only test (marker
   `postgres`) that skips fails the run, as in stapel-core, and one that is
   deselected stops it; the CI `postgres` job sets the variable.

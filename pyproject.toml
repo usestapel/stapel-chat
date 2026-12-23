@@ -92,6 +92,10 @@ test = [
     # upload with libvips in a child process, so the suite's uploads need the
     # image stack (system package libvips, see ci.yml).
     "stapel-cdn[images]>=0.33.0,<1.0",
+    # The default BLOCK_FUNCTION's real provider
+    # (tests/test_default_block_provider.py): every other block test answers
+    # with a stand-in, which cannot show that the default pair agree.
+    "stapel-profiles>=0.24.0,<1.0",
 ]
 
 [tool.setuptools]

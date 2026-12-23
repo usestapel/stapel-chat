@@ -53,6 +53,7 @@ Both exclusions are asserted by tests, so neither can drift into an accident.
 from __future__ import annotations
 
 import logging
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,11 @@ ENFORCEMENT_AUTO = "auto"
 ENFORCEMENT_REQUIRED = "required"
 ENFORCEMENT_OFF = "off"
 ENFORCEMENT_MODES = (ENFORCEMENT_AUTO, ENFORCEMENT_REQUIRED, ENFORCEMENT_OFF)
+
+
+#: Pairs in one question. Not above stapel-profiles' default
+#: ``PROFILES_PAIRS_MAX``, past which that provider refuses to answer.
+PAIRS_PER_CALL = 500
 
 
 class BlockCheckUnavailable(Exception):
@@ -103,6 +109,9 @@ def blocked_pairs(pairs) -> set:
     then fails or answers in another shape, and when the deployment declared enforcement ``required`` and
     the provider is not there. Those are the two cases that must not read as
     "allowed".
+
+    A question longer than :data:`PAIRS_PER_CALL` is asked in parts. One part
+    without an answer leaves the whole question without one.
     """
     from stapel_core.comm import call
 
@@ -112,9 +121,10 @@ def blocked_pairs(pairs) -> set:
     if mode == ENFORCEMENT_OFF:
         return set()
 
-    wanted = [
-        [str(a), str(b)] for a, b in pairs if str(a) and str(b) and str(a) != str(b)
-    ]
+    wanted = list({
+        frozenset((str(a), str(b))): [str(a), str(b)]
+        for a, b in pairs if str(a) and str(b) and str(a) != str(b)
+    }.values())
     if not wanted:
         return set()
 
@@ -129,17 +139,28 @@ def blocked_pairs(pairs) -> set:
         return set()
 
     name = (chat_settings.BLOCK_FUNCTION or "").strip()
-    try:
-        answer = call(
-            name,
-            {"pairs": wanted},
-            timeout=float(chat_settings.BLOCK_TIMEOUT_S),
-        )
-    except Exception as exc:  # noqa: BLE001 — an outage is not consent
-        logger.warning("stapel_chat: block check via %r failed: %s", name, exc)
-        raise BlockCheckUnavailable(str(exc)) from exc
+    # One budget for the whole question, however many parts it takes.
+    budget = float(chat_settings.BLOCK_TIMEOUT_S)
+    deadline = _now() + budget
+    blocked: set = set()
+    for start in range(0, len(wanted), PAIRS_PER_CALL):
+        left = deadline - _now() if start else budget
+        if left <= 0:
+            logger.warning("stapel_chat: block check via %r ran out of time", name)
+            raise BlockCheckUnavailable(f"{name!r} ran out of time")
+        try:
+            answer = call(
+                name, {"pairs": wanted[start:start + PAIRS_PER_CALL]}, timeout=left
+            )
+        except Exception as exc:  # noqa: BLE001 — an outage is not consent
+            logger.warning("stapel_chat: block check via %r failed: %s", name, exc)
+            raise BlockCheckUnavailable(str(exc)) from exc
+        blocked |= _read_answer(name, answer)
+    return blocked
 
-    return _read_answer(name, answer)
+
+def _now() -> float:
+    return time.monotonic()
 
 
 def _read_answer(name: str, answer) -> set:
@@ -167,6 +188,7 @@ __all__ = [
     "ENFORCEMENT_MODES",
     "ENFORCEMENT_OFF",
     "ENFORCEMENT_REQUIRED",
+    "PAIRS_PER_CALL",
     "blocked_pairs",
     "enforcement_mode",
     "is_blocked",
