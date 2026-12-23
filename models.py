@@ -387,7 +387,9 @@ class ConversationParticipant(models.Model):
     # True = the mark was set with no answer about this person (an outage, a row
     # saved by hand). It bounds reads like any other; the first answer removes
     # it or makes it a confirmed one at the same position, and until then they
-    # may still come to own the group (cutoff.derive_owner).
+    # may still come to own the group (cutoff.derive_owner). False = confirmed.
+    # Null beside a mark = confirmed under an earlier owner: no answer lifts it,
+    # an operator does (services.readmit_participant).
     cut_provisional = models.BooleanField(null=True, default=None, editable=False)
     # The workspace this participant was last confirmed to share with the group's
     # owner: asked first next time, and what is still known about them once that

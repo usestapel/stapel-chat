@@ -111,10 +111,16 @@ def test_a_cut_off_person_does_not_inherit_the_group(
     remove(people)
     cache.clear()  # the last "still outside"
     assert _bodies(api_client, gone, conv) == ["kept"]
-    assert _write(api_client, mate, conv).status_code == 201
+    if remembered or remove is _erase_data:  # erasure asks beside the owner
+        assert _write(api_client, mate, conv).status_code == 201
+        heir = (mate.pk, True)
+    else:
+        refused(_write(api_client, mate, conv))
+        heir = (None, None)
     refused(_write(api_client, gone, conv))
     conv.refresh_from_db()
-    assert (conv.owner_id, conv.owner_derived) == (mate.pk, True)
+    if remove is not _delete_row_unaware or heir[0]:
+        assert (conv.owner_id, conv.owner_derived) == heir
     assert _bodies(api_client, gone, conv) == ["kept"]
 
 
@@ -144,8 +150,10 @@ def test_the_heir_is_not_chosen_while_nobody_answers(people, api_client):  # noq
     assert conv.owner_id is None
     assert _write(api_client, mate, conv).status_code == 503
     services.post_system_message(conv.pk, "chat.call.ended")
-    assert not ConversationParticipant.objects.filter(cut_seq__isnull=False).exists()
+    # Whoever reads the line has to be confirmed first.
+    assert _marks(conv) == {"mate": (1, True), "gone": (1, True)}
     _providers().update(working)
+    cache.clear()  # the last "nobody could say", good for LIFT_ANSWER_S seconds
     assert _write(api_client, mate, conv).status_code == 201
     conv.refresh_from_db()
     assert conv.owner_id == mate.pk
@@ -271,13 +279,15 @@ def test_marks_without_an_answer_are_provisional_until_there_is_one(
     people, api_client, outage  # noqa: F811
 ):
     conv, mate, gone = outage.conv, people["mate"], people["gone"]
-    assert _marks(conv) == {"me": (None, None), "mate": (1, True), "gone": (1, True)}
+    assert _marks(conv) == {"me": (1, True), "mate": (1, True), "gone": (1, True)}
     for user in (mate, gone):
         assert _bodies(api_client, user, conv) == ["kept"]
     outage()
     assert sorted(_bodies(api_client, mate, conv)) == ["kept", SECRET]
     assert _bodies(api_client, gone, conv) == ["kept"]
-    assert _marks(conv) == {"me": (None, None), "mate": (None, None), "gone": (1, False)}
+    assert _marks(conv) == {"me": (1, True), "mate": (None, None), "gone": (1, False)}
+    assert SECRET in _bodies(api_client, people["me"], conv)
+    assert _marks(conv)["me"] == (None, None)
 
 
 def test_a_no_beside_a_suspended_owner_confirms_nothing(people, api_client, outage):  # noqa: F811
@@ -342,7 +352,8 @@ def test_a_group_is_handed_to_the_provisional_and_not_to_the_confirmed(
     with caplog.at_level("INFO"):
         _transfer(conv, mate, "--apply")
     assert "provisional cut-off is lifted" in caplog.text
-    assert _marks(conv) == {"me": (None, None), "mate": (None, None), "gone": (1, False)}
+    # The cut confirmed under the owner who was is the operator's from now on.
+    assert _marks(conv) == {"me": (1, True), "mate": (None, None), "gone": (1, None)}
     assert _write(api_client, mate, conv).status_code == 201
 
 
@@ -359,11 +370,11 @@ def adrift(people):  # noqa: F811
     return conv
 
 
-def test_a_suspended_owner_cuts_nobody_off(people, api_client, adrift):  # noqa: F811
-    assert not ConversationParticipant.objects.filter(cut_seq__isnull=False).exists()
+def test_a_suspended_owner_confirms_nobody_s_cut(people, api_client, adrift):  # noqa: F811
     for name in ("me", "mate", "gone"):
         refused(_write(api_client, people[name], adrift))
-        assert sorted(_bodies(api_client, people[name], adrift)) == ["kept", SECRET]
+        assert _bodies(api_client, people[name], adrift) == ["kept"]
+    assert _marks(adrift) == {n: (1, True) for n in ("me", "mate", "gone")}
 
 
 def test_an_owner_back_inside_finds_the_group_as_it_was(people, api_client, adrift):  # noqa: F811
@@ -431,12 +442,10 @@ def _legacy(people, *names):  # noqa: F811
     return conv
 
 
-@pytest.mark.parametrize("stored", [True, False])
-def test_who_hid_the_thread_stays_its_owner(people, api_client, stored):  # noqa: F811
+def test_who_hid_the_thread_stays_its_owner(people, api_client):  # noqa: F811
     me, mate = people["me"], people["mate"]
     conv = _legacy(people, "foreign", "mate")
-    if stored:
-        Conversation.objects.update(owner=me)
+    Conversation.objects.update(owner=me)
     assert as_user(api_client, me).delete(f"{URL}/{conv.pk}").status_code == 204
     conv.refresh_from_db()
     assert conv.owner_id == me.pk
@@ -492,7 +501,7 @@ def test_a_group_is_handed_only_to_somebody_it_reaches(people):  # noqa: F811
     assert conv.owner_id == me.pk
 
 
-def test_a_group_nobody_owns_cuts_nobody_and_can_be_given_an_owner(
+def test_a_group_nobody_owns_can_be_given_an_owner(
     people, api_client, monkeypatch  # noqa: F811
 ):
     from django.utils import timezone
@@ -512,18 +521,19 @@ def test_a_group_nobody_owns_cuts_nobody_and_can_be_given_an_owner(
     assert _write(api_client, mate, conv).status_code == 201
 
 
-def test_the_audit_names_derived_owners_before_the_rule_is_on(people, settings, capsys):  # noqa: F811
+def test_the_audit_names_whom_to_review_before_the_rule_is_on(people, settings, capsys):  # noqa: F811
     settings.STAPEL_CHAT = {"WORKSPACE_BOUNDARY": "off"}
     old = _legacy(people, "foreign", "mate")
     _group(people, "mate")
     call_command("chat_audit_workspace_boundary", "--verbose")
     out = capsys.readouterr().out
-    assert "derived, not stored at creation: 1 of 2" in out
-    assert f"{old.pk} owner {people['me'].pk}" in out
+    assert "without a derivable owner: 1 of 2" in out
+    assert f"{old.pk} earliest participant {people['me'].pk}" in out
     old.refresh_from_db()
     assert old.owner_id is None
     settings.STAPEL_CHAT = {}
-    _say(old, people["me"])
+    # An owner the library chose.
+    Conversation.objects.filter(pk=old.pk).update(owner=people["me"], owner_derived=True)
     call_command("chat_audit_workspace_boundary")
     assert "derived, not stored at creation: 1 of 2" in capsys.readouterr().out
     # Naming the same person confirms them.

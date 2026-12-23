@@ -188,7 +188,7 @@
     },
     "rejoin_conversation": {
       "kind": "gate_function",
-      "intent": "A person taking back their departure: clears their own left_at so the thread is on their list again, and nothing else — no read marker moves, no updated_at moves, no system line is posted. Reach for it behind the \"return to conversation\" control that ?left=true exists to offer; clearing the row by hand is the same call without the idempotence, and marking the thread read to \"refresh\" it destroys the badge the leaver is coming back for.",
+      "intent": "A person taking back their departure: clears their own left_at so the thread is on their list again, and nothing else — no read marker moves, no updated_at moves, no system line is posted. Reach for it behind the \"return to conversation\" control of ?left=true; marking the thread read to \"refresh\" it destroys the badge the leaver is coming back for.",
       "instead_of": [
         "stapel_chat.models.ConversationParticipant.objects.update"
       ]
@@ -227,7 +227,7 @@
     },
     "left_of": {
       "kind": "factory",
-      "intent": "The exact complement of inbox_of — the threads this person LEFT, annotated with their own viewer_left_at so the listing can order by the departure. It is what makes leaving undoable: every thread a person is party to is on exactly one of the two lists, so none can fall between them and be reachable only by a kept URL. Ordering on the joined participants__left_at instead orders a thread both parties left by whichever departure the join produced.",
+      "intent": "The exact complement of inbox_of — the threads this person LEFT, annotated with their own viewer_left_at so the listing can order by the departure. It is what makes leaving undoable: every thread a person is party to is on exactly one of the two lists, so none can fall between them and be reachable only by a kept URL.",
       "instead_of": [
         "stapel_chat.models.Conversation.objects.filter"
       ]
@@ -304,7 +304,7 @@
     },
     "conversation_participants": {
       "kind": "predicate",
-      "intent": "Answer, in one batched call, who is a party to each of these conversations — with the thread's kind and subject. Reach for it instead of storing your own copy of the two party ids on your own row: a copy nothing can refresh is a copy that goes stale the moment a participant changes here. Every id asked about is answered, including one that names nothing (exists: false), because a caller holding a dead id must be told rather than left to infer it from an absence.",
+      "intent": "Answer, in one batched call, who is a party to each of these conversations — with the thread's kind and subject. Reach for it instead of keeping the party ids on your own row: that copy goes stale the moment a participant changes here. Every id asked about is answered, including one that names nothing (exists: false), because a caller holding a dead id must be told rather than left to infer it from an absence.",
       "instead_of": [
         "stapel_chat.models.ConversationParticipant.objects.filter"
       ]
@@ -325,7 +325,11 @@
     },
     "transfer_group_ownership": {
       "kind": "gate_function",
-      "intent": "Make another participant a group's owner, whose workspaces decide whom the group reaches. Refuses somebody absent or cut off; idempotent. Assigning Conversation.owner skips both checks."
+      "intent": "Make another participant a group's owner, whose workspaces decide whom the group reaches. Refuses somebody absent or cut off (readmit=True takes the latter); idempotent. Assigning Conversation.owner skips both checks."
+    },
+    "readmit_participant": {
+      "kind": "gate_function",
+      "intent": "Lift a participant's cut-off from a group: they read what was withheld. An operator's decision; the next message cuts whoever is still outside."
     },
     "post_system_message": {
       "kind": "gate_function",

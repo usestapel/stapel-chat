@@ -5,8 +5,10 @@ each transport; ``CLOSED`` lists the ways a conversation is closed to somebody
 who still has a participant row. Every action is walked against every closure on
 both. A socket frame or a REST route that is not in ``ACTIONS`` fails the test.
 """
+import ast
 import asyncio
 import uuid
+from pathlib import Path
 
 import pytest
 from channels.db import database_sync_to_async
@@ -14,7 +16,7 @@ from channels.testing.websocket import WebsocketCommunicator
 from stapel_realtime import envelope as wire
 from stapel_realtime.testing import StreamClient
 
-from stapel_chat import consumers, realtime, services
+from stapel_chat import consumers, cutoff, realtime, services
 from stapel_chat.models import Conversation, ConversationParticipant, Message
 from stapel_chat.scope import DefaultScopeProvider
 
@@ -152,6 +154,31 @@ def test_every_frame_and_every_route_is_listed():
     # Whatever writes is asked again on every frame.
     assert consumers.ChatConsumer.reauthorize_frames == listed
     assert {p.name for p in urlpatterns} == REST_ONLY | ON_BOTH
+
+
+def test_a_mark_is_written_in_one_place():
+    """The place that disconnects. The other writer is a row being inserted,
+    whose person could not have subscribed, and a merge keeps a mark there is."""
+    root = Path(cutoff.__file__).parent
+    writers = set()
+    for path in root.glob("*.py"):
+        for func in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(func, ast.FunctionDef):
+                continue
+            for node in ast.walk(func):
+                values = []
+                if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "update":
+                    values = [k.value for k in node.keywords if k.arg == "cut_seq"]
+                elif isinstance(node, ast.Assign) and any(
+                    getattr(t, "attr", "") == "cut_seq" for t in node.targets
+                ):
+                    values = [node.value]
+                if any(not (isinstance(v, ast.Constant) and v.value is None) for v in values):
+                    writers.add((path.stem, func.name))
+    assert writers == {
+        ("cutoff", "_mark"), ("signals", "start_unconfirmed"),
+        ("actions", "_merge_participations"),
+    }
 
 
 def _world(kind, settings=None):

@@ -912,6 +912,7 @@ def _refuse_unauthorized(
 # ── Sending ─────────────────────────────────────────────────────────────
 
 
+@cutoff.asks_again
 def post_message(
     *,
     conversation: Conversation,
@@ -1253,10 +1254,12 @@ def _allocate_seq(
 
     ``readers`` is who the conversation reaches (:func:`cutoff.ask`, asked
     before the transaction). Whoever it leaves out is cut off here, one
-    position before the row about to be written.
+    position before the row about to be written. An answer about somebody who
+    owns the group no more ends the transaction, and whoever called asks again
+    (:func:`cutoff.asks_again`).
     """
     conv = _lock_conversation(conversation_pk)
-    cutoff.store(conv.pk, readers, conv.last_seq)
+    cutoff.store(conv, readers, conv.last_seq)
     seq = conv.last_seq + 1
     conv.last_seq = seq
     conv.save(update_fields=["last_seq", "updated_at"])
@@ -1430,39 +1433,77 @@ class OwnershipRefused(ChatError):
     an operator's tool, never to a client."""
 
 
-def transfer_group_ownership(*, conversation: Conversation, new_owner_id) -> bool:
+def _group_row(conv: Conversation, user_id) -> ConversationParticipant:
+    """``user_id``'s row in the locked group ``conv``, or :class:`OwnershipRefused`."""
+    if conv.kind != ConversationKind.GROUP or is_room(conv):
+        raise OwnershipRefused("only a group with its own participants has an owner")
+    pk = _user_pk(user_id)
+    row = pk is not None and ConversationParticipant.objects.filter(
+        conversation=conv, user_id=pk
+    ).first()
+    if not row:
+        raise OwnershipRefused("that person is not a participant of this group")
+    return row
+
+
+def transfer_group_ownership(
+    *, conversation: Conversation, new_owner_id, readmit: bool = False,
+    actor: str = "services",
+) -> bool:
     """Make ``new_owner_id`` the owner of a group. True if anything changed.
 
     With the workspace boundary on, a group reaches the people who share a
     workspace with its owner, so this decides who writes and who is cut off from
     the next message on. The new owner must be a participant (one who only hid
-    the thread is) and not cut off. A provisional mark, set while nobody could
-    say, does not stand in the way and is lifted. Otherwise :class:`OwnershipRefused`. Naming
-    the owner the library derived confirms the choice. Nobody is asked whether
-    they share a workspace: that is the caller's to know. Also works while the
-    boundary is off, to prepare for it.
+    the thread is). A provisional mark, set while nobody could say, is lifted. A
+    confirmed one refuses, unless ``readmit`` (:func:`readmit_participant`).
+    Otherwise :class:`OwnershipRefused`. Naming the owner the library derived
+    confirms the choice. Nobody is asked whether they share a workspace: that is
+    the caller's to know. Everybody else's confirmed mark stays. Also works
+    while the boundary is off, to prepare for it.
     """
-    pk = _user_pk(new_owner_id)
     with transaction.atomic():
         conv = _lock_conversation(conversation.pk)
-        if conv.kind != ConversationKind.GROUP or is_room(conv):
-            raise OwnershipRefused("only a group with its own participants has an owner")
-        row = pk is not None and ConversationParticipant.objects.filter(
-            conversation=conv, user_id=pk
-        ).first()
-        if not row:
-            raise OwnershipRefused("the new owner is not a participant of this group")
-        if row.cut_seq is not None and not row.cut_provisional:
-            raise OwnershipRefused("the new owner is cut off from this group")
-        lifted = cutoff.lift_provisional(conv.pk, pk)
-        if conv.owner_id == pk and not conv.owner_derived and not lifted:
+        row = _group_row(conv, new_owner_id)
+        pk, marked = row.user_id, row.cut_seq is not None
+        if marked and not row.cut_provisional:
+            if not readmit:
+                raise OwnershipRefused("the new owner is cut off from this group")
+            readmit_participant(conversation=conv, user_id=pk, actor=actor)
+        if conv.owner_id == pk and not conv.owner_derived and not marked:
             return False
-        Conversation.objects.filter(pk=conv.pk).update(owner_id=pk, owner_derived=False)
-        transaction.on_commit(lambda: cutoff.forget(conv.pk))
+        cutoff.seat_owner(conv.pk, pk, was=conv.owner_id, derived=False)
     logger.info(
         "chat group %s: owner is now %s (was %s)%s", conv.pk, pk, conv.owner_id,
-        ", their provisional cut-off is lifted" if lifted else "",
+        ", their provisional cut-off is lifted" if marked and row.cut_provisional else "",
     )
+    return True
+
+
+def readmit_participant(
+    *, conversation: Conversation, user_id, actor: str = "services"
+) -> bool:
+    """Lift ``user_id``'s mark in a group, a confirmed one included, and log who
+    did. They read everything withheld from them. True if there was a mark.
+
+    The only way back for somebody who was cut off under an earlier owner. The
+    rule itself goes on: the group's next message cuts them again unless they
+    share a workspace with its owner.
+    """
+    with transaction.atomic():
+        conv = _lock_conversation(conversation.pk)
+        row = _group_row(conv, user_id)
+        if row.cut_seq is None:
+            return False
+        ConversationParticipant.objects.filter(pk=row.pk).update(
+            cut_seq=None, cut_provisional=None
+        )
+        transaction.on_commit(lambda: cutoff.forget(conv.pk))
+        # On commit: a dry run readmits nobody.
+        transaction.on_commit(lambda: logger.info(
+            "chat group %s: %s readmitted participant %s, cut off at %s",
+            conv.pk, actor, row.user_id, row.cut_seq,
+        ))
     return True
 
 
@@ -1775,6 +1816,7 @@ def with_viewer_activity(qs, *, viewer):
 # ── Editing and deletion ────────────────────────────────────────────────
 
 
+@cutoff.asks_again
 def edit_message(*, message: Message, editor, body: str) -> Message:
     """Replace a message's body, stamp ``edited_at``, re-journal it.
 
@@ -1822,6 +1864,7 @@ def edit_message(*, message: Message, editor, body: str) -> Message:
     return message
 
 
+@cutoff.asks_again
 def delete_message(*, message: Message, actor, hard: bool = False) -> Message:
     """Turn a message into a **tombstone** and re-journal it.
 
@@ -1887,6 +1930,7 @@ def delete_message(*, message: Message, actor, hard: bool = False) -> Message:
 # ── Erasure (the one path that may unmake authored content) ─────────────
 
 
+@cutoff.asks_again
 def erase_user_messages(user_id) -> int:
     """Turn every message a user wrote into an **anonymous tombstone**.
 
@@ -1926,7 +1970,7 @@ def erase_user_messages(user_id) -> int:
             if not rows:
                 continue
             base = conv.last_seq
-            cutoff.store(conv.pk, readers, base)
+            cutoff.store(conv, readers, base)
             conv.last_seq = base + len(rows)
             conv.save(update_fields=["last_seq", "updated_at"])
             for offset, msg in enumerate(rows, start=1):
@@ -1944,9 +1988,6 @@ def erase_user_messages(user_id) -> int:
             recipients = readable_recipients(
                 conv,
                 [u for u in _participant_ids(conv) if u not in readers.outside],
-            )
-            transaction.on_commit(
-                (lambda c, a: lambda: cutoff.close_sockets(c, a))(conv.pk, readers)
             )
             for msg in rows if readers.live else ():
                 transaction.on_commit(
@@ -3162,6 +3203,7 @@ def _rejournal(
     return conv
 
 
+@cutoff.asks_again
 def hide_message(
     *, message: Message, actor=None, reason: str = "",
     source: str = HIDE_SOURCE_MODERATOR,
@@ -3207,6 +3249,7 @@ def hide_message(
     return message
 
 
+@cutoff.asks_again
 def unhide_message(*, message: Message, actor=None, source: str = HIDE_SOURCE_MODERATOR) -> Message:
     """Lift a hide: the message is re-delivered whole under a fresh
     ``rev_seq``. Emits ``chat.message.unhidden``. A verdict lifts only what a

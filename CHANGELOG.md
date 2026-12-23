@@ -29,8 +29,12 @@ columns) and 0015 (an index).
 - **Support customers no longer see operators online**, nor operators them,
   where the boundary is on and they share no workspace.
 - **A group whose owner is active in no workspace is read-only** until they are
-  back or `chat_transfer_group_ownership` names another owner. Nobody loses
-  history over it. The audit counts these.
+  back or `chat_transfer_group_ownership` names another owner. A system line
+  stored meanwhile is shown once an owner answers. Nobody deletes or hides a
+  message there either. The audit counts these.
+- **Every group made before this version is read-only under the rule until an
+  operator names its owner** (step 4 below): nothing says who made it, and the
+  library hands a group only to somebody it can ask about.
 - **A room whose subject type is not registered is closed to every reader**: 404
   `error.404.chat_conversation_not_found`, on no list, the socket refused. A
   host that unregistered a type must register it again, with its access policy,
@@ -54,12 +58,14 @@ columns) and 0015 (an index).
   3. Roll the code out. Old and new processes may run side by side while the
      boundary is off: old code neither reads nor needs the columns.
   4. `manage.py chat_audit_workspace_boundary --verbose`. A group made before
-     this version has no stored owner; the audit prints whom the rule would
-     anchor it on (its earliest participant). Correct that with
+     this version is listed under "groups without a derivable owner" with its
+     earliest participant, usually who made it. Give each an owner:
      `manage.py chat_transfer_group_ownership --conversation ID --owner USER_ID
-     --apply`. "Groups without a derivable owner" are read-only under the rule
-     until they are given one.
-  5. When no old process is left, remove `off`: old code enforces no cut-off.
+     --apply`, then run the audit again: it compares the participants of groups
+     that have one.
+  5. When no old process is left (old code enforces no cut-off), set
+     `WORKSPACE_BOUNDARY=required`. Removing `off` leaves `auto`, which stays off
+     over a bus.
 - **`CHAT_KINDS` applies to threads that exist.** An explicit thread of a
   dropped kind is read-only: 403 `error.403.chat_kind_disabled`, socket
   `kind_disabled`. `DISABLED_KINDS_READABLE=False` hides its history too. Rooms
@@ -90,6 +96,8 @@ columns) and 0015 (an index).
   threads of disabled kinds.
 - `services.transfer_group_ownership` and `chat_transfer_group_ownership` (a dry
   run without `--apply`): make another participant a group's owner.
+  `services.readmit_participant` and the command's `--readmit` lift a confirmed
+  cut-off, which a change of owner leaves to an operator.
 
 ### Changed
 
@@ -108,8 +116,9 @@ columns) and 0015 (an index).
   `WORKSPACE_TIMEOUT_S`, writing answers 503 until it is raised; a warning in the
   log names the conversation.
 - Blocks still apply to direct threads only.
-- Whoever is cut off from a group cannot delete their own messages there. Export
-  and erasure of their data are unaffected.
+- Whoever is cut off from a group cannot delete their own messages there, and in
+  a read-only group nobody can, nor can a moderator hide one. Export and erasure
+  of their data are unaffected.
 - Typing and receipts reuse a membership answer for 5 seconds. Whoever comes
   back inside may wait as long to see it.
 - An unknown user id answers with the workspace-boundary code.

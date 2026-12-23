@@ -372,22 +372,6 @@ def found_in(door: str, workspace_ids, user_ids) -> dict:
     return found
 
 
-def still_in(door: str, places: dict) -> frozenset:
-    """Those people (str ids) who are active members, now, of the workspace
-    ``places`` names for them. One call per workspace."""
-    if door not in DOORS:
-        raise LookupError(f"unknown door {door!r}")
-    budget, found, groups = _Budget(), set(), {}
-    for uid, workspace_id in places.items():
-        groups.setdefault(str(workspace_id), []).append(str(uid))
-    for workspace_id, people in sorted(groups.items()):
-        for start in range(0, len(people), MEMBERS_PER_CALL):
-            found |= _members_of(
-                workspace_id, people[start:start + MEMBERS_PER_CALL], budget
-            )
-    return frozenset(found)
-
-
 # ── support ──────────────────────────────────────────────────────────────
 
 
@@ -458,7 +442,6 @@ __all__ = [
     "rule_applies",
     "shared",
     "found_in",
-    "still_in",
     "support_ruled",
     "unaskable_reason",
     "workspaces_present",

@@ -231,8 +231,10 @@ def _merge_participations(from_user_id, into_user_id) -> None:
                 None if guest.cut_seq is None else max(survivor.cut_seq, guest.cut_seq)
             )
             # Unconfirmed if either was: the next answer is about this person.
-            survivor.cut_provisional = survivor.cut_seq is not None and bool(
-                survivor.cut_provisional or guest.cut_provisional
+            # Closed (null) if either was: no answer reopens it.
+            pair = (survivor.cut_provisional, guest.cut_provisional)
+            survivor.cut_provisional = (
+                None if survivor.cut_seq is None or None in pair else True in pair
             )
             survivor.save(update_fields=["cut_seq", "cut_provisional"])
         guest.delete()

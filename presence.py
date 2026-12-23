@@ -433,6 +433,7 @@ def announce(user_id, *, online: bool, last_seen_at=None, online_until=None) -> 
                 cid for cid in conversation_ids if str(cid) not in listening
             ]
     from .cutoff import silent_threads
+    from .access import unregistered_rooms
     from .gate import disabled_kinds
     from .models import Conversation, Membership
     from .services import _separated_direct_threads
@@ -440,6 +441,10 @@ def announce(user_id, *, online: bool, last_seen_at=None, online_until=None) -> 
     # Blocks, then the workspace boundary, which holds in every kind.
     silent = _separated_direct_threads(conversation_ids, user_id, across=True)
     silent |= silent_threads(conversation_ids, user_id)
+    silent |= set(
+        unregistered_rooms(Conversation.objects.filter(pk__in=conversation_ids))
+        .values_list("pk", flat=True)
+    )
     kinds = disabled_kinds()
     if kinds:
         silent |= set(

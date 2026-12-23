@@ -910,38 +910,48 @@ edited or deleted after the cut leaves their history. What they do or read asks
 again, at most once in 5 s; back inside, they see everything, the interval
 included. Nobody else's message asks about them.
 
-- A mark goes only on a yes about an owner who is somebody else: not without an
-  owner, not without an answer.
-- A mark takes two answers: the owner is an active member somewhere, the
-  participant is in none of those workspaces.
+| State | Set by | Reads | Goes away by |
+|---|---|---|---|
+| no mark | a yes | everything | |
+| provisional | a line stored with no answer about them; a row saved by hand | up to `cut_seq` | a yes lifts it, a no confirms it |
+| confirmed | two answers: the owner is an active member somewhere, they are in none of those workspaces | up to `cut_seq` | a yes about the same owner; an operator |
+| confirmed, the owner has changed since | an heir or a transfer | up to `cut_seq` | an operator only |
+| the owner | stands while their row exists without a confirmed mark | as above | |
+| owner in no workspace, or no owner | | the group is read-only for everybody | the owner is back, or a transfer |
+
+- Every mark ends the person's open subscriptions to the conversation.
+- An answer is stored only for the owner it was asked about. If a transfer came
+  in between, the write asks again.
 - **The owner active in no workspace** (suspended, say): read-only for all, as
-  with no owner, and nobody is cut because of it. The group works again once
-  they are back, once it is transferred, or, if they are erased, under the heir.
+  with no owner. The group works again once they are back, once it is
+  transferred, or, if they are erased, under the heir.
 - **The owner is gone** when their participant row is: erased, deleted, merged
   away. Hiding a thread is not leaving; who hid it stays the owner. The heir is
-  a participant who is present and not cut off: the earliest who shares a
-  workspace with the owner at erasure; later, who was last found in one with
-  them and is still in it; where nothing is known, the earliest; rows of one
-  instant are told apart by who wrote first. Needing an answer nobody gives is a
-  503 and stores nothing. A group made before the column is treated the same.
-- Nobody qualifies: read-only, nobody is newly cut, lines are stored and not
-  sent. The audit counts these.
+  asked about, also when only one person is left: at erasure, who shares a
+  workspace with the owner; later, who is an active member of a workspace this
+  group was last found in (`via_workspace`). The unmarked come before the
+  provisional, then the earliest; the heir's provisional mark is lifted. Never
+  one whose cut is confirmed. No answer: 503, nothing stored.
+- Nobody qualifies, or nothing is remembered (**every group made before the
+  column**): read-only until an operator names an owner. The audit counts these.
+- A line stored in a group with no owner, or beside one in no workspace, is not
+  sent, and everybody in it is marked provisionally before it: each sees it once
+  an owner answers for them.
 - `services.transfer_group_ownership(conversation=, new_owner_id=)`, or
   `manage.py chat_transfer_group_ownership --conversation ID --owner USER_ID
-  [--apply]`, makes another participant the owner; `OwnershipRefused` for
-  somebody absent or with a confirmed cut. A provisional mark is lifted and
-  logged. Idempotent. Naming a derived owner confirms them
+  [--readmit] [--apply]`, makes another participant the owner;
+  `OwnershipRefused` for somebody absent, or with a confirmed cut unless
+  `readmit=True`. A provisional mark is lifted. Idempotent. Naming a derived
+  owner confirms them
   (`Conversation.owner_derived`). With the boundary off an owner means nothing
   and can be set in advance.
+- `services.readmit_participant(conversation=, user_id=)`, or `--readmit USER_ID`
+  without `--owner`, lifts a confirmed cut and keeps the owner. They read what
+  was withheld; the next message cuts them again unless they share a workspace
+  with the owner. Both log the conversation, the actor and the person.
 - No answer: a person's write is 503. A system line is stored, not pushed, and
-  whoever is unconfirmed sees it on their next confirmed read.
-- A mark set without an answer about the person (that system line, a
-  participant row saved by hand) is **provisional**
-  (`ConversationParticipant.cut_provisional`). It bounds reads like a cut. Their
-  next read or act asks: a yes lifts it, a no confirms it at the same position.
-- With nobody unmarked left, the heir is a provisionally marked participant who
-  is an active member of a workspace this group was last found in; their mark is
-  lifted. Never one whose cut is confirmed. No answer: 503. Nobody: read-only.
+  whoever is unconfirmed, the owner included, sees it on their next confirmed
+  read (`ConversationParticipant.cut_provisional`).
 - **Cost** of a message, in calls: `H`, and where that leaves `U` people
   unconfirmed, `1 + W` more if `W <= 2` or `4W <= U`, else at most `1 + 2U`.
   `H` = distinct workspaces remembered for the participants not cut off
@@ -971,7 +981,9 @@ one, and rooms of unregistered types (§10). Read-only; run it with
 
 Known limits: no HTTP route transfers a group or removes a participant. Whoever is
 cut off cannot delete their own messages there; export and erasure of their data
-are unaffected. Typing and receipts may reach somebody for 5 s after they fell
+are unaffected. **In a read-only group (owner in no workspace, or none) nobody
+deletes their own message and no moderator hides one**: 403 until an owner
+answers. A verdict of the moderation queue still hides. Typing and receipts may reach somebody for 5 s after they fell
 outside. An unknown user id answers with the boundary code. A host whose scope
 travels in a header cannot close a kind on the socket through `filter`: use
 `CHAT_KINDS`. Rooms belong

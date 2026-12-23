@@ -481,7 +481,7 @@
       "name": "conversation_participants",
       "kind": "predicate",
       "path": "stapel_chat.services.conversation_participants",
-      "intent": "Answer, in one batched call, who is a party to each of these conversations — with the thread's kind and subject. Reach for it instead of storing your own copy of the two party ids on your own row: a copy nothing can refresh is a copy that goes stale the moment a participant changes here. Every id asked about is answered, including one that names nothing (exists: false), because a caller holding a dead id must be told rather than left to infer it from an absence.",
+      "intent": "Answer, in one batched call, who is a party to each of these conversations — with the thread's kind and subject. Reach for it instead of keeping the party ids on your own row: that copy goes stale the moment a participant changes here. Every id asked about is answered, including one that names nothing (exists: false), because a caller holding a dead id must be told rather than left to infer it from an absence.",
       "instead_of": [
         "stapel_chat.models.ConversationParticipant.objects.filter"
       ]
@@ -637,7 +637,7 @@
       "name": "left_of",
       "kind": "factory",
       "path": "stapel_chat.services.left_of",
-      "intent": "The exact complement of inbox_of — the threads this person LEFT, annotated with their own viewer_left_at so the listing can order by the departure. It is what makes leaving undoable: every thread a person is party to is on exactly one of the two lists, so none can fall between them and be reachable only by a kept URL. Ordering on the joined participants__left_at instead orders a thread both parties left by whichever departure the join produced.",
+      "intent": "The exact complement of inbox_of — the threads this person LEFT, annotated with their own viewer_left_at so the listing can order by the departure. It is what makes leaving undoable: every thread a person is party to is on exactly one of the two lists, so none can fall between them and be reachable only by a kept URL.",
       "instead_of": [
         "stapel_chat.models.Conversation.objects.filter"
       ]
@@ -727,6 +727,12 @@
       "intent": "Filter a room's participant ids down to who may still read it (scope members the access policy admits) before an inbox fan-out — a participant row outlives the right that created it. Never raises; unresolvable sends to nobody."
     },
     {
+      "name": "readmit_participant",
+      "kind": "gate_function",
+      "path": "stapel_chat.services.readmit_participant",
+      "intent": "Lift a participant's cut-off from a group: they read what was withheld. An operator's decision; the next message cuts whoever is still outside."
+    },
+    {
       "name": "refresh_room_access",
       "kind": "gate_function",
       "path": "stapel_chat.services.refresh_room_access",
@@ -736,7 +742,7 @@
       "name": "rejoin_conversation",
       "kind": "gate_function",
       "path": "stapel_chat.services.rejoin_conversation",
-      "intent": "A person taking back their departure: clears their own left_at so the thread is on their list again, and nothing else — no read marker moves, no updated_at moves, no system line is posted. Reach for it behind the \"return to conversation\" control that ?left=true exists to offer; clearing the row by hand is the same call without the idempotence, and marking the thread read to \"refresh\" it destroys the badge the leaver is coming back for.",
+      "intent": "A person taking back their departure: clears their own left_at so the thread is on their list again, and nothing else — no read marker moves, no updated_at moves, no system line is posted. Reach for it behind the \"return to conversation\" control of ?left=true; marking the thread read to \"refresh\" it destroys the badge the leaver is coming back for.",
       "instead_of": [
         "stapel_chat.models.ConversationParticipant.objects.update"
       ]
@@ -802,7 +808,7 @@
       "name": "transfer_group_ownership",
       "kind": "gate_function",
       "path": "stapel_chat.services.transfer_group_ownership",
-      "intent": "Make another participant a group's owner, whose workspaces decide whom the group reaches. Refuses somebody absent or cut off; idempotent. Assigning Conversation.owner skips both checks."
+      "intent": "Make another participant a group's owner, whose workspaces decide whom the group reaches. Refuses somebody absent or cut off (readmit=True takes the latter); idempotent. Assigning Conversation.owner skips both checks."
     },
     {
       "name": "unhide_message",

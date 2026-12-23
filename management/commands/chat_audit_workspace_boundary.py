@@ -10,8 +10,9 @@ the owner of, or whose owner is in no workspace (read-only under the rule); grou
 instead of storing at creation; rooms whose subject type is not registered
 (closed to every reader); threads of a kind missing from ``CHAT_KINDS``.
 
-``--verbose`` prints the conversation ids, and for a derived owner the user id:
-review those, and correct one with ``chat_transfer_group_ownership``.
+``--verbose`` prints the conversation ids, for a derived owner the user id, and
+for a group nobody can be the owner of its earliest participant, usually who made
+it. Name an owner with ``chat_transfer_group_ownership``.
 """
 from django.core.management.base import BaseCommand, CommandError
 
@@ -100,13 +101,18 @@ class Command(BaseCommand):
 
     def _owners(self) -> dict:
         from ...cutoff import derive_owner, ownerless
+        from ...models import ConversationParticipant
 
         groups, none, derived = self._groups(), [], []
         missing = ownerless(groups).order_by("created_at")
         for pk in missing.values_list("pk", flat=True).iterator():
             owner = derive_owner(pk)
             if owner is None:
-                none.append(pk)
+                first = (
+                    ConversationParticipant.objects.filter(conversation_id=pk)
+                    .order_by("created_at", "pk").values_list("user_id", flat=True).first()
+                )
+                none.append(f"{pk} earliest participant {first}")
             else:
                 derived.append(f"{pk} owner {owner}")
         kept = groups.filter(owner_derived=True).exclude(pk__in=missing.values("pk"))

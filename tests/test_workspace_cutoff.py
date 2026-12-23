@@ -10,7 +10,6 @@ import uuid
 import pytest
 from channels.db import database_sync_to_async
 from django.core.cache import cache
-from django.utils import timezone
 
 from stapel_chat import boundary, cutoff, presence, realtime, services
 from stapel_chat.models import (
@@ -414,7 +413,7 @@ def test_an_older_answer_does_not_undo_a_newer_mark(people):  # noqa: F811
     suspend(gone)
     services.post_message(conversation=conv, sender=me, body=SECRET)
     conv.refresh_from_db()
-    cutoff.store(conv.pk, stale, conv.last_seq)
+    cutoff.store(conv, stale, conv.last_seq)
     assert ConversationParticipant.objects.get(user=gone).cut_seq == 0
 
 
@@ -455,13 +454,6 @@ def test_without_the_owner_the_group_is_read_only(world, api_client):
         assert _items(client.get(where))
 
 
-def _same_instant(conv):
-    ConversationParticipant.objects.filter(conversation=conv).update(
-        created_at=timezone.now()
-    )
-    _as_legacy(conv)
-
-
 def _as_legacy(conv):
     """Neither an owner stored nor a workspace remembered."""
     Conversation.objects.filter(pk=conv.pk).update(owner=None, owner_derived=None)
@@ -469,37 +461,17 @@ def _as_legacy(conv):
     conv.refresh_from_db()
 
 
-def test_a_group_with_no_stored_owner_takes_its_first_participant(world):
-    conv = world["conv"]
-    _as_legacy(conv)
-    services.post_message(conversation=conv, sender=world["mate"], body="x")
-    conv.refresh_from_db()
-    assert (conv.owner, conv.owner_derived) == (world["me"], True)
-    # Still cut off, and back once inside, with nothing stored about an owner.
-    row = ConversationParticipant.objects.get(user=world["gone"])
-    assert row.cut_seq == 4
-    _as_legacy(conv)
-    suspend(world["gone"], on=False)
-    cutoff.lift(world["gone"].pk)
-    row.refresh_from_db()
-    assert row.cut_seq is None
-
-
 def test_a_first_participant_who_hid_the_thread_is_derived(world):
     conv = world["conv"]
-    services.leave_conversation(conversation=conv, user=world["me"])
-    _as_legacy(conv)
-    assert cutoff.derive_owner(conv.pk) == world["me"].pk
-
-
-def test_of_participants_added_at_once_the_first_to_write_is_the_owner(world):
-    _same_instant(world["conv"])
-    assert cutoff.derive_owner(world["conv"].pk) == world["mate"].pk
+    services.leave_conversation(conversation=conv, user=world["mate"])
+    Conversation.objects.filter(pk=conv.pk).update(owner=None)
+    ConversationParticipant.objects.filter(user=world["me"]).delete()
+    assert cutoff.derive_owner(conv.pk) == world["mate"].pk
 
 
 def test_a_group_nobody_can_be_derived_for_is_read_only(people, api_client):  # noqa: F811
     conv = services.create_group(owner=people["me"], participant_ids=[people["mate"].pk])
-    _same_instant(conv)
+    _as_legacy(conv)
     assert cutoff.derive_owner(conv.pk) is None
     client = as_user(api_client, people["mate"])
     where = f"{URL}/{conv.pk}/messages"
@@ -533,7 +505,7 @@ def test_an_owner_in_no_workspace_anchors_nobody(people, api_client):  # noqa: F
     stale = {"workspaces": [{"id": str(people["ours"].pk)}]}
     function_registry._providers[boundary.USER_WORKSPACES] = lambda payload: stale
     readers = cutoff.ask(conv)
-    assert (readers.outside, readers.writable) == (frozenset(), False)
+    assert (readers.provisional, readers.writable) == (True, False)
     client = as_user(api_client, people["mate"])
     refused(client.post(f"{URL}/{conv.pk}/messages", {"body": "x"}, format="json"))
 
@@ -547,8 +519,10 @@ def test_an_erased_owner_is_replaced_and_erasure_needs_no_answer(world, api_clie
     silence_workspaces()
     ChatGDPRProvider().delete(world["me"].pk)
     conv = Conversation.objects.get(pk=world["conv"].pk)
-    # One candidate is left: nobody has to be asked.
-    assert conv.owner_id == cutoff.owner_of(conv) == world["mate"].pk
+    # One candidate is left, and is asked about like any other.
+    assert conv.owner_id is None
+    with pytest.raises(boundary.WorkspaceCheckUnavailable):
+        cutoff.owner_of(conv)
     # Whoever was cut off reads up to the mark, before and after an answer.
     client = as_user(api_client, world["gone"])
     where = f"{URL}/{conv.pk}/messages"
@@ -557,6 +531,8 @@ def test_an_erased_owner_is_replaced_and_erasure_needs_no_answer(world, api_clie
         cache.clear()
         _nothing_later(client.get(where).json(), world)
     services.post_message(conversation=conv, sender=world["mate"], body=SECRET)
+    conv.refresh_from_db()
+    assert conv.owner_id == world["mate"].pk
     _nothing_later(client.get(where).json(), world)
     assert ConversationParticipant.objects.get(user=world["gone"]).cut_seq == 4
 
