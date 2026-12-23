@@ -32,9 +32,12 @@ columns) and 0015 (an index).
   back or `chat_transfer_group_ownership` names another owner. A system line
   stored meanwhile is shown once an owner answers. Nobody deletes or hides a
   message there either. The audit counts these.
-- **Every group made before this version is read-only under the rule until an
-  operator names its owner** (step 4 below): nothing says who made it, and the
-  library hands a group only to somebody it can ask about.
+- **Groups made before this version have no stored owner. Give them one BEFORE
+  the rule is on** (step 5 below): one command seats the earliest participant of
+  each. A group nobody seated is read-only for everybody once the rule is on:
+  its history stays, nobody writes, and system lines wait unseen. It works again
+  as soon as an operator names an owner. `auto` turns the rule on by itself where
+  the package is installed in the process, so start with step 1.
 - **A room whose subject type is not registered is closed to every reader**: 404
   `error.404.chat_conversation_not_found`, on no list, the socket refused. A
   host that unregistered a type must register it again, with its access policy,
@@ -59,12 +62,15 @@ columns) and 0015 (an index).
      boundary is off: old code neither reads nor needs the columns.
   4. `manage.py chat_audit_workspace_boundary --verbose`. A group made before
      this version is listed under "groups without a derivable owner" with its
-     earliest participant, usually who made it. Give each an owner:
-     `manage.py chat_transfer_group_ownership --conversation ID --owner USER_ID
-     --apply`, then run the audit again: it compares the participants of groups
-     that have one.
-  5. When no old process is left (old code enforces no cut-off), set
-     `WORKSPACE_BOUNDARY=required`. Removing `off` leaves `auto`, which stays off
+     earliest participant, usually who made it.
+  5. When no old process is left (old code creates groups without an owner),
+     `manage.py chat_transfer_group_ownership --all-unowned --earliest`, a dry
+     run; with `--apply` it writes. It can be repeated. It lists what it skips: a
+     group whose earliest participant is in no workspace, has no single earliest
+     one, or had an owner who is gone. Those stay read-only under the rule until
+     `--conversation ID --owner USER_ID --apply` names one. Run the audit again:
+     it now compares the participants with the owners.
+  6. Set `WORKSPACE_BOUNDARY=required`. Removing `off` leaves `auto`, which stays off
      over a bus.
 - **`CHAT_KINDS` applies to threads that exist.** An explicit thread of a
   dropped kind is read-only: 403 `error.403.chat_kind_disabled`, socket
@@ -77,7 +83,9 @@ columns) and 0015 (an index).
   scope from a header browsers cannot send there must implement
   `is_scope_member`, or its sockets are refused. The inbox of a direct thread or
   a group is asked about the same way, per recipient: whoever left the scope gets
-  no more inbox frames.
+  no more inbox frames and no push. That covers a thread opened without a
+  `scope_key` under a provider that has scopes: it belongs to none of them, so
+  pass `scope_key` to `create_direct` and `create_group`.
 - **Push links.** The default stays `/chat/<conversation>?message=<id>`. Where
   the project declares `SUBJECT_TYPES`, set `PUSH_URL_BUILDER` to open the
   subject's own screen (`stapel_chat.W017`).
@@ -99,7 +107,8 @@ columns) and 0015 (an index).
 - `services.transfer_group_ownership` and `chat_transfer_group_ownership` (a dry
   run without `--apply`): make another participant a group's owner.
   `services.readmit_participant` and the command's `--readmit` lift a confirmed
-  cut-off, which a change of owner leaves to an operator.
+  cut-off, which a change of owner leaves to an operator. `--all-unowned
+  --earliest` seats every group made before an owner was stored.
 - `services.retract_system_message(message)`: the server withdraws its own system
   line for everyone, with the outcome of a deletion. In-process only.
 

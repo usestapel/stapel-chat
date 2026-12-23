@@ -174,6 +174,7 @@ def _user_ids(values) -> set:
 
 def _readers(conv, user_ids) -> set:
     """The subset of ``user_ids`` that read ``conv`` right now."""
+    from . import gate
     from .cutoff import governs
     from .models import ConversationParticipant
     from .services import is_room
@@ -196,7 +197,12 @@ def _readers(conv, user_ids) -> set:
     if governs(conv):
         # The message being announced has just asked and stored who is outside.
         rows = rows.filter(cut_seq__isnull=True)
-    return {str(u) for u in rows.values_list("user_id", flat=True)}
+    try:
+        # The question the inbox asks: a row outlives the scope that made it.
+        return set(gate.inbox_readers(conv, rows.values_list("user_id", flat=True)))
+    except Exception:  # noqa: BLE001 — unresolvable is closed
+        logger.warning("stapel_chat: readers of %s unresolvable", conv.pk)
+        return set()
 
 
 def _within_boundary(conv, sender_id: str, user_ids: set) -> set:

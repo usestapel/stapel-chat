@@ -118,7 +118,8 @@ def in_scope(conv: Conversation, request) -> bool:
 
 
 def inbox_readers(conv: Conversation, user_ids, *, unasked: bool = False) -> list:
-    """Those of ``user_ids`` whose INBOX a frame of an explicit thread may go to.
+    """Those of ``user_ids`` an explicit thread may still tell something outside
+    its own stream: an INBOX frame, a push.
 
     The scope is asked as for a socket without headers (:func:`in_scope`): a
     participant row outlives the membership that let somebody in. ``unasked``

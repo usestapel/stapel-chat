@@ -934,6 +934,9 @@ included. Nobody else's message asks about them.
   one whose cut is confirmed. No answer: 503, nothing stored.
 - Nobody qualifies, or nothing is remembered (**every group made before the
   column**): read-only until an operator names an owner. The audit counts these.
+  `chat_transfer_group_ownership --all-unowned --earliest [--apply]` seats the
+  earliest participant of every such old group in one step, before the rule goes
+  on; it skips and lists those it cannot or should not guess about.
 - A line stored in a group with no owner, or beside one in no workspace, is not
   sent, and everybody in it is marked provisionally before it: each sees it once
   an owner answers for them.

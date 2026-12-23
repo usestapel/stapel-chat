@@ -175,7 +175,7 @@ def test_concurrent_resends_with_one_key_are_one_message_and_one_push(
         "NOTIFICATION_TYPES": {"direct_message": "chat_direct_message"},
     }
     conv = services.create_direct(
-        owner=actors["author"], other_user_id=actors["member"].pk
+        owner=actors["author"], other_user_id=actors["member"].pk, scope_key=SCOPE
     )
     for n in range(ROUNDS):
         sent.clear()

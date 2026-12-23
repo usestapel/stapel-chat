@@ -135,3 +135,73 @@ def test_inbox_of_people_still_inside(kind, settings, inbox):
     services.post_system_message(world["conv"].pk, "chat.call.ended")
     for name in ("me", "gone"):
         assert inbox.count((realtime.user_stream(world[name].pk), realtime.SIGNAL_INBOX)) == 2
+
+
+# ── pushes ───────────────────────────────────────────────────────────────
+
+PUSH = {
+    "DIRECT_MESSAGE_PUSH": True,
+    "NOTIFICATION_TYPES": {
+        "mention": "chat.mention", "reply": "chat.reply", "direct_message": "chat.direct",
+    },
+}
+
+
+@pytest.fixture
+def pushed(monkeypatch):
+    from stapel_core.notifications import publish
+
+    told = []
+    monkeypatch.setattr(
+        publish, "request_notification", lambda *a, **kw: told.append(kw["user_id"])
+    )
+    return told
+
+
+def _post_naming_everybody(world):
+    people = ConversationParticipant.objects.filter(conversation=world["conv"])
+    return services.post_message(
+        conversation=world["conv"], sender=world["me"], body="late",
+        reply_to=world["msg"], mention_ids=list(people.values_list("user_id", flat=True)),
+    )
+
+
+@pytest.mark.parametrize("kind", ["direct", "group"])
+def test_a_push_asks_the_scope_where_the_workspace_is_still_shared(kind, settings, pushed):
+    settings.STAPEL_CHAT = {**AUTO, **PUSH}
+    world = _world(kind, settings)
+    _post_naming_everybody(world)
+    assert str(world["gone"].pk) in pushed  # while they are in the scope
+    pushed.clear()
+    Tenants.left = {"gone"}
+    _post_naming_everybody(world)
+    assert str(world["gone"].pk) not in pushed
+    assert len(pushed) == (kind == "group")  # "mate" is told
+
+
+@pytest.mark.parametrize("kind", ["direct", "group"])
+def test_a_push_stops_at_the_workspace_boundary(kind, settings, pushed):
+    settings.STAPEL_CHAT = {**REQUIRED, **PUSH}
+    world = _world(kind, settings)
+    suspend(world["gone"])
+    pushed.clear()
+    if kind == "direct":
+        with pytest.raises(services.BoundaryRefused):
+            _post_naming_everybody(world)
+        assert pushed == []
+    else:
+        _post_naming_everybody(world)
+        assert len(pushed) == 1 and str(world["gone"].pk) not in pushed
+
+
+def test_nobody_is_pushed_while_the_scope_cannot_answer(settings, pushed, monkeypatch):
+    settings.STAPEL_CHAT = {**AUTO, **PUSH}
+    world = _world("group", settings)
+    pushed.clear()
+
+    def down(self, queryset, request):
+        raise RuntimeError("no answer")
+
+    monkeypatch.setattr(Tenants, "filter", down)
+    _post_naming_everybody(world)
+    assert pushed == [] and world["conv"].messages.filter(body="late").exists()
