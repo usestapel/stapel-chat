@@ -423,7 +423,7 @@ class CreateConversationRequest:
 
     Attributes:
         kind: ``direct`` / ``group`` / ``support``; ``direct`` takes exactly one other participant, and ``support`` opens a thread for the requesting user with no other participants.
-        participant_ids: Other participants to add (the requesting user is always a participant).
+        participant_ids: Other participants to add (the requesting user is always a participant). A group takes at most ``max_group_participants`` of them (capabilities), repeats and the requesting user not counted.
         subject_type: What this thread is about, by registered type; supply both subject fields or neither, and note that for a direct thread the subject is part of the thread's identity (the same pair asking about a different subject get a different thread).
         subject_key: The opaque key within that type. Never parsed here.
         scope_key: Ignored — the scope is resolved server-side from the SCOPE_PROVIDER seam; present for symmetry only.
@@ -594,6 +594,7 @@ class ChatCapabilitiesResponse:
         attachment_types: Every type a send may name (``ATTACHMENT_TYPES`` merged over the builtins), in registry order.
         attachment_metadata: ``cdn`` (the server describes every media attachment) or ``client`` (the server stores what the client sends: send ``aspect``, ``preview_b64`` and the rest yourself) (``ATTACHMENT_METADATA``).
         max_attachments: Attachments per message (``MAX_ATTACHMENTS``).
+        max_group_participants: Other people one group may be created with (``MAX_GROUP_PARTICIPANTS``).
         max_preview_b64_bytes: Ceiling on an inline ``preview_b64`` data URI a client sends (``MAX_PREVIEW_B64_BYTES``).
         max_body_length: Characters in one message body (``MAX_BODY_LENGTH``).
         edit_window_s: Seconds after posting an author may still edit; ``0`` = no deadline (``EDIT_WINDOW_S``).
@@ -610,6 +611,7 @@ class ChatCapabilitiesResponse:
     attachment_types: List[AttachmentTypeInfo]
     attachment_metadata: str
     max_attachments: int
+    max_group_participants: int
     max_preview_b64_bytes: int
     max_body_length: int
     edit_window_s: int

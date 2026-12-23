@@ -11,7 +11,7 @@ from django.contrib.auth import get_user_model
 from stapel_core.comm import function, function_registry
 
 from stapel_chat import services
-from stapel_chat.authorize import ACTION_ADD, ACTION_OPEN, ACTION_SEND
+from stapel_chat.authorize import ACTION_ADD, ACTION_OPEN, ACTION_SEND, max_group_participants
 from stapel_chat.checks import check_direct_message_authorizer
 from stapel_chat.models import Conversation
 
@@ -263,7 +263,7 @@ def _group(client, *members):
     )
 
 
-def test_a_group_is_no_way_round_the_authorizer(pair, settings, api_client):  # noqa: F811
+def test_a_refused_member_refuses_the_group(pair, settings, api_client):  # noqa: F811
     from stapel_chat.conftest import _make_user
 
     ann, ben = pair
@@ -330,8 +330,85 @@ def test_three_hundred_members_are_one_lookup_and_one_question_each(
     users = get_user_model().objects.bulk_create(
         get_user_model()(username=f"m{n}", email=f"m{n}@example.com") for n in range(300)
     )
-    settings.STAPEL_CHAT = _use("yes_and_note")
+    settings.STAPEL_CHAT = _use("yes_and_note", MAX_GROUP_PARTICIPANTS=300)
     with django_assert_max_num_queries(12):
         conv = services.create_group(owner=ann, participant_ids=[u.pk for u in users])
     assert conv.participants.count() == 301
     assert len(ASKED) == 300
+
+
+# ── how many one request may add ─────────────────────────────────────────
+
+
+def _people(count):
+    model = get_user_model()
+    return [
+        str(u.pk) for u in model.objects.bulk_create(
+            model(username=f"g{n}", email=f"g{n}@example.com") for n in range(count)
+        )
+    ]
+
+
+@pytest.mark.parametrize("config, cap", [({}, 50), ({"MAX_GROUP_PARTICIPANTS": 3}, 3)])
+def test_a_group_takes_the_cap_and_not_one_more(
+    pair, settings, api_client, django_assert_num_queries, config, cap  # noqa: F811
+):
+    ann, _ben = pair
+    settings.STAPEL_CHAT = _use("yes_and_note", **config)
+    api_client.force_authenticate(user=ann)
+    people = _people(cap + 1)
+
+    refused = _group(api_client, *people)
+    assert refused.status_code == 400
+    assert refused.json()["localizable_error"] == "error.400.chat_too_many_participants"
+    assert refused.json()["params"] == {"max": cap}
+    assert ASKED == [] and Conversation.objects.count() == 0
+    with django_assert_num_queries(0), pytest.raises(services.TooManyParticipants):
+        services.create_group(owner=ann, participant_ids=people)
+
+    # Repeats, other spellings and the creator are nobody extra.
+    full = people[:cap]
+    made = _group(
+        api_client, *full, *full, full[0].upper(), ann.pk, str(ann.pk).upper()
+    )
+    assert made.status_code == 201
+    assert len(made.json()["participants"]) == cap + 1
+    assert len(ASKED) == cap
+
+
+def test_unknown_ids_count_too_and_too_many_wins(pair, settings, api_client):  # noqa: F811
+    settings.STAPEL_CHAT = _use("yes_and_note", MAX_GROUP_PARTICIPANTS=2)
+    api_client.force_authenticate(user=pair[0])
+    assert _group(api_client, "a", "b", "c").status_code == 400
+    assert _group(api_client, "a", "a", "a").status_code == 403
+    assert ASKED == []
+
+
+@pytest.mark.parametrize("bad", [0, -1, "many", True, None])
+def test_a_cap_that_is_no_number_is_an_error_at_boot_and_the_default_at_run_time(
+    pair, settings, api_client, bad  # noqa: F811
+):
+    from stapel_chat.checks import check_max_group_participants
+
+    settings.STAPEL_CHAT = {"MAX_GROUP_PARTICIPANTS": bad}
+    assert [i.id for i in check_max_group_participants(None)] == ["stapel_chat.E025"]
+    api_client.force_authenticate(user=pair[0])
+    served = api_client.get("/chat/api/v1/capabilities")
+    assert served.status_code == 200 and served.json()["max_group_participants"] == 50
+    people = _people(51)
+    assert _group(api_client, *people).status_code == 400
+    assert _group(api_client, *people[:50]).status_code == 201
+
+
+def test_the_cap_is_read_from_the_environment(settings, monkeypatch):
+    from stapel_chat.checks import check_max_group_participants
+    from stapel_chat.conf import chat_settings
+
+    settings.STAPEL_CHAT = {}
+    monkeypatch.setenv("MAX_GROUP_PARTICIPANTS", "7")
+    chat_settings.reload()
+    assert max_group_participants() == 7
+    assert check_max_group_participants(None) == []
+    monkeypatch.delenv("MAX_GROUP_PARTICIPANTS")
+    chat_settings.reload()
+    assert max_group_participants() == 50

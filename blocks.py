@@ -163,6 +163,12 @@ def _now() -> float:
     return time.monotonic()
 
 
+def _user_pk_field():
+    from django.contrib.auth import get_user_model
+
+    return get_user_model()._meta.pk
+
+
 def _read_answer(name: str, answer) -> set:
     """The pairs in ``{"blocked": [[a, b], ...]}``. Any other shape is a
     provider that did not answer, never one that said "nobody"."""

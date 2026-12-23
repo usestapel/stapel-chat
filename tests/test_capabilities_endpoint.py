@@ -25,6 +25,7 @@ SERVED = {
     "ATTACHMENT_TYPES": "attachment_types",
     "ATTACHMENT_METADATA": "attachment_metadata",
     "MAX_ATTACHMENTS": "max_attachments",
+    "MAX_GROUP_PARTICIPANTS": "max_group_participants",
     "MAX_PREVIEW_B64_BYTES": "max_preview_b64_bytes",
     "MAX_BODY_LENGTH": "max_body_length",
     "EDIT_WINDOW_S": "edit_window_s",

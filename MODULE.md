@@ -214,6 +214,7 @@ environment variable -> default. Read lazily at call time.
 | `ACTIVITY_STATES` | `{}` | The activity-state registry | **merge over builtins** (`None` removes) |
 | `ATTACHMENT_METADATA` | `"cdn"` | `cdn` asks `cdn.describe`; `client` trusts the sender | **axis** (enum) |
 | `MAX_ATTACHMENTS` | `10` | Attachments per message | **axis** (int) |
+| `MAX_GROUP_PARTICIPANTS` | `50` | Other people one group may be created with (§9a) | **axis** (int) |
 | `ATTACHMENT_URL_CACHE_S` | `60` | Seconds a describe snapshot (and its URLs) is reused across reads; keep under the CDN's `SIGNED_MEDIA_TTL_SECONDS`; 0 = off | tuning (int) |
 | `MAX_PREVIEW_B64_BYTES` | `4096` | Ceiling on an inline `data:` preview | **axis** (int) |
 | `EDIT_WINDOW_S` | `0` | Seconds an author may still edit (0 = forever) | **axis** (int) |
@@ -235,7 +236,7 @@ client shapes its UI by, with this deployment's values, read at request
 time (runtime registrations included): `chat_kinds`, `attachments`,
 `location_attachments`, `attachment_types[]` (`{name, preview_kind, media,
 point, fields[]}`, the effective registry), `attachment_metadata`,
-`max_attachments`, `max_preview_b64_bytes`, `max_body_length`,
+`max_attachments`, `max_group_participants`, `max_preview_b64_bytes`, `max_body_length`,
 `edit_window_s`, `activity_states[]` (`{name, ttl_s}`), `subject_types[]`
 (names only), `moderation_target_type` (blank when stapel-moderation is
 absent or the axis is off), `direct_message_push` and `viewing_lease_s` (0
@@ -698,10 +699,9 @@ system lines, `chat.participant.left` included: all of it is the thread's own
 record. A read marker past their last message is not: it moves after the
 block, whenever the other person looks. Your own markers are always yours.
 
-**Scoped to the direct thread.** Two people who share a GROUP or a room still
-see each other's presence and receipts there, and a mention or reply there
-still notifies. A block does not stop one of them from creating that group
-either, even a group of two: `DIRECT_MESSAGE_AUTHORIZER` (§9a) is what can.
+**Scoped to the direct thread.** Blocks apply to direct threads only; group
+conversations and rooms do not consult them, for presence, receipts and
+notifications included.
 
 **What it costs.** One question, bounded by `BLOCK_TIMEOUT_S`, for each
 conversation list page and conversation read that holds a direct thread, each
@@ -737,7 +737,9 @@ is asked in parts of 500 under one `BLOCK_TIMEOUT_S`, and one failed part fails
 the whole question. A host that lowers `PROFILES_PAIRS_MAX` below the size of
 its pages or of `PRESENCE_FANOUT_LIMIT` (200 each at most, by default) brings
 the outage back. A deployment whose user ids are not UUIDs needs its own
-`BLOCK_FUNCTION`, or `off`.
+`BLOCK_FUNCTION`, or `off`: with integer ids and stapel-profiles in this
+process `manage.py check` refuses (`stapel_chat.E026`), and where the default
+name is served by another service it warns (`stapel_chat.W012`).
 
 | During an outage | |
 |---|---|
@@ -795,18 +797,19 @@ other. `context` is a `DirectContext`: `action`, `scope_key`,
 pair creates no thread, adds nothing to an existing one and causes no notification; an existing thread is still returned and its
 history still read, exactly as under a block. Typing, presence and receipts
 follow blocks only. One refused member refuses the whole group and nothing is
-created: a group of two is not a way round a refused direct thread. Creating
-the group is the only way this module puts one user into a conversation at
+created. Creating the group is the only way this module puts one user into a conversation at
 another's word. Writing into a group, rooms (their membership is the scope's),
 support and system lines never ask.
 
-**A group asks nothing about blocks.** They are scoped to direct threads, so at
-the default a blocked person can create a group with whoever blocked them, a
-group of two included, and a mention there reaches them.
+Blocks apply to direct threads only; group conversations do not consult them.
 
-**A group costs one call per member**, in turn, inside the request: 300 members
-are 300 calls of the authorizer (and one existence query). This module sets no
-limit on `participant_ids`; keep the authorizer cheap, or cache in it.
+**A group is created with at most `MAX_GROUP_PARTICIPANTS` other people** (50;
+capabilities `max_group_participants`). Repeats, other spellings of one id and
+the creator are not counted. One more is 400
+`error.400.chat_too_many_participants` (`params.max`), before anybody is looked
+up or asked about. The authorizer is called once per member, in turn, inside
+the request, so the cap is also the most calls one request costs.
+`stapel_chat.E025`: not an integer >= 1, and the default applies.
 
 In an existing thread the initiator is whoever writes, so the pair is asked in
 both directions. A rule about first contact only ("a buyer may open, the

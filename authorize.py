@@ -76,6 +76,20 @@ def may_reach(initiator, target_id, context: DirectContext) -> bool:
         return False
 
 
+def valid_cap(value) -> bool:
+    """Whether ``value`` is a usable ``MAX_GROUP_PARTICIPANTS``."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def max_group_participants() -> int:
+    """People one request may put into a group; the default for a setting that
+    is no such number (``stapel_chat.E025`` at boot)."""
+    from .conf import DEFAULTS, chat_settings
+
+    value = chat_settings.MAX_GROUP_PARTICIPANTS
+    return value if valid_cap(value) else DEFAULTS["MAX_GROUP_PARTICIPANTS"]
+
+
 def problem_with(authorizer) -> str:
     """Why ``authorizer`` can never answer ``True`` or ``False``; "" when
     nothing visible stops it."""
@@ -96,6 +110,8 @@ __all__ = [
     "ACTION_SEND",
     "DirectContext",
     "allow_any",
+    "max_group_participants",
     "may_reach",
     "problem_with",
+    "valid_cap",
 ]

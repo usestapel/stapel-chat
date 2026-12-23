@@ -67,6 +67,7 @@ from .errors import (
     ERR_400_NOT_EDITABLE,
     ERR_400_UNKNOWN_ACTIVITY_STATE,
     ERR_400_UNKNOWN_ATTACHMENT_TYPE,
+    ERR_400_TOO_MANY_PARTICIPANTS,
     ERR_400_UNKNOWN_SUBJECT_TYPE,
     ERR_403_NOT_AUTHOR,
     ERR_403_NOT_OPERATOR,
@@ -659,6 +660,7 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
     from .attachments import get_attachment_types
     from .moderation import moderation_installed
     from .notify import direct_message_push_enabled
+    from .authorize import max_group_participants
     from .presence import viewing_lease_s
     from .subjects import subject_type_names
 
@@ -678,6 +680,7 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
         ],
         attachment_metadata=str(chat_settings.ATTACHMENT_METADATA),
         max_attachments=int(chat_settings.MAX_ATTACHMENTS),
+        max_group_participants=max_group_participants(),
         max_preview_b64_bytes=int(chat_settings.MAX_PREVIEW_B64_BYTES),
         max_body_length=int(chat_settings.MAX_BODY_LENGTH),
         edit_window_s=int(chat_settings.EDIT_WINDOW_S),
@@ -978,6 +981,10 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
             return StapelErrorResponse(400, ERR_400_UNKNOWN_SUBJECT_TYPE)
         except services.IncompleteSubject:
             return StapelErrorResponse(400, ERR_400_INCOMPLETE_SUBJECT)
+        except services.TooManyParticipants as exc:
+            return StapelErrorResponse(
+                400, ERR_400_TOO_MANY_PARTICIPANTS, params={"max": exc.limit}
+            )
         except services.SendRefused:
             # A block stands between these two and there is no thread yet, or
             # the authorizer refuses one of the people named, or one of them

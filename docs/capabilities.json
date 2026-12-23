@@ -218,6 +218,21 @@
       }
     },
     {
+      "key": "MAX_GROUP_PARTICIPANTS",
+      "kind": "enum",
+      "default": 50,
+      "group": "chat.conversations",
+      "gates": {
+        "operations": [],
+        "co_gates": [],
+        "behavior": "Repeats and the creator are not counted. Clients read it from capabilities as max_group_participants."
+      },
+      "curated": {
+        "summary": "Other people a group may be created with (50 by default). More is a 400 before anybody is looked up.",
+        "business_label": "Largest group one request creates"
+      }
+    },
+    {
       "key": "SUBJECT_TYPES",
       "kind": "enum",
       "default": {},

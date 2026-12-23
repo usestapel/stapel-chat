@@ -40,7 +40,14 @@ from django.utils import timezone
 from stapel_core.comm import mutate_and_emit
 
 from . import realtime
-from .authorize import ACTION_ADD, ACTION_OPEN, ACTION_SEND, DirectContext, may_reach
+from .authorize import (
+    ACTION_ADD,
+    ACTION_OPEN,
+    ACTION_SEND,
+    DirectContext,
+    max_group_participants,
+    may_reach,
+)
 from .activity import resolve_activity
 from .attachments import prepare_attachments
 # Re-exported deliberately: every caller catches this module's refusals as
@@ -143,6 +150,14 @@ class NotEditable(ChatError):
 
 class IncompleteSubject(ChatError):
     """Half a subject — a type without a key, or a key without a type."""
+
+
+class TooManyParticipants(ChatError):
+    """More people than one request may put into a group (400)."""
+
+    def __init__(self, limit: int):
+        super().__init__(f"at most {limit} participants per group request")
+        self.limit = limit
 
 
 class NotScopeMember(ChatError):
@@ -328,7 +343,9 @@ def create_group(
     Putting somebody into a group reaches them as a direct thread does, so
     ``DIRECT_MESSAGE_AUTHORIZER`` is asked about each member. One refused, or
     one who does not exist, refuses the whole group with the same
-    :class:`SendRefused`, and nothing is created."""
+    :class:`SendRefused`, and nothing is created. More people than
+    ``MAX_GROUP_PARTICIPANTS`` is :class:`TooManyParticipants`, before any of
+    them is looked up."""
     subject_type = (subject_type or "").strip()
     subject_key = (subject_key or "").strip()
     if subject_type or subject_key:
@@ -814,10 +831,18 @@ def _reachable_members(owner, participant_ids, context: DirectContext) -> list:
     """
     from django.contrib.auth import get_user_model
 
-    pks = list(dict.fromkeys(_user_pk(uid) for uid in participant_ids))
+    # Keyed by the pk, or by the raw text of what is not one.
+    named = {}
+    for uid in participant_ids:
+        pk = _user_pk(uid)
+        named.setdefault(str(uid) if pk is None else pk, pk)
+    named.pop(owner.pk, None)
+    limit = max_group_participants()
+    if len(named) > limit:
+        raise TooManyParticipants(limit)
+    pks = list(named.values())
     if None in pks:
         raise SendRefused()
-    pks = [pk for pk in pks if pk != owner.pk]
     if not pks:
         return []
     known = get_user_model().objects.filter(pk__in=pks).count()

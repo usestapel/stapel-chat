@@ -20,6 +20,16 @@ thread. No migration.
   Creating a group asks it once per member (who creates → who is added,
   `context.action == "add"`), and one refused member refuses the whole request
   with `error.403.chat_send_refused`. At the default nothing changes.
+- **Creating a group takes at most 50 other people** (`MAX_GROUP_PARTICIPANTS`,
+  capabilities `max_group_participants`): a contract change, there was no limit.
+  More is 400 `error.400.chat_too_many_participants`, with nothing created. A
+  host with larger groups raises the setting. `stapel_chat.E025` for a value
+  that is not an integer >= 1.
+- **Integer user ids with stapel-profiles in the same process** answer 503 on
+  every new direct thread and direct message, because that provider takes UUIDs
+  only. `manage.py check` now refuses this (`stapel_chat.E026`; `W012` where the
+  provider is another service): name your own `BLOCK_FUNCTION`, or set
+  `BLOCK_ENFORCEMENT` to `off`.
 - **Clients MUST keep the highest read and delivery marker they have seen.** A
   block, a repaired marker or an erased last message can show a lower one.
 
@@ -83,9 +93,8 @@ thread. No migration.
   403 / 503, socket `send_refused` / `unavailable`); the other party reads as
   offline, with both markers frozen at their own last message. Typing, presence
   and live receipts are also withheld while the block store cannot answer; the
-  REST markers are then the true ones. Blocks are scoped to the direct thread: presence,
-  receipts, mentions and replies in a GROUP or room the two share are not
-  filtered.
+  REST markers are then the true ones. Blocks apply to direct
+  threads only; group conversations do not consult them.
 - Creating a group no longer tells an existing user id from an unknown one
   where `DIRECT_MESSAGE_AUTHORIZER` refuses strangers.
 - A client can no longer store or broadcast a read or delivery marker past the
@@ -93,9 +102,7 @@ thread. No migration.
 
 ### Known limitations
 
-- A block does not reach groups: a blocked person can create a group with
-  whoever blocked them, even a group of two, and a mention there notifies them.
-  `DIRECT_MESSAGE_AUTHORIZER` can refuse that; nothing does by default.
+- Blocks apply to direct threads only; group conversations do not consult them.
 - The last marker shown is not stored, so the value the server shows is not
   fully monotonic (see Upgrade).
 - A client that dies silently, without `active: false` or a close the server

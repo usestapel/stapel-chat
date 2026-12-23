@@ -490,6 +490,11 @@
       "business_label": "Who may write to whom",
       "summary": "Who may open a direct thread with whom, write into one, or add whom to a group. Everybody by default.",
       "behavior": "A dotted path to a plain function (initiator, target_id, context) -> bool. Only True allows; the refusal is the one a block gives, and an unknown user gives it too."
+    },
+    "MAX_GROUP_PARTICIPANTS": {
+      "business_label": "Largest group one request creates",
+      "summary": "Other people a group may be created with (50 by default). More is a 400 before anybody is looked up.",
+      "behavior": "Repeats and the creator are not counted. Clients read it from capabilities as max_group_participants."
     }
   }
 }

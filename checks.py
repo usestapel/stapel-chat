@@ -883,3 +883,75 @@ def check_viewing_lease(app_configs, **kwargs):
             id="stapel_chat.W010",
         )
     ]
+
+
+@checks.register(checks.Tags.security)
+def check_block_user_ids(app_configs, **kwargs):
+    """E026 / W012 — integer user ids and the default block provider.
+
+    stapel-profiles refuses an id that is not a UUID, and a refused question is
+    an outage: every new direct thread and every direct message would be a 503.
+    """
+    from django.db.models import IntegerField
+    from stapel_core.comm import comm_setting, function_registry
+
+    from . import blocks
+    from .conf import DEFAULTS, chat_settings
+
+    name = (chat_settings.BLOCK_FUNCTION or "").strip()
+    if (
+        not isinstance(blocks._user_pk_field(), IntegerField)
+        or "direct" not in chat_settings.CHAT_KINDS
+        or blocks.enforcement_mode() == blocks.ENFORCEMENT_OFF
+        or name != DEFAULTS["BLOCK_FUNCTION"]
+        or blocks.provider_unreachable_reason()
+    ):
+        return []
+    message = (
+        f"This project's user ids are integers, and {name!r} as stapel-profiles "
+        "serves it answers for UUIDs only"
+    )
+    hint = (
+        "Name a provider that takes these ids in STAPEL_CHAT['BLOCK_FUNCTION'], "
+        "or set STAPEL_CHAT['BLOCK_ENFORCEMENT'] = 'off' if this deployment has "
+        "no blocks."
+    )
+    if str(comm_setting("FUNCTION_TRANSPORT", "inprocess") or "") == "inprocess":
+        provider = str(getattr(function_registry.get(name), "__module__", ""))
+        if provider.split(".")[0] != "stapel_profiles":
+            return []
+        return [
+            checks.Error(
+                f"{message}: every new direct thread and every direct message "
+                "answers 503.",
+                hint=hint,
+                id="stapel_chat.E026",
+            )
+        ]
+    return [
+        checks.Warning(
+            f"{message}. If that is what is deployed, every new direct thread "
+            "and every direct message answers 503.",
+            hint=hint,
+            id="stapel_chat.W012",
+        )
+    ]
+
+
+@checks.register(checks.Tags.compatibility)
+def check_max_group_participants(app_configs, **kwargs):
+    """E025 — a cap that is not a number of people."""
+    from .authorize import valid_cap
+    from .conf import DEFAULTS, chat_settings
+
+    if valid_cap(chat_settings.MAX_GROUP_PARTICIPANTS):
+        return []
+    return [
+        checks.Error(
+            "STAPEL_CHAT['MAX_GROUP_PARTICIPANTS'] must be an integer >= 1; "
+            f"{DEFAULTS['MAX_GROUP_PARTICIPANTS']} applies instead.",
+            hint="To allow no groups at all, leave 'group' out of "
+                 "STAPEL_CHAT['CHAT_KINDS'].",
+            id="stapel_chat.E025",
+        )
+    ]

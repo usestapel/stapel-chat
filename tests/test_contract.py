@@ -163,6 +163,7 @@ def test_capabilities_axes():
         "ATTACHMENT_TYPES",
         "ATTACHMENT_METADATA",
         "MAX_ATTACHMENTS",
+        "MAX_GROUP_PARTICIPANTS",
         "MAX_PREVIEW_B64_BYTES",
         "ACTIVITY_STATES",
         "EDIT_WINDOW_S",

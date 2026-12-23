@@ -1477,6 +1477,10 @@
             "type": "integer",
             "description": "Attachments per message (``MAX_ATTACHMENTS``)"
           },
+          "max_group_participants": {
+            "type": "integer",
+            "description": "Other people one group may be created with (``MAX_GROUP_PARTICIPANTS``)"
+          },
           "max_preview_b64_bytes": {
             "type": "integer",
             "description": "Ceiling on an inline ``preview_b64`` data URI a client sends (``MAX_PREVIEW_B64_BYTES``)"
@@ -1520,6 +1524,7 @@
           "location_attachments",
           "max_attachments",
           "max_body_length",
+          "max_group_participants",
           "max_preview_b64_bytes",
           "moderation_target_type",
           "subject_types",
@@ -1720,7 +1725,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Other participants to add (the requesting user is always a participant)"
+            "description": "Other participants to add (the requesting user is always a participant). A group takes at most ``max_group_participants`` of them (capabilities), repeats and the requesting user not counted"
           },
           "subject_type": {
             "type": "string",

@@ -833,7 +833,7 @@ def test_an_answer_that_is_not_one_is_an_outage_and_never_nobody_blocked(
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_a_block_never_reaches_a_group_even_of_two(
+def test_group_conversations_do_not_consult_blocks(
     user, other_user, blocking, api_client, fail
 ):
     calls = blocking(blocked=[(user.pk, other_user.pk)], fail=fail)

@@ -28,6 +28,7 @@ deployment that shipped "updates every few seconds" never chose it either.
 | ACTIVITY_STATES | env | OPEN registry, merged over the builtins {idle, typing, recording_audio, sending_video, uploading_file}; `None` removes one. | no | {} |
 | ATTACHMENT_METADATA | env | axis: `cdn` asks `cdn.describe_many` by comm (one call per message, paged at 50 refs) and merges its answer over the client's; `client` trusts the sender and makes no call. | no | cdn |
 | MAX_ATTACHMENTS | env | axis: attachments per message. | no | 10 |
+| MAX_GROUP_PARTICIPANTS | env | axis: other people one group may be created with; repeats and the creator are not counted. More is 400 `error.400.chat_too_many_participants`. Not an integer >= 1 is `stapel_chat.E025`, and the default applies. | no | 50 |
 | ATTACHMENT_URL_CACHE_S | env | tuning: seconds a CDN describe snapshot (and its URLs) is reused across reads. Attachments are stored as refs and every read resolves fresh URLs; keep this well under stapel-cdn's `SIGNED_MEDIA_TTL_SECONDS`. A snapshot still pending at the CDN (`meta_reason: not_generated`) is cached for `min(this, 3)` seconds only. 0 disables the cache. | no | 60 |
 | MAX_PREVIEW_B64_BYTES | env | axis: ceiling on an inline `data:` preview (micro-thumbnail / poster / waveform) — untrusted bytes rendered on other people's screens. Matches stapel-cdn's MICRO_PREVIEW_MAX_BYTES and is measured the same way. | no | 4096 |
 | EDIT_WINDOW_S | env | axis: seconds an author may still edit their own message; 0 = no deadline. | no | 0 |

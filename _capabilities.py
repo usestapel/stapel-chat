@@ -34,6 +34,7 @@ def main(argv=None):
     #   BLOCK_TIMEOUT_S       (int)  — how long to wait for that answer
     #   DIRECT_MESSAGE_PUSH   (bool) — whether a direct message notifies
     #   VIEWING_LEASE_S       (int)  — how long "on screen" holds it back
+    #   MAX_GROUP_PARTICIPANTS (int) — people one request may put into a group
     #   DIRECT_MESSAGE_AUTHORIZER (dotted path) — who may write to whom;
     #                                 also an extension seam
     #
@@ -50,6 +51,7 @@ def main(argv=None):
         "ACTIVITY_STATES",
         "ATTACHMENT_METADATA",
         "MAX_ATTACHMENTS",
+        "MAX_GROUP_PARTICIPANTS",
         "MAX_PREVIEW_B64_BYTES",
         "EDIT_WINDOW_S",
         "MODERATION_TARGET_TYPE",
@@ -77,6 +79,7 @@ def main(argv=None):
                 "LOCATION_ATTACHMENTS": "chat.attachments",
                 "ATTACHMENT_METADATA": "chat.attachments",
                 "MAX_ATTACHMENTS": "chat.attachments",
+                "MAX_GROUP_PARTICIPANTS": "chat.conversations",
                 "ACTIVITY_STATES": "chat.realtime",
                 "MAX_BODY_LENGTH": "chat.limits",
                 "MAX_PREVIEW_B64_BYTES": "chat.limits",

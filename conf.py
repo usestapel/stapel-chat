@@ -55,6 +55,7 @@ CTO-facing config axes (capability-config.md §16):
   holds that notification back.
 - ``DIRECT_MESSAGE_AUTHORIZER`` — who may open a direct thread with whom, write
   into one, and put whom into a group (``authorize.py``). Everybody, by default.
+- ``MAX_GROUP_PARTICIPANTS`` — how many people one request may put into a group.
 - ``PUSH_URL_BUILDER`` — what route a chat notification opens.
 - ``SUBJECT_TYPES`` — the OPEN subject-type registry (``subjects.py``), EMPTY
   out of the box. Each policy names the ``card_function`` that renders that
@@ -163,6 +164,10 @@ DEFAULTS = {
     # into it, or put them into a group. A plain function; anything but True
     # refuses.
     "DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.authorize.allow_any",
+    # People one request may put into a group, the creator aside (an "int"
+    # axis). Counted after repeats are folded and before anybody is looked up
+    # or asked about. Not an integer >= 1 is E025, and this default applies.
+    "MAX_GROUP_PARTICIPANTS": 50,
     # Dotted path to ``f(*, kind, conversation, message) -> str``: the screen a
     # chat notification opens, carried as ``push_url``. "" or None = no link:
     # the notification type's own ``link`` applies.
