@@ -181,6 +181,12 @@ def test_capabilities_axes():
         "DIRECT_MESSAGE_PUSH",
         "VIEWING_LEASE_S",
         "DIRECT_MESSAGE_AUTHORIZER",
+        # Who meets whom across workspaces, who operates support, and what
+        # becomes of a kind that is switched off.
+        "WORKSPACE_BOUNDARY",
+        "WORKSPACE_TIMEOUT_S",
+        "SUPPORT_WORKSPACE_ID",
+        "DISABLED_KINDS_READABLE",
     }
     assert axes["CHAT_KINDS"]["kind"] == "list"
     assert axes["ATTACHMENTS"]["kind"] == "bool"

@@ -381,6 +381,14 @@
     "owner": "stapel_chat"
   },
   {
+    "code": "error.403.chat_kind_disabled",
+    "status": 403,
+    "params": [],
+    "remediation": "retry",
+    "en": "Conversations of this kind are read-only here",
+    "owner": "stapel_chat"
+  },
+  {
     "code": "error.403.chat_message_hidden",
     "status": 403,
     "params": [],
@@ -442,6 +450,14 @@
     "params": [],
     "remediation": "retry",
     "en": "This message could not be sent",
+    "owner": "stapel_chat"
+  },
+  {
+    "code": "error.403.chat_workspace_boundary",
+    "status": 403,
+    "params": [],
+    "remediation": "retry",
+    "en": "You can only write to people you share a workspace with",
     "owner": "stapel_chat"
   },
   {
@@ -679,6 +695,14 @@
   },
   {
     "code": "error.503.chat_blocks_unavailable",
+    "status": 503,
+    "params": [],
+    "remediation": "retry",
+    "en": "Messaging is temporarily unavailable, please try again",
+    "owner": "stapel_chat"
+  },
+  {
+    "code": "error.503.chat_workspaces_unavailable",
     "status": 503,
     "params": [],
     "remediation": "retry",

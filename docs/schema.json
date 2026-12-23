@@ -1450,7 +1450,7 @@
                 }
               ]
             },
-            "description": "Conversation kinds that may be created (``CHAT_KINDS``)"
+            "description": "Conversation kinds that may be created (``CHAT_KINDS``). Existing rooms (``membership: scope``) are not limited by it: read each one's ``can_post``"
           },
           "attachments": {
             "type": "boolean",
@@ -1484,6 +1484,14 @@
           "blocks_enforced": {
             "type": "boolean",
             "description": "Whether a block closes direct threads in this deployment (``BLOCK_ENFORCEMENT`` and a provider that can serve it). Says nothing about any person"
+          },
+          "workspace_boundary": {
+            "type": "boolean",
+            "description": "Whether two people must share an active workspace to meet in a direct thread or a group here (``WORKSPACE_BOUNDARY`` resolved, with the default ``DIRECT_MESSAGE_AUTHORIZER``). False = another rule, or none"
+          },
+          "disabled_kinds_readable": {
+            "type": "boolean",
+            "description": "Whether threads of a kind missing from ``chat_kinds`` are still listed and read (``DISABLED_KINDS_READABLE``). Nobody writes into them either way (403 ``chat_kind_disabled``)"
           },
           "max_preview_b64_bytes": {
             "type": "integer",
@@ -1525,6 +1533,7 @@
           "blocks_enforced",
           "chat_kinds",
           "direct_message_push",
+          "disabled_kinds_readable",
           "edit_window_s",
           "location_attachments",
           "max_attachments",
@@ -1533,7 +1542,8 @@
           "max_preview_b64_bytes",
           "moderation_target_type",
           "subject_types",
-          "viewing_lease_s"
+          "viewing_lease_s",
+          "workspace_boundary"
         ]
       },
       "ConversationResponse": {

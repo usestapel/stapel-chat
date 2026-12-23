@@ -432,10 +432,21 @@ def announce(user_id, *, online: bool, last_seen_at=None, online_until=None) -> 
             conversation_ids = [
                 cid for cid in conversation_ids if str(cid) not in listening
             ]
-    from .services import _blocked_direct_threads
+    from .cutoff import silent_threads
+    from .gate import disabled_kinds
+    from .models import Conversation, Membership
+    from .services import _separated_direct_threads
 
-    blocked = _blocked_direct_threads(conversation_ids, user_id)
-    conversation_ids = [cid for cid in conversation_ids if cid not in blocked]
+    silent = _separated_direct_threads(conversation_ids, user_id)
+    silent |= silent_threads(conversation_ids, user_id)
+    kinds = disabled_kinds()
+    if kinds:
+        silent |= set(
+            Conversation.objects.filter(
+                pk__in=conversation_ids, membership=Membership.EXPLICIT, kind__in=kinds
+            ).values_list("pk", flat=True)
+        )
+    conversation_ids = [cid for cid in conversation_ids if cid not in silent]
     for conversation_id in conversation_ids:
         broadcast_presence(
             conversation_id,

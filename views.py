@@ -26,7 +26,7 @@ from stapel_core.django.api.pagination import (
 # a host that subclassed `stapel_chat.views.SerializerSeamMixin` keeps working.
 from stapel_core.django.api.views import SerializerSeamMixin
 
-from . import replies, services, subjects
+from . import cutoff, gate, replies, services, subjects
 from .access import AccessUnavailable
 from .activity import UnknownActivityState
 from .attachments import (
@@ -75,6 +75,9 @@ from .errors import (
     ERR_404_CONVERSATION_NOT_FOUND,
     ERR_404_MESSAGE_NOT_FOUND,
     ERR_403_SEND_REFUSED,
+    ERR_403_WORKSPACE_BOUNDARY,
+    ERR_403_KIND_DISABLED,
+    ERR_503_WORKSPACES_UNAVAILABLE,
     ERR_403_WRITE_FORBIDDEN,
     ERR_403_ROOM_CLOSED,
     ERR_400_NOT_A_ROOM,
@@ -281,6 +284,7 @@ def message_to_dto(
     viewer=None,
     moderator: bool = False,
     cleared_at=None,
+    cut_seq=None,
 ) -> MessageResponse:
     """A message, or its tombstone — the deleted row is returned, not hidden.
 
@@ -293,8 +297,9 @@ def message_to_dto(
     and why is shown to moderators only. No ``viewer`` = redacted.
 
     ``reply_preview`` is read from the original now (one query unless the
-    caller loaded ``reply_to`` with ``select_related``); ``cleared_at`` is
-    the viewer's own mark, which bounds the quote as it bounds the history.
+    caller loaded ``reply_to`` with ``select_related``); ``cleared_at`` and
+    ``cut_seq`` are the viewer's own bounds (:func:`services.history_bounds`),
+    which bound the quote as they bound the history.
     """
     deleted = msg.deleted_at is not None
     hidden = msg.hidden_at is not None
@@ -318,7 +323,9 @@ def message_to_dto(
         reply_to=str(msg.reply_to_id) if msg.reply_to_id else None,
         reply_preview=(
             None if redacted
-            else reply_preview_to_dto(replies.reply_preview(msg, cleared_at=cleared_at))
+            else reply_preview_to_dto(
+                replies.reply_preview(msg, cleared_at=cleared_at, cut_seq=cut_seq)
+            )
         ),
         attachments=(
             [] if redacted else [attachment_to_dto(a) for a in (attachments or [])]
@@ -378,8 +385,8 @@ def last_message_to_dto(
 
     Both paths are bounded by the viewer's own cleared mark: the annotated one
     by the page's query (``services.with_last_message(viewer=…)``) and the
-    fallback by ``viewer_participant.cleared_at``, which the caller is already
-    holding — so a row whose history this person cleared draws the same blank
+    fallback by ``services.history_bounds``, read off the row the caller is
+    already holding — so a row whose history this person cleared draws the same blank
     line a thread nobody has written in draws, whichever path produced it.
     """
     if hasattr(conv, "last_message_seq"):  # annotated: a page, or a detail read
@@ -396,9 +403,7 @@ def last_message_to_dto(
     else:
         msg = services.last_message_of(
             conv,
-            cleared_at=(
-                viewer_participant.cleared_at if viewer_participant is not None else None
-            ),
+            **services.history_bounds(viewer_participant, conv),
         )
         if msg is None:
             return None
@@ -444,8 +449,16 @@ def conversation_to_dto(
     room_state=None,
 ) -> ConversationResponse:
     """``room_state`` is ``(access_mode, can_post)`` for the requesting user
-    (:func:`services.room_states`); ``None`` is an explicit thread's answer."""
+    (:func:`services.room_states`); ``None`` is an explicit thread's answer.
+
+    A viewer cut off from the conversation (:mod:`stapel_chat.cutoff`) gets it
+    as it stood then: nothing here may count, date or show what came later."""
     access_mode, can_post = room_state if room_state is not None else ("", True)
+    can_post = can_post and gate.kind_enabled(conv)
+    cut_seq = cutoff.cut_of(viewer_participant, conv)
+    last_seq = conv.last_seq
+    if cut_seq is not None:
+        last_seq, can_post, presence = min(last_seq, cut_seq), False, None
     # A page resolves presence once for every participant on it and passes the
     # map in; a caller that passes none simply ships the offline default,
     # which is the honest degradation (never a fabricated "online").
@@ -457,7 +470,7 @@ def conversation_to_dto(
         (``services.presence_for``), whatever they read since."""
         state = presence.get(str(participant.user_id)) or {}
         held = state.get("seen_through", {}).get(conv.pk)
-        return min(getattr(participant, field), conv.last_seq) if held is None else held
+        return min(getattr(participant, field), last_seq) if held is None else held
 
     # A list annotates the count for the whole page (services.with_viewer_unread)
     # — reading it per row was one query per conversation, which is the shape a
@@ -472,15 +485,19 @@ def conversation_to_dto(
             if viewer_participant is not None
             else 0
         )
+    last_message = last_message_to_dto(conv, viewer_participant)
+    updated_at = conv.updated_at
+    if cut_seq is not None:
+        updated_at = last_message.created_at if last_message else conv.created_at
     return ConversationResponse(
         id=str(conv.id),
         kind=conv.kind,
         scope_key=conv.scope_key,
         support_status=conv.support_status,
-        last_seq=conv.last_seq,
+        last_seq=last_seq,
         unread_count=unread,
         created_at=conv.created_at,
-        updated_at=conv.updated_at,
+        updated_at=updated_at,
         # Every conversation ships the address of its own live path. A client
         # never has to construct one, and a client that ignores it is visibly
         # ignoring a field rather than quietly falling back to a timer.
@@ -492,7 +509,7 @@ def conversation_to_dto(
         subject=subject_to_dto(conv, subject_resolution),
         membership=conv.membership,
         title=conv.title,
-        last_message=last_message_to_dto(conv, viewer_participant),
+        last_message=last_message,
         participants=[
             ParticipantResponse(
                 user_id=str(p.user_id),
@@ -508,7 +525,9 @@ def conversation_to_dto(
                 online_until=(presence.get(str(p.user_id)) or {}).get(
                     "online_until"
                 ),
-                left_at=p.left_at,
+                # When it was is not recorded against the cut, so a cut-off
+                # viewer is told of nobody's departure but their own.
+                left_at=p.left_at if cut_seq is None or p is viewer_participant else None,
             )
             for p in conv.participants.all()
         ],
@@ -536,10 +555,12 @@ def conversation_to_dto(
 
 def _scoped(request):
     """All conversations in the request's scope (before participant scoping)."""
-    return get_scope_provider().filter(Conversation.objects.all(), request)
+    return gate.scoped(request)
 
 
 def _get_conversation(request, conversation_id):
+    # Before the queries below are built: they are bounded by the mark.
+    cutoff.lift_quietly(request.user.pk, conversation_id)
     # The last line rides along in the same SELECT here too: a single read
     # already knows its own seq, and annotating costs nothing where the
     # per-row fallback in `last_message_to_dto` would cost a query. Annotated
@@ -572,16 +593,14 @@ def _gate(conv, user):
     policy answers a reader it leaves out with 404, the answer for a room
     that does not exist: the policy keeps the room's existence private too.
     """
-    if services.is_room(conv):
-        try:
-            return services.room_participant(conv, user), None
-        except AccessUnavailable:
-            return None, StapelErrorResponse(503, ERR_503_ACCESS_UNAVAILABLE)
-        except services.NotScopeMember as exc:
-            if exc.restricted:
-                return None, StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-            return None, StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
-    participant = _my_participant(conv, user)
+    try:
+        participant = gate.reader(conv, user, row=_my_participant(conv, user))
+    except AccessUnavailable:
+        return None, StapelErrorResponse(503, ERR_503_ACCESS_UNAVAILABLE)
+    except services.NotScopeMember as exc:
+        if exc.restricted:
+            return None, StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
+        return None, StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
     if participant is None:
         return None, StapelErrorResponse(403, ERR_403_NOT_PARTICIPANT)
     return participant, None
@@ -591,6 +610,25 @@ def _member(conv, user):
     """The caller's participant row where they may read ``conv``, else None
     (:func:`_gate` without the response)."""
     return _gate(conv, user)[0]
+
+
+def _refusal(exc) -> StapelErrorResponse:
+    """A :class:`services.SendRefused` as a response. The workspace boundary has
+    its own key; a block, an authorizer's no and an unknown person share one
+    that names none of them."""
+    if isinstance(exc, services.BoundaryRefused):
+        return StapelErrorResponse(403, ERR_403_WORKSPACE_BOUNDARY)
+    if isinstance(exc, services.KindDisabled):
+        return StapelErrorResponse(403, ERR_403_KIND_DISABLED)
+    return StapelErrorResponse(403, ERR_403_SEND_REFUSED)
+
+
+def _outage(exc) -> StapelErrorResponse:
+    """A question nobody answered, as a retryable 503, never a 403 and never a
+    delivered message."""
+    if isinstance(exc, services.WorkspaceCheckUnavailable):
+        return StapelErrorResponse(503, ERR_503_WORKSPACES_UNAVAILABLE)
+    return StapelErrorResponse(503, ERR_503_BLOCKS_UNAVAILABLE)
 
 
 #: Query-string spellings of "yes". A flag is on when it says so; anything else
@@ -662,6 +700,7 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
     from .notify import direct_message_push_enabled
     from .authorize import max_group_participants
     from .blocks import blocks_enforced
+    from .boundary import rule_applies
     from .presence import viewing_lease_s
     from .subjects import subject_type_names
 
@@ -683,6 +722,8 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
         max_attachments=int(chat_settings.MAX_ATTACHMENTS),
         max_group_participants=max_group_participants(),
         blocks_enforced=blocks_enforced(),
+        workspace_boundary=rule_applies(),
+        disabled_kinds_readable=bool(chat_settings.DISABLED_KINDS_READABLE),
         max_preview_b64_bytes=int(chat_settings.MAX_PREVIEW_B64_BYTES),
         max_body_length=int(chat_settings.MAX_BODY_LENGTH),
         edit_window_s=int(chat_settings.EDIT_WINDOW_S),
@@ -846,6 +887,8 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
         # (`services.left_of`), which is the only listing a left thread is on.
         left_only = _flag(request, "left")
         base = _scoped(request)
+        # Before the queries below are built: they are bounded by the marks.
+        cutoff.lift_quietly(request.user.pk)
         # Rooms of the caller's scope reach the inbox before they were ever
         # opened, and rooms of a scope the caller left drop off it.
         services._join_scope_rooms(
@@ -883,6 +926,9 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
             if left_only
             else self.pagination_class()
         )
+        if paginator.anchor_field == "updated_at":
+            qs, field = services.with_viewer_activity(qs, viewer=request.user)
+            paginator.anchor_field, paginator.ordering = field, f"-{field}"
         page = paginator.paginate_queryset(qs, request)
         # ONE card call per subject type for the whole page. Resolving per
         # conversation would make a fifty-row inbox fifty round trips, which
@@ -987,7 +1033,7 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
             return StapelErrorResponse(
                 400, ERR_400_TOO_MANY_PARTICIPANTS, params={"max": exc.limit}
             )
-        except services.SendRefused:
+        except services.SendRefused as exc:
             # A block stands between these two and there is no thread yet, or
             # the authorizer refuses one of the people named, or one of them
             # does not exist.
@@ -998,12 +1044,12 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
             # it is against. Note this cannot be reached when the thread
             # already exists: that is a read of history, and a block does not
             # take history away.
-            return StapelErrorResponse(403, ERR_403_SEND_REFUSED)
-        except services.BlockCheckUnavailable:
+            return _refusal(exc)
+        except services.BlockCheckUnavailable as exc:
             # 503, never 403 and never a created thread. An outage is not
             # consent: opening the thread anyway would put a blocked party in
             # front of somebody who blocked them because a service blinked.
-            return StapelErrorResponse(503, ERR_503_BLOCKS_UNAVAILABLE)
+            return _outage(exc)
 
         conv = (
             Conversation.objects.prefetch_related("participants")
@@ -1256,9 +1302,9 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
         # the one rule (`services.visible_messages`) the single-message read
         # and the socket's replay go through too, so a message that is off
         # this person's thread cannot come back through another door.
+        bounds = services.history_bounds(participant, conv)
         qs = services.visible_messages(
-            Message.objects.filter(conversation=conv),
-            cleared_at=participant.cleared_at,
+            Message.objects.filter(conversation=conv), **bounds
         ).select_related("sender", "reply_to")
         paginator = self.pagination_class()
         page = paginator.paginate_queryset(qs, request)
@@ -1271,7 +1317,7 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
             response_cls(
                 message_to_dto(
                     m, resolved[str(m.pk)], viewer=request.user, moderator=moderator,
-                    cleared_at=participant.cleared_at,
+                    **bounds,
                 )
             ).data
             for m in page
@@ -1330,17 +1376,17 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
             return StapelErrorResponse(403, ERR_403_ROOM_CLOSED)
         except AccessUnavailable:
             return StapelErrorResponse(503, ERR_503_ACCESS_UNAVAILABLE)
-        except services.SendRefused:
+        except services.SendRefused as exc:
             # 403 with a key that names no block. The blocked party is told
             # the message did not send, and nothing else — not who blocked
             # whom, not that a block exists. Anything more turns a quiet
             # boundary into a notification.
-            return StapelErrorResponse(403, ERR_403_SEND_REFUSED)
-        except services.BlockCheckUnavailable:
+            return _refusal(exc)
+        except services.BlockCheckUnavailable as exc:
             # 503, never 403 and never a delivered message. An outage is not
             # consent, and a 403 here would tell a sender they are blocked
             # when in fact the block store is down.
-            return StapelErrorResponse(503, ERR_503_BLOCKS_UNAVAILABLE)
+            return _outage(exc)
         except UnknownAttachmentType:
             return StapelErrorResponse(400, ERR_400_UNKNOWN_ATTACHMENT_TYPE)
         except InvalidAttachment:
@@ -1404,7 +1450,7 @@ class MessageDetailView(SerializerSeamMixin, APIView):
         msg = (
             services.visible_messages(
                 Message.objects.filter(pk=message_id, conversation=conv),
-                cleared_at=participant.cleared_at,
+                **services.history_bounds(participant, conv),
             )
             .select_related("conversation", "reply_to")
             .first()
@@ -1428,7 +1474,7 @@ class MessageDetailView(SerializerSeamMixin, APIView):
             response_cls(
                 message_to_dto(
                     msg, viewer=request.user, moderator=moderator,
-                    cleared_at=participant.cleared_at,
+                    **services.history_bounds(participant, msg.conversation),
                 )
             )
         )
@@ -1462,10 +1508,10 @@ class MessageDetailView(SerializerSeamMixin, APIView):
             return StapelErrorResponse(400, ERR_400_MESSAGE_DELETED)
         except services.NotEditable:
             return StapelErrorResponse(400, ERR_400_NOT_EDITABLE)
-        except services.SendRefused:
-            return StapelErrorResponse(403, ERR_403_SEND_REFUSED)
-        except services.BlockCheckUnavailable:
-            return StapelErrorResponse(503, ERR_503_BLOCKS_UNAVAILABLE)
+        except services.SendRefused as exc:
+            return _refusal(exc)
+        except services.BlockCheckUnavailable as exc:
+            return _outage(exc)
         response_cls = self.get_response_serializer_class()
         return StapelResponse(
             response_cls(
@@ -1484,6 +1530,10 @@ class MessageDetailView(SerializerSeamMixin, APIView):
             msg = services.delete_message(message=msg, actor=request.user)
         except services.NotAuthor:
             return StapelErrorResponse(403, ERR_403_NOT_AUTHOR)
+        except services.SendRefused as exc:
+            return _refusal(exc)
+        except services.BlockCheckUnavailable as exc:
+            return _outage(exc)
         except services.RoomClosed:
             return StapelErrorResponse(403, ERR_403_ROOM_CLOSED)
         response_cls = self.get_response_serializer_class()
@@ -1500,12 +1550,17 @@ class _ModerationView(SerializerSeamMixin, APIView):
         conv = _get_conversation(request, conversation_id)
         if conv is None:
             return None, StapelErrorResponse(404, ERR_404_CONVERSATION_NOT_FOUND)
-        _participant, denied = _gate(conv, request.user)
+        participant, denied = _gate(conv, request.user)
         if denied is not None:
             return None, denied
         if not services.can_moderate(request.user, conv.scope_key):
             return None, StapelErrorResponse(403, ERR_403_NOT_MODERATOR)
-        msg = Message.objects.filter(pk=message_id, conversation=conv).first()
+        # A message the moderator cleared from their own history is still
+        # moderated; one from after they were cut off does not exist for them.
+        msg = services.visible_messages(
+            Message.objects.filter(pk=message_id, conversation=conv),
+            cleared_at=None, cut_seq=cutoff.cut_of(participant, conv),
+        ).first()
         if msg is None:
             return None, StapelErrorResponse(404, ERR_404_MESSAGE_NOT_FOUND)
         return msg, None
@@ -1537,9 +1592,14 @@ class HideMessageView(_ModerationView):
             return err
         ser = HideMessageRequestSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
-        msg = services.hide_message(
-            message=msg, actor=request.user, reason=ser.validated_data.reason or ""
-        )
+        try:
+            msg = services.hide_message(
+                message=msg, actor=request.user, reason=ser.validated_data.reason or ""
+            )
+        except services.SendRefused as exc:
+            return _refusal(exc)
+        except services.BlockCheckUnavailable as exc:
+            return _outage(exc)
         return self._answer(request, msg)
 
 
@@ -1552,7 +1612,12 @@ class UnhideMessageView(_ModerationView):
         msg, err = self._load(request, conversation_id, message_id)
         if err is not None:
             return err
-        msg = services.unhide_message(message=msg, actor=request.user)
+        try:
+            msg = services.unhide_message(message=msg, actor=request.user)
+        except services.SendRefused as exc:
+            return _refusal(exc)
+        except services.BlockCheckUnavailable as exc:
+            return _outage(exc)
         return self._answer(request, msg)
 
 
@@ -1654,6 +1719,7 @@ class MessageAttachmentView(SerializerSeamMixin, APIView):
         # Looked up by id alone: a browser opens this link from <img>/<audio>/
         # <a>, which sends the session but never the active-scope header, so
         # the request's scope is not the conversation's. `_gate` is the access.
+        cutoff.lift_quietly(request.user.pk, conversation_id)
         conv = (
             Conversation.objects.prefetch_related("participants")
             .filter(id=conversation_id)
@@ -1677,20 +1743,17 @@ class MessageAttachmentView(SerializerSeamMixin, APIView):
         if denied is not None:
             return denied if in_scope() else not_found
         if not services.is_room(conv) and not in_scope():
-            # An explicit thread's row outlives the scope: one found outside
-            # the request's scope opens only while the caller still belongs
-            # to the conversation's scope.
+            # An explicit thread's row outlives the scope: the socket's
+            # question for a request that names none.
             try:
-                member = get_scope_provider().is_scope_member(
-                    request.user, conv.scope_key
-                )
+                member = gate.in_scope(conv, request)
             except APIException:
                 member = False
             if not member:
                 return not_found
         msg = services.visible_messages(
             Message.objects.filter(pk=message_id, conversation=conv),
-            cleared_at=participant.cleared_at,
+            **services.history_bounds(participant, conv),
         ).first()
         if msg is None:
             return StapelErrorResponse(404, ERR_404_MESSAGE_NOT_FOUND)

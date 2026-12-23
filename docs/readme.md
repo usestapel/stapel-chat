@@ -99,6 +99,8 @@ pip install 'stapel-chat[realtime]'
 | Key | Default | Meaning |
 |---|---|---|
 | `CHAT_KINDS` | `["direct","group","support"]` | Enabled thread kinds |
+| `WORKSPACE_BOUNDARY` | `"auto"` | People meet only within a shared workspace, where the project has workspaces |
+| `SUPPORT_WORKSPACE_ID` | `""` | The workspace whose members operate support |
 | `ATTACHMENTS` | `True` | Allow attachments on messages |
 | `MAX_BODY_LENGTH` | `4000` | Hard cap on a text body |
 | `ATTACHMENT_TYPES` | `{}` | Open registry, merged over `image/gif/video/audio/file` — the same names stapel-cdn uses |

@@ -37,6 +37,12 @@ def main(argv=None):
     #   MAX_GROUP_PARTICIPANTS (int) — people one request may put into a group
     #   DIRECT_MESSAGE_AUTHORIZER (dotted path) — who may write to whom;
     #                                 also an extension seam
+    #   DISABLED_KINDS_READABLE (bool) — whether threads of a kind that is off
+    #                                 stay readable
+    #   WORKSPACE_BOUNDARY    (enum) — whether the default rule asks for a
+    #                                 shared active workspace
+    #   WORKSPACE_TIMEOUT_S   (int)  — how long that question may take
+    #   SUPPORT_WORKSPACE_ID  (str)  — whose active members operate support
     #
     # There is deliberately NO realtime axis: the socket is the path, and a
     # deployment that cannot serve one fails manage.py check rather than
@@ -63,6 +69,10 @@ def main(argv=None):
         "DIRECT_MESSAGE_PUSH",
         "VIEWING_LEASE_S",
         "DIRECT_MESSAGE_AUTHORIZER",
+        "DISABLED_KINDS_READABLE",
+        "WORKSPACE_BOUNDARY",
+        "WORKSPACE_TIMEOUT_S",
+        "SUPPORT_WORKSPACE_ID",
     }
     return run_capabilities_cli(
         argv,
@@ -93,6 +103,10 @@ def main(argv=None):
                 "DIRECT_MESSAGE_PUSH": "chat.notifications",
                 "VIEWING_LEASE_S": "chat.notifications",
                 "DIRECT_MESSAGE_AUTHORIZER": "chat.direct",
+                "DISABLED_KINDS_READABLE": "chat.kinds",
+                "WORKSPACE_BOUNDARY": "chat.direct",
+                "WORKSPACE_TIMEOUT_S": "chat.direct",
+                "SUPPORT_WORKSPACE_ID": "chat.support",
             }
         ),
         prog="stapel-chat-capabilities",

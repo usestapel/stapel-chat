@@ -110,7 +110,7 @@ def settings_kwargs(
         # concurrency tests are also the migrations' PostgreSQL run.
         MIGRATION_MODULES=(
             {} if _databases()["default"]["ENGINE"].endswith("postgresql")
-            else {"users": None, "chat": None}
+            else {"users": None, "chat": None, "workspaces": None}
         ),
     )
     if rest_framework is not None:

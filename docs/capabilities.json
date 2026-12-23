@@ -15,11 +15,26 @@
       "gates": {
         "operations": [],
         "co_gates": [],
-        "behavior": "A create/operate request for a kind not in CHAT_KINDS is rejected (400); the support queue/assign/resolve/reopen endpoints answer 400 when \"support\" is not enabled."
+        "behavior": "A create/operate request for a kind not in CHAT_KINDS is rejected (400); the support queue/assign/resolve/reopen endpoints answer 400 when \"support\" is not enabled. Rooms that exist are not affected."
       },
       "curated": {
         "summary": "The enabled subset of direct (1:1), group and support threads. Drop \"support\" to run a pure peer-to-peer chat with no operator queue or assignment; drop \"group\" to allow only 1:1 direct threads. Creating (or, for support, operating on) a kind that is not enabled is refused. Values: any non-empty subset of direct, group, support.",
         "business_label": "Which conversation types are offered"
+      }
+    },
+    {
+      "key": "DISABLED_KINDS_READABLE",
+      "kind": "bool",
+      "default": true,
+      "group": "chat.kinds",
+      "gates": {
+        "operations": [],
+        "co_gates": [],
+        "behavior": "Off: not listed, 404, and the socket is refused."
+      },
+      "curated": {
+        "summary": "Whether read-only threads of a kind missing from CHAT_KINDS are still listed and read.",
+        "business_label": "Whether threads of a disabled kind stay readable"
       }
     },
     {
@@ -33,7 +48,7 @@
         "behavior": "off: a message with a non-empty attachments list is rejected (400); on: attachment keys are accepted and stored on the message."
       },
       "curated": {
-        "summary": "When on, a message may carry attachments — an opaque CDN key plus the render metadata a bubble needs to paint immediately (the bytes live in the host's CDN; the module stores only the descriptor). When off, any message with an attachment is rejected. Text is always allowed.",
+        "summary": "When on, a message may carry attachments — an opaque CDN key plus the render metadata a bubble needs to paint immediately (the bytes live in the host's CDN; the module stores only the descriptor). When off, any message with an attachment is rejected.",
         "business_label": "Allow message attachments"
       }
     },
@@ -205,7 +220,7 @@
     {
       "key": "DIRECT_MESSAGE_AUTHORIZER",
       "kind": "enum",
-      "default": "stapel_chat.authorize.allow_any",
+      "default": "stapel_chat.authorize.shared_workspace",
       "group": "chat.direct",
       "gates": {
         "operations": [],
@@ -213,8 +228,53 @@
         "behavior": "A dotted path to a plain function (initiator, target_id, context) -> bool. Only True allows; the refusal is the one a block gives, and an unknown user gives it too."
       },
       "curated": {
-        "summary": "Who may open a direct thread with whom, write into one, or add whom to a group. Everybody by default.",
+        "summary": "Who may open a direct thread with whom, write into one, or add whom to a group. Default: people who share an active workspace, or everybody without workspaces.",
         "business_label": "Who may write to whom"
+      }
+    },
+    {
+      "key": "WORKSPACE_BOUNDARY",
+      "kind": "enum",
+      "default": "auto",
+      "group": "chat.direct",
+      "gates": {
+        "operations": [],
+        "co_gates": [],
+        "behavior": "Over a bus auto cannot tell and stays off (W014): set required. No answer is a 503. A group goes on without a participant who left its owner's workspaces."
+      },
+      "curated": {
+        "summary": "auto: a shared active workspace is asked for where the project has workspaces. required: always. off: never.",
+        "business_label": "Whether people meet across workspaces"
+      }
+    },
+    {
+      "key": "WORKSPACE_TIMEOUT_S",
+      "kind": "enum",
+      "default": 2.0,
+      "group": "chat.direct",
+      "gates": {
+        "operations": [],
+        "co_gates": [],
+        "behavior": "Running out is a 503, never a yes."
+      },
+      "curated": {
+        "summary": "Seconds one workspace question may take.",
+        "business_label": "How long to wait for a membership answer"
+      }
+    },
+    {
+      "key": "SUPPORT_WORKSPACE_ID",
+      "kind": "enum",
+      "default": "",
+      "group": "chat.support",
+      "gates": {
+        "operations": [],
+        "co_gates": [],
+        "behavior": "Customers are never checked. Unset while the boundary is on: nobody claims."
+      },
+      "curated": {
+        "summary": "The workspace whose active members read the support queue and claim threads.",
+        "business_label": "Whose members are the support team"
       }
     },
     {
@@ -385,6 +445,12 @@
       "intent": "First-come claim of a support thread under a row lock: refuses a second operator, stays idempotent for the same one, adds the participant, emits the event and posts the system line. Two operators pressing \"take\" in the same second is the race this exists for."
     },
     {
+      "name": "bounds_of",
+      "kind": "factory",
+      "path": "stapel_chat.services.bounds_of",
+      "intent": "history_bounds for a caller that holds only ids."
+    },
+    {
       "name": "can_moderate",
       "kind": "predicate",
       "path": "stapel_chat.services.can_moderate",
@@ -503,6 +569,12 @@
       "kind": "factory",
       "path": "stapel_chat.services.hide_message",
       "intent": "Hide a message keeping its content: tombstone shape everywhere shared, whole for its author and moderators."
+    },
+    {
+      "name": "history_bounds",
+      "kind": "factory",
+      "path": "stapel_chat.services.history_bounds",
+      "intent": "A participant's bounds, as visible_messages keyword arguments."
     },
     {
       "name": "inbox_of",
@@ -628,7 +700,7 @@
       "name": "post_system_message",
       "kind": "gate_function",
       "path": "stapel_chat.services.post_system_message",
-      "intent": "Append ONE system line to a conversation on behalf of no user — sender null, kind system, block rules not consulted (there is no sender for a block to be about). Reach for it whenever a sibling service has to record in a thread that something happened outside chat: a call ended, a booking was confirmed, an order shipped. Not `post_message` with sender=None: the narrowness is the safety — nothing routed through this — or through the `chat.post_system_message` Function over it — can say something AS a person, in a product where the thread is the record of a deal. The body is a marker key the reader renders (`chat.support.assigned`, `video.call.ended:188`), never a rendered sentence: the reader's locale is not the writer's.",
+      "intent": "Append ONE system line to a conversation on behalf of no user — sender null, kind system. Reach for it whenever a sibling service has to record in a thread that something happened outside chat: a call ended, an order shipped. Not `post_message` with sender=None: nothing routed through this, or through the `chat.post_system_message` Function over it, can say something AS a person. The body is a marker key the reader renders (`video.call.ended:188`), never a sentence: the reader's locale is not the writer's.",
       "instead_of": [
         "stapel_chat.services.post_message"
       ]
@@ -766,19 +838,31 @@
       ]
     },
     {
+      "name": "with_viewer_activity",
+      "kind": "factory",
+      "path": "stapel_chat.services.with_viewer_activity",
+      "intent": "Order a viewer's list by what they still read."
+    },
+    {
       "name": "with_viewer_cleared_at",
       "kind": "factory",
       "path": "stapel_chat.services.with_viewer_cleared_at",
-      "intent": "Annotate viewer_cleared_at — never null, floored to an instant no message predates — on a conversation queryset, once per page for the unread count and the last-line projection to point their own subqueries at. Re-annotating is a no-op, so neither caller has to know whether the other asked.",
+      "intent": "Annotate viewer_cleared_at (never null) on a conversation queryset, once per page, for the unread count and the last line. Re-annotating is a no-op.",
       "instead_of": [
         "stapel_chat.models.Conversation.objects.annotate"
       ]
     },
     {
+      "name": "with_viewer_cut_seq",
+      "kind": "factory",
+      "path": "stapel_chat.services.with_viewer_cut_seq",
+      "intent": "Annotate where the viewer was cut off, once per page."
+    },
+    {
       "name": "with_viewer_unread",
       "kind": "factory",
       "path": "stapel_chat.services.with_viewer_unread",
-      "intent": "Annotate the caller's unread count onto a whole PAGE of conversations — the read marker, then a count over it, two subqueries however many rows. Any list that draws a badge wants this; unread_count per row is one query per conversation.",
+      "intent": "Annotate the caller's unread count onto a whole PAGE of conversations in two subqueries. Any list that draws a badge wants this; unread_count per row is one query per conversation.",
       "instead_of": [
         "stapel_chat.services.unread_count"
       ]

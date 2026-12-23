@@ -6,11 +6,15 @@ def _optional_test_apps() -> tuple:
 
     # stapel-cdn too, so the attachment seam (tests/test_cdn_seam.py) runs
     # against the real describe, signer and signed-media route.
-    return tuple(
+    found = [
         app
         for app in ("stapel_moderation", "stapel_cdn", "stapel_profiles")
         if find_spec(app)
-    )
+    ]
+    if find_spec("stapel_workspaces"):
+        # Its migrations depend on core's event store.
+        found += ["stapel_core.django.eventstore", "stapel_workspaces"]
+    return tuple(found)
 
 
 def pytest_configure(config):
@@ -127,6 +131,40 @@ def _no_block_provider():
     function_registry._providers.pop(name, None)
     if saved is not None:
         function_registry._providers[name] = saved
+
+
+@pytest.fixture(autouse=True)
+def _workspaces_app():
+    """Every test starts in a project without stapel-workspaces, although the
+    harness installs it: its app config and its Functions are taken out, its
+    tables stay. ``workspaces`` puts both back."""
+    from django.apps import apps
+    from stapel_core.comm import function_registry
+
+    config = apps.app_configs.pop("workspaces", None)
+    functions = {
+        name: function_registry._providers.pop(name)
+        for name in list(function_registry._providers)
+        if name.startswith("workspaces.")
+    }
+
+    def install():
+        if config is not None:
+            apps.app_configs["workspaces"] = config
+        function_registry._providers.update(functions)
+
+    yield install
+    for name in list(function_registry._providers):
+        if name.startswith("workspaces."):
+            del function_registry._providers[name]
+    install()
+
+
+@pytest.fixture
+def workspaces(_workspaces_app):
+    """A project with the real stapel-workspaces installed."""
+    pytest.importorskip("stapel_workspaces")
+    _workspaces_app()
 
 
 @pytest.fixture

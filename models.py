@@ -234,6 +234,19 @@ class Conversation(models.Model):
     hidden_at = models.DateTimeField(null=True, blank=True, default=None)
     pinned = models.BooleanField(default=False)
 
+    # Who created an explicit group. With the workspace boundary on, a
+    # participant belongs while they share an active workspace with the owner
+    # (stapel_chat.cutoff). Null on a group = derived when it is needed
+    # (cutoff.derive_owner). Means nothing while the boundary is off, and
+    # nothing on another kind.
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="owned_conversations",
+    )
+
     # High-water mark of Message.seq in this thread (see class docstring).
     last_seq = models.PositiveBigIntegerField(default=0)
 
@@ -355,6 +368,11 @@ class ConversationParticipant(models.Model):
     # its own, for the reason `left_at` has none — every read of it is already
     # narrowed to one user's participations by `chat_participant_user`.
     cleared_at = models.DateTimeField(null=True, blank=True, default=None)
+    # Null = served everything. Otherwise the journal position this participant
+    # was last served up to when they fell outside the workspace boundary: a
+    # ceiling on Message.rev_seq, so neither a later message nor a later change
+    # to an old one reaches them. Written and lifted by stapel_chat.cutoff.
+    cut_seq = models.PositiveBigIntegerField(null=True, blank=True, default=None)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

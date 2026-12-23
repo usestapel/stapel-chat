@@ -1,5 +1,84 @@
 # Changelog
 
+## [Unreleased]
+
+Where a project has workspaces, people meet in a chat only when they share one,
+and both transports ask the same questions. Migration 0014: two nullable columns.
+
+### Upgrade
+
+- **A fleet that reaches stapel-workspaces over a bus is NOT covered until it
+  sets `WORKSPACE_BOUNDARY=required`.** `auto` (the default) turns the rule on
+  where the package is installed in the process or routed over http; over `nats`
+  or a custom transport it cannot tell, stays off and warns
+  (`stapel_chat.W014`). A fleet without workspaces sets `off`.
+- **The default `DIRECT_MESSAGE_AUTHORIZER` asks for a shared active
+  workspace** wherever the boundary is on: opening or writing a direct thread
+  and creating a group answer 403 `error.403.chat_workspace_boundary` without
+  one, and 503 `error.503.chat_workspaces_unavailable` when nobody can say. An
+  authorizer of your own decides as before. For the open rule set
+  `stapel_chat.authorize.allow_any` or `WORKSPACE_BOUNDARY=off`
+  (`stapel_chat.W015`). Needs stapel-workspaces >= 0.42.0. Projects without
+  workspaces see no change.
+- **A project with workspaces that uses support must set
+  `SUPPORT_WORKSPACE_ID`**, or its threads stay unclaimed (`stapel_chat.W016`).
+  Customers write either way. A `SCOPE_PROVIDER` with its own `can_operate` is
+  not affected.
+- **Threads that already cross workspaces** stay readable and are not deleted.
+  Nobody writes into such a direct thread; in a group, a participant who shares
+  no workspace with its owner keeps the history up to that moment and the rest
+  go on. `manage.py chat_audit_workspace_boundary [--verbose]` counts them.
+- **Run the audit before the rule is on.** Upgrade with
+  `WORKSPACE_BOUNDARY=off`, migrate, run
+  `manage.py chat_audit_workspace_boundary --verbose`, then remove `off`. A
+  group made before this version has no stored owner; the rule anchors it on its
+  earliest participant still present. "Groups without a derivable owner" are
+  read-only under the rule. With the boundary off nothing changes for a group.
+- **`CHAT_KINDS` applies to threads that exist.** An explicit thread of a
+  dropped kind is read-only: 403 `error.403.chat_kind_disabled`, socket
+  `kind_disabled`. `DISABLED_KINDS_READABLE=False` hides its history too. Rooms
+  are exempt: a host that removed kinds to switch rooms off stops registering
+  their subject types instead, and closes or hides the rooms that exist (without
+  its type a room has no access policy).
+- **The conversation socket asks `SCOPE_PROVIDER.filter`**, with the handshake
+  as the request, on connect and before every write. A provider that reads its
+  scope from a header browsers cannot send there must implement
+  `is_scope_member`, or its sockets are refused.
+- **Push links.** The default stays `/chat/<conversation>?message=<id>`. Where
+  the project declares `SUBJECT_TYPES`, set `PUSH_URL_BUILDER` to open the
+  subject's own screen (`stapel_chat.W017`).
+
+### Added
+
+- `WORKSPACE_BOUNDARY`, `WORKSPACE_TIMEOUT_S`, `SUPPORT_WORKSPACE_ID`,
+  `DISABLED_KINDS_READABLE`; capabilities `workspace_boundary` and
+  `disabled_kinds_readable`. MODULE.md §9b.
+- `Conversation.owner`, and a cut-off position on the participant row that
+  bounds every read of a participant outside the owner's workspaces. Kick reason
+  `workspace_boundary`.
+- A mention or reply in a room notifies only people who share a workspace with
+  the author; presence is told only to them.
+- System checks `E027`–`E029` and `W014`–`W017`.
+- `chat_audit_workspace_boundary`, read-only: threads the rule separates and
+  threads of disabled kinds.
+
+### Changed
+
+- `chat.conversation_participants` leaves out participants a group no longer
+  reaches, and fails instead of answering a short list when nobody can say.
+- Deleting a message can answer 403 or 503, as sending does.
+
+### Known limits
+
+- No route transfers a group to another owner or removes a participant.
+- Blocks still apply to direct threads only.
+- Whoever is cut off from a group cannot delete their own messages there. Export
+  and erasure of their data are unaffected.
+- Typing and receipts reuse a membership answer for 5 seconds.
+- An unknown user id answers with the workspace-boundary code.
+- A host whose scope travels in a header closes a kind on the socket with
+  `CHAT_KINDS`, not with its `filter`.
+
 ## [0.19.1] — 2026-12-23
 
 0.19.0 was tagged but never published: the publish workflow lacked a system

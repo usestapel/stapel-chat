@@ -26,7 +26,10 @@ CTO-facing config axes (capability-config.md §16):
   (``direct`` / ``group`` / ``support``). Drop ``support`` to run a pure
   peer-to-peer chat with no operator queue; drop ``group`` to allow only 1:1
   direct threads. Creating (or, for support, operating on) a kind that is not
-  enabled is refused. The default enables all three.
+  enabled is refused, and explicit threads of that kind that exist are
+  read-only on every transport. The default enables all three.
+- ``DISABLED_KINDS_READABLE`` — whether those threads stay readable. Off = they
+  are not listed, not found and not subscribed to.
 - ``ATTACHMENTS`` — whether messages may carry attachment keys at all. When
   off, a message with a non-empty ``attachments`` list is rejected; the module
   never stores files itself, only opaque keys that point at the host's CDN.
@@ -54,7 +57,11 @@ CTO-facing config axes (capability-config.md §16):
 - ``VIEWING_LEASE_S`` — how long a client's "this thread is on screen" signal
   holds that notification back.
 - ``DIRECT_MESSAGE_AUTHORIZER`` — who may open a direct thread with whom, write
-  into one, and put whom into a group (``authorize.py``). Everybody, by default.
+  into one, and put whom into a group (``authorize.py``). By default people who
+  share an active workspace, and everybody where there are no workspaces.
+- ``WORKSPACE_BOUNDARY`` / ``WORKSPACE_TIMEOUT_S`` — whether that default rule
+  is on, and how long one membership question may take (``boundary.py``).
+- ``SUPPORT_WORKSPACE_ID`` — the workspace whose active members operate support.
 - ``MAX_GROUP_PARTICIPANTS`` — how many people one request may put into a group.
 - ``PUSH_URL_BUILDER`` — what route a chat notification opens.
 - ``SUBJECT_TYPES`` — the OPEN subject-type registry (``subjects.py``), EMPTY
@@ -86,8 +93,13 @@ DEFAULTS = {
     # Which conversation kinds are offered. A "list" axis: the enabled subset
     # of {direct, group, support}. Removing "support" turns off the whole
     # operator queue/assignment surface; removing "group" leaves only 1:1
-    # direct threads. An unknown kind in the request is refused.
+    # direct threads. An unknown kind in the request is refused. An explicit
+    # thread of a kind that is not here takes no writes; rooms
+    # (membership=scope) belong to the scope provider and are not affected.
     "CHAT_KINDS": ["direct", "group", "support"],
+    # Whether the history of threads of a disabled kind stays readable (a
+    # "bool" axis). False = 404 over REST, refused on the socket.
+    "DISABLED_KINDS_READABLE": True,
     # Whether messages may carry attachment keys. A "bool" behavior axis: when
     # False, any message with a non-empty attachments list is rejected. Files
     # live in the host's CDN/storage; the module persists only opaque keys.
@@ -162,8 +174,25 @@ DEFAULTS = {
     # Dotted path to ``f(initiator, target_id, context) -> bool``
     # (authorize.py): may this person open a direct thread with that one, write
     # into it, or put them into a group. A plain function; anything but True
-    # refuses.
-    "DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.authorize.allow_any",
+    # refuses. The default asks for a shared active workspace while
+    # WORKSPACE_BOUNDARY is on; "stapel_chat.authorize.allow_any" is the open
+    # rule.
+    "DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.authorize.shared_workspace",
+    # Whether the default rule is on (boundary.py).
+    #   "auto"     — on where stapel-workspaces is installed in this process or
+    #                routed over http. Over a bus nothing here can tell: the
+    #                rule is then OFF and stapel_chat.W014 asks for a choice.
+    #   "required" — on. A deployment that cannot ask is stapel_chat.E028, and
+    #                503 at every door.
+    #   "off"      — off: people meet across workspaces (stapel_chat.W015).
+    "WORKSPACE_BOUNDARY": "auto",
+    # Seconds one membership question may take, all its calls together. Running
+    # out is an outage: 503, never a yes.
+    "WORKSPACE_TIMEOUT_S": 2.0,
+    # The workspace whose active members read the support queue, claim threads
+    # and operate them (the shipped SCOPE_PROVIDER only). Customers are never
+    # checked. "" while the boundary is on = nobody operates (W016).
+    "SUPPORT_WORKSPACE_ID": "",
     # People one request may put into a group, the creator aside (an "int"
     # axis). Counted after repeats are folded and before anybody is looked up
     # or asked about. Not an integer >= 1 is E025, and this default applies.

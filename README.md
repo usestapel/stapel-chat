@@ -27,10 +27,10 @@ pip install stapel-chat
 | Version | `0.19.1` |
 | Python | `>=3.11` (3.11, 3.12, 3.13, 3.14) |
 | HTTP operations | 23 |
-| Config axes | 20 |
-| Usage surface | 55 |
+| Config axes | 24 |
+| Usage surface | 59 |
 | Extension points | 11 |
-| Error codes | 81 |
+| Error codes | 84 |
 | Fleet dependencies | [`stapel-auth`](https://github.com/usestapel/stapel-auth) (optional) · [`stapel-cdn`](https://github.com/usestapel/stapel-cdn) (optional) · [`stapel-core`](https://github.com/usestapel/stapel-core) · [`stapel-realtime`](https://github.com/usestapel/stapel-realtime) |
 
 ## Documentation
@@ -138,6 +138,8 @@ pip install 'stapel-chat[realtime]'
 | Key | Default | Meaning |
 |---|---|---|
 | `CHAT_KINDS` | `["direct","group","support"]` | Enabled thread kinds |
+| `WORKSPACE_BOUNDARY` | `"auto"` | People meet only within a shared workspace, where the project has workspaces |
+| `SUPPORT_WORKSPACE_ID` | `""` | The workspace whose members operate support |
 | `ATTACHMENTS` | `True` | Allow attachments on messages |
 | `MAX_BODY_LENGTH` | `4000` | Hard cap on a text body |
 | `ATTACHMENT_TYPES` | `{}` | Open registry, merged over `image/gif/video/audio/file` — the same names stapel-cdn uses |

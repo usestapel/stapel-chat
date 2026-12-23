@@ -34,11 +34,17 @@ ERR_409_ALREADY_ASSIGNED = "error.409.chat_already_assigned"
 # an error key travels to the client, and the one thing a block must never do
 # is announce itself to the person it is against. It reads the same as any
 # other closed door, and it must stay that way.
+ERR_403_KIND_DISABLED = "error.403.chat_kind_disabled"
 ERR_403_SEND_REFUSED = "error.403.chat_send_refused"
 # The block store is configured and could not be asked. 503, never 403 and
 # never a delivered message: an outage is not consent, and answering 403 would
 # tell a sender they are blocked when in fact a service is down.
 ERR_503_BLOCKS_UNAVAILABLE = "error.503.chat_blocks_unavailable"
+# The two people share no active workspace, or a group's participant shares
+# none with its owner. Names nobody; an id that does not exist answers it too.
+ERR_403_WORKSPACE_BOUNDARY = "error.403.chat_workspace_boundary"
+# Workspace membership could not be asked: 503, retryable, never a yes.
+ERR_503_WORKSPACES_UNAVAILABLE = "error.503.chat_workspaces_unavailable"
 ERR_404_ATTACHMENT_NOT_FOUND = "error.404.chat_attachment_not_found"
 # An attached private object is not the sender's to share (or does not exist —
 # the same key, so the answer never says whether somebody else's file does).
@@ -85,8 +91,11 @@ STAPEL_CHAT_ERRORS = {
     ERR_404_CONVERSATION_NOT_FOUND: "Conversation not found",
     ERR_404_MESSAGE_NOT_FOUND: "Message not found in this conversation",
     ERR_409_ALREADY_ASSIGNED: "This support conversation is already assigned",
+    ERR_403_KIND_DISABLED: "Conversations of this kind are read-only here",
     ERR_403_SEND_REFUSED: "This message could not be sent",
     ERR_503_BLOCKS_UNAVAILABLE: "Messaging is temporarily unavailable, please try again",
+    ERR_403_WORKSPACE_BOUNDARY: "You can only write to people you share a workspace with",
+    ERR_503_WORKSPACES_UNAVAILABLE: "Messaging is temporarily unavailable, please try again",
     ERR_404_ATTACHMENT_NOT_FOUND: "This attachment does not exist or can no longer be opened",
     ERR_403_ATTACHMENT_NOT_OWNED: "Attachment {index} of this message is not yours to share",
     ERR_503_ATTACHMENT_UNAVAILABLE: "This attachment is temporarily unavailable, please try again",
@@ -131,8 +140,11 @@ __all__ = [
     "ERR_404_CONVERSATION_NOT_FOUND",
     "ERR_404_MESSAGE_NOT_FOUND",
     "ERR_409_ALREADY_ASSIGNED",
+    "ERR_403_KIND_DISABLED",
     "ERR_403_SEND_REFUSED",
     "ERR_503_BLOCKS_UNAVAILABLE",
+    "ERR_403_WORKSPACE_BOUNDARY",
+    "ERR_503_WORKSPACES_UNAVAILABLE",
     "ERR_404_ATTACHMENT_NOT_FOUND",
     "ERR_403_ATTACHMENT_NOT_OWNED",
     "ERR_503_ATTACHMENT_UNAVAILABLE",

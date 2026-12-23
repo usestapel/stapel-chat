@@ -2,9 +2,14 @@
 
 A dotted path to a plain function ``(initiator, target_id, context) -> bool``,
 asked before a direct thread is opened, before anything is written into one (a
-message or an edit), and for each person somebody puts into a group. The default, :func:`allow_any`, lets any signed-in user write to any
-other: a marketplace or an internal directory may want that, a deployment
-where a user id is public usually does not.
+message or an edit), and for each person somebody puts into a group.
+
+The default, :func:`shared_workspace`, lets two people meet who share an active
+workspace, and in a project without workspaces any signed-in user write to any
+other (:mod:`stapel_chat.boundary`). While that default rules, it also holds
+where no authorizer is asked: a group's later messages, the notification of a
+mention, presence. :func:`allow_any` is the open rule, named by a host that
+wants it everywhere: a marketplace, one directory over many workspaces.
 
 **Fail-closed.** Only ``True`` itself allows. An authorizer that raises, cannot
 be imported, or answers with anything else (nothing, a string, a coroutine)
@@ -47,16 +52,35 @@ class DirectContext:
 
 
 def allow_any(initiator, target_id: str, context: DirectContext) -> bool:
-    """Everybody may write to everybody (the default)."""
+    """Everybody may write to everybody, across workspaces too."""
     return True
 
 
+def shared_workspace(initiator, target_id: str, context: DirectContext) -> bool:
+    """The two share an active workspace; anybody may where the workspace
+    boundary is off (the default).
+
+    Raises :class:`~stapel_chat.boundary.WorkspaceCheckUnavailable` when
+    membership cannot be asked. A host's own authorizer may call it.
+    """
+    from .boundary import DIRECT_OPEN, DIRECT_WRITE, GROUP_CREATE, boundary_on, outside
+
+    if not boundary_on():
+        return True
+    door = {ACTION_SEND: DIRECT_WRITE, ACTION_ADD: GROUP_CREATE}.get(
+        context.action, DIRECT_OPEN
+    )
+    return not outside(door, initiator.pk, [target_id])
+
+
 def may_reach(initiator, target_id, context: DirectContext) -> bool:
-    """The configured authorizer's answer; ``False`` for every uncertainty.
+    """The configured authorizer's answer; ``False`` for every uncertainty but
+    one: workspace membership nobody could look up is a 503, not a refusal.
 
     ``target_id`` may name nobody: existence is the caller's check, made
     whatever the answer here is.
     """
+    from .boundary import WorkspaceCheckUnavailable
     from .conf import chat_settings
 
     try:
@@ -68,6 +92,8 @@ def may_reach(initiator, target_id, context: DirectContext) -> bool:
         if not isinstance(answer, bool):
             raise TypeError(f"expected a bool, got {type(answer).__name__}")
         return answer
+    except WorkspaceCheckUnavailable:
+        raise
     except Exception:  # noqa: BLE001 — no verdict is not a yes
         logger.warning(
             "stapel_chat: DIRECT_MESSAGE_AUTHORIZER gave no verdict; refusing",
@@ -113,5 +139,6 @@ __all__ = [
     "max_group_participants",
     "may_reach",
     "problem_with",
+    "shared_workspace",
     "valid_cap",
 ]

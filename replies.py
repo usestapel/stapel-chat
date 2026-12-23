@@ -63,13 +63,15 @@ def _thumbnail(original) -> dict | None:
     return None
 
 
-def reply_preview(message, *, cleared_at=None) -> dict | None:
+def reply_preview(message, *, cleared_at=None, cut_seq=None) -> dict | None:
     """The quote ``message`` draws, or ``None``.
 
     ``None`` when ``message`` replies to nothing, when its original is gone
     from the table or (defensively) in another conversation, and when the
     original is at or before ``cleared_at`` — the reader's own mark, which
-    bounds a quote as it bounds the history (:func:`services.visible_messages`).
+    bounds a quote as it bounds the history (:func:`services.visible_messages`)
+    — or changed after ``cut_seq``, where the reader was cut off: the quote
+    would be of the text it has now.
     Whether ``message`` itself may show a quote (it is not a tombstone, not
     hidden from the reader) is the caller's decision.
     """
@@ -79,6 +81,8 @@ def reply_preview(message, *, cleared_at=None) -> dict | None:
     if original is None or original.conversation_id != message.conversation_id:
         return None
     if cleared_at is not None and original.created_at <= cleared_at:
+        return None
+    if cut_seq is not None and original.rev_seq > cut_seq:
         return None
     from . import services
     from .models import ReplyState

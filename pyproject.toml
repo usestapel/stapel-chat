@@ -96,6 +96,10 @@ test = [
     # (tests/test_default_block_provider.py): every other block test answers
     # with a stand-in, which cannot show that the default pair agree.
     "stapel-profiles>=0.24.0,<1.0",
+    # The memberships the shared-workspace rule reads
+    # (tests/test_workspace_boundary.py). 0.42.0: `workspaces.user_workspaces`
+    # and `workspaces.check_memberships`.
+    "stapel-workspaces>=0.42.0,<1.0",
 ]
 
 [tool.setuptools]

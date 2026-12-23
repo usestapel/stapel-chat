@@ -62,6 +62,8 @@ class ChatGDPRProvider(GDPRProvider):
                 conv_id, user_id, reason=services.realtime.KICK_ACCOUNT_DELETED
             )
         ConversationParticipant.objects.filter(user_id=user_id).delete()
+        # The user row may outlive its data; a group they made does not name them.
+        Conversation.objects.filter(owner_id=user_id).update(owner=None)
 
         # A direct thread with fewer than two remaining participants is dead.
         for conv in Conversation.objects.filter(

@@ -131,7 +131,7 @@
     },
     "with_viewer_unread": {
       "kind": "factory",
-      "intent": "Annotate the caller's unread count onto a whole PAGE of conversations — the read marker, then a count over it, two subqueries however many rows. Any list that draws a badge wants this; unread_count per row is one query per conversation.",
+      "intent": "Annotate the caller's unread count onto a whole PAGE of conversations in two subqueries. Any list that draws a badge wants this; unread_count per row is one query per conversation.",
       "instead_of": [
         "stapel_chat.services.unread_count"
       ]
@@ -209,7 +209,7 @@
     },
     "with_viewer_cleared_at": {
       "kind": "factory",
-      "intent": "Annotate viewer_cleared_at — never null, floored to an instant no message predates — on a conversation queryset, once per page for the unread count and the last-line projection to point their own subqueries at. Re-annotating is a no-op, so neither caller has to know whether the other asked.",
+      "intent": "Annotate viewer_cleared_at (never null) on a conversation queryset, once per page, for the unread count and the last line. Re-annotating is a no-op.",
       "instead_of": [
         "stapel_chat.models.Conversation.objects.annotate"
       ]
@@ -325,7 +325,7 @@
     },
     "post_system_message": {
       "kind": "gate_function",
-      "intent": "Append ONE system line to a conversation on behalf of no user — sender null, kind system, block rules not consulted (there is no sender for a block to be about). Reach for it whenever a sibling service has to record in a thread that something happened outside chat: a call ended, a booking was confirmed, an order shipped. Not `post_message` with sender=None: the narrowness is the safety — nothing routed through this — or through the `chat.post_system_message` Function over it — can say something AS a person, in a product where the thread is the record of a deal. The body is a marker key the reader renders (`chat.support.assigned`, `video.call.ended:188`), never a rendered sentence: the reader's locale is not the writer's.",
+      "intent": "Append ONE system line to a conversation on behalf of no user — sender null, kind system. Reach for it whenever a sibling service has to record in a thread that something happened outside chat: a call ended, an order shipped. Not `post_message` with sender=None: nothing routed through this, or through the `chat.post_system_message` Function over it, can say something AS a person. The body is a marker key the reader renders (`video.call.ended:188`), never a sentence: the reader's locale is not the writer's.",
       "instead_of": [
         "stapel_chat.services.post_message"
       ]
@@ -393,17 +393,33 @@
     "refresh_room_access": {
       "kind": "gate_function",
       "intent": "Host-triggered re-check of a subject room's access policy that kicks (access_revoked) every open socket it no longer admits, at once instead of on the next periodic re-authorization."
+    },
+    "history_bounds": {
+      "kind": "factory",
+      "intent": "A participant's bounds, as visible_messages keyword arguments."
+    },
+    "bounds_of": {
+      "kind": "factory",
+      "intent": "history_bounds for a caller that holds only ids."
+    },
+    "with_viewer_activity": {
+      "kind": "factory",
+      "intent": "Order a viewer's list by what they still read."
+    },
+    "with_viewer_cut_seq": {
+      "kind": "factory",
+      "intent": "Annotate where the viewer was cut off, once per page."
     }
   },
   "axes": {
     "CHAT_KINDS": {
       "business_label": "Which conversation types are offered",
       "summary": "The enabled subset of direct (1:1), group and support threads. Drop \"support\" to run a pure peer-to-peer chat with no operator queue or assignment; drop \"group\" to allow only 1:1 direct threads. Creating (or, for support, operating on) a kind that is not enabled is refused. Values: any non-empty subset of direct, group, support.",
-      "behavior": "A create/operate request for a kind not in CHAT_KINDS is rejected (400); the support queue/assign/resolve/reopen endpoints answer 400 when \"support\" is not enabled."
+      "behavior": "A create/operate request for a kind not in CHAT_KINDS is rejected (400); the support queue/assign/resolve/reopen endpoints answer 400 when \"support\" is not enabled. Rooms that exist are not affected."
     },
     "ATTACHMENTS": {
       "business_label": "Allow message attachments",
-      "summary": "When on, a message may carry attachments — an opaque CDN key plus the render metadata a bubble needs to paint immediately (the bytes live in the host's CDN; the module stores only the descriptor). When off, any message with an attachment is rejected. Text is always allowed.",
+      "summary": "When on, a message may carry attachments — an opaque CDN key plus the render metadata a bubble needs to paint immediately (the bytes live in the host's CDN; the module stores only the descriptor). When off, any message with an attachment is rejected.",
       "behavior": "off: a message with a non-empty attachments list is rejected (400); on: attachment keys are accepted and stored on the message."
     },
     "MAX_BODY_LENGTH": {
@@ -488,13 +504,33 @@
     },
     "DIRECT_MESSAGE_AUTHORIZER": {
       "business_label": "Who may write to whom",
-      "summary": "Who may open a direct thread with whom, write into one, or add whom to a group. Everybody by default.",
+      "summary": "Who may open a direct thread with whom, write into one, or add whom to a group. Default: people who share an active workspace, or everybody without workspaces.",
       "behavior": "A dotted path to a plain function (initiator, target_id, context) -> bool. Only True allows; the refusal is the one a block gives, and an unknown user gives it too."
     },
     "MAX_GROUP_PARTICIPANTS": {
       "business_label": "Largest group one request creates",
       "summary": "Other people a group may be created with (50 by default). More is a 400 before anybody is looked up.",
       "behavior": "Repeats and the creator are not counted. Clients read it from capabilities as max_group_participants."
+    },
+    "WORKSPACE_BOUNDARY": {
+      "business_label": "Whether people meet across workspaces",
+      "summary": "auto: a shared active workspace is asked for where the project has workspaces. required: always. off: never.",
+      "behavior": "Over a bus auto cannot tell and stays off (W014): set required. No answer is a 503. A group goes on without a participant who left its owner's workspaces."
+    },
+    "WORKSPACE_TIMEOUT_S": {
+      "business_label": "How long to wait for a membership answer",
+      "summary": "Seconds one workspace question may take.",
+      "behavior": "Running out is a 503, never a yes."
+    },
+    "SUPPORT_WORKSPACE_ID": {
+      "business_label": "Whose members are the support team",
+      "summary": "The workspace whose active members read the support queue and claim threads.",
+      "behavior": "Customers are never checked. Unset while the boundary is on: nobody claims."
+    },
+    "DISABLED_KINDS_READABLE": {
+      "business_label": "Whether threads of a disabled kind stay readable",
+      "summary": "Whether read-only threads of a kind missing from CHAT_KINDS are still listed and read.",
+      "behavior": "Off: not listed, 404, and the socket is refused."
     }
   }
 }

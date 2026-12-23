@@ -240,6 +240,9 @@ def test_group_support_and_system_lines_never_ask(pair, settings):  # noqa: F811
 @pytest.mark.parametrize("config, ids", [
     ({}, []),
     (ON, ["stapel_chat.W009"]),
+    ({**ON, "WORKSPACE_BOUNDARY": "required"}, []),
+    ({**ON, "WORKSPACE_BOUNDARY": "required",
+      "DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.authorize.allow_any"}, ["stapel_chat.W009"]),
     ({**ON, "DIRECT_MESSAGE_AUTHORIZER": f"{__name__}.refuse"}, []),
     ({"DIRECT_MESSAGE_AUTHORIZER": "no.such.thing"}, ["stapel_chat.E023"]),
     ({"DIRECT_MESSAGE_AUTHORIZER": ""}, ["stapel_chat.E023"]),

@@ -2,7 +2,7 @@
 
 Conversations and messaging over WebSocket: direct (1:1, idempotent by participant pair), group and support threads on one model; realtime send/edit/delete with a monotonic per-conversation seq for order and a separate revision sequence for resume, so an edit or a deletion made while a client was offline reaches it on reconnect; deletion is a tombstone the id keeps arriving under, so client caches and offline databases learn what to purge; attachments carry the render metadata a bubble needs on first paint (aspect, byte size, a 16px base64 thumbnail, voice duration and waveform, document mime and extension) behind an OPEN type registry; typing and activity states, read and delivery receipts as ephemeral signals; a live inbox stream so the conversation list does not poll either; anchor-paginated history and lists; leaving a thread, which hides it for the person who left and takes nothing away from anybody else (their messages, the other party's copy and their own history by id all stay), un-hides on the next message written there, and is undoable (the left threads are listed by ?left=true and put back by POST /conversations/{id}/rejoin, which clears the departure and nothing else); and a support layer (queue, first-come assignment, open/pending/resolved with reopen).
 
-Contract: axes 20 · surface 55 · extension points 11 · operations 23 · error codes 81.
+Contract: axes 24 · surface 59 · extension points 11 · operations 23 · error codes 84.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -10,7 +10,7 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
 - ACTIVITY_STATES [enum, default {}] — Which live activity indicators exist
   What one participant can be shown to be doing right now — typing, recording a voice message, sending a video, uploading a file. Also an open list: "choosing a sticker" is a configuration entry, not a release. Each state carries how long it stays on screen without a refresh, so an indicator disappears on its own when someone closes their laptop mid-word.
 - ATTACHMENTS [bool, default true] — Allow message attachments
-  When on, a message may carry attachments — an opaque CDN key plus the render metadata a bubble needs to paint immediately (the bytes live in the host's CDN; the module stores only the descriptor). When off, any message with an attachment is rejected. Text is always allowed.
+  When on, a message may carry attachments — an opaque CDN key plus the render metadata a bubble needs to paint immediately (the bytes live in the host's CDN; the module stores only the descriptor). When off, any message with an attachment is rejected.
 - ATTACHMENT_METADATA [enum, default "cdn"] — Where attachment previews come from
   "cdn" (the default) asks the CDN to describe a message's attachments in one call as it is sent, so thumbnails, aspect ratios, durations and waveforms are computed once by the service that owns the file. "client" trusts what the sender's app supplied and makes no call — faster, and only sound where the sender is trusted.
 - ATTACHMENT_TYPES [enum, default {}] — Which kinds of attachment exist
@@ -23,10 +23,12 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
   Seconds to wait for the block provider before treating the call as failed. Unlike a subject card, a timeout here is never shrugged off.
 - CHAT_KINDS [list, default ["direct", "group", "support"]] — Which conversation types are offered
   The enabled subset of direct (1:1), group and support threads. Drop "support" to run a pure peer-to-peer chat with no operator queue or assignment; drop "group" to allow only 1:1 direct threads. Creating (or, for support, operating on) a kind that is not enabled is refused. Values: any non-empty subset of direct, group, support.
-- DIRECT_MESSAGE_AUTHORIZER [enum, default "stapel_chat.authorize.allow_any"] — Who may write to whom
-  Who may open a direct thread with whom, write into one, or add whom to a group. Everybody by default.
+- DIRECT_MESSAGE_AUTHORIZER [enum, default "stapel_chat.authorize.shared_workspace"] — Who may write to whom
+  Who may open a direct thread with whom, write into one, or add whom to a group. Default: people who share an active workspace, or everybody without workspaces.
 - DIRECT_MESSAGE_PUSH [bool, default false] — Notify on every direct message
   A 1:1 message notifies the other person unless they have the thread on screen. Needs NOTIFICATION_TYPES["direct_message"]. Off by default.
+- DISABLED_KINDS_READABLE [bool, default true] — Whether threads of a disabled kind stay readable
+  Whether read-only threads of a kind missing from CHAT_KINDS are still listed and read.
 - EDIT_WINDOW_S [enum, default 0] — How long a message stays editable
   Seconds after posting during which the author may still correct their own message. Zero — the default — means there is no deadline. Deleting is unaffected: a message can always be taken back, and taking it back leaves a tombstone rather than a hole.
 - LOCATION_ATTACHMENTS [bool, default false] — Allow sharing a location
@@ -45,8 +47,14 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
   Seconds to wait for a subject type's card_function before rendering the conversation without its card. A header is never worth blocking a thread on.
 - SUBJECT_TYPES [enum, default {}] — What conversations can be about
   The subject types this deployment offers, each naming the batched comm Function that renders one into a card. Ships EMPTY: a generic chat has no subject types, and the obvious one ("listing") belongs to whoever owns listings, not to messaging. A marketplace declares {"listing": {"card_function": "classified.subject_cards"}}. Merge over builtins; None removes.
+- SUPPORT_WORKSPACE_ID [enum, default ""] — Whose members are the support team
+  The workspace whose active members read the support queue and claim threads.
 - VIEWING_LEASE_S [enum, default 10] — How long "I am looking at this chat" counts
   Seconds one socket `viewing` frame ("on screen") holds back that person's direct-message notification. 0 = never.
+- WORKSPACE_BOUNDARY [enum, default "auto"] — Whether people meet across workspaces
+  auto: a shared active workspace is asked for where the project has workspaces. required: always. off: never.
+- WORKSPACE_TIMEOUT_S [enum, default 2.0] — How long to wait for a membership answer
+  Seconds one workspace question may take.
 
 ## Usage surface — call these before writing your own
 This is the answer to "does Stapel already have something for X?". `instead of` names the outside symbol this one displaces.
@@ -90,7 +98,7 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   Read one message's live content for an external moderation module — body, attachment KEYS, author, conversation. Fetched when it is looked at, so a card shows the message as it is now; a deleted or erased message raises MessageNotFound instead of answering with the empty body a tombstone leaves, because a blank card looks exactly like a message that said nothing.
 - post_system_message — stapel_chat.services.post_system_message
   instead of: stapel_chat.services.post_message
-  Append ONE system line to a conversation on behalf of no user — sender null, kind system, block rules not consulted (there is no sender for a block to be about). Reach for it whenever a sibling service has to record in a thread that something happened outside chat: a call ended, a booking was confirmed, an order shipped. Not `post_message` with sender=None: the narrowness is the safety — nothing routed through this — or through the `chat.post_system_message` Function over it — can say something AS a person, in a product where the thread is the record of a deal. The body is a marker key the reader renders (`chat.support.assigned`, `video.call.ended:188`), never a rendered sentence: the reader's locale is not the writer's.
+  Append ONE system line to a conversation on behalf of no user — sender null, kind system. Reach for it whenever a sibling service has to record in a thread that something happened outside chat: a call ended, an order shipped. Not `post_message` with sender=None: nothing routed through this, or through the `chat.post_system_message` Function over it, can say something AS a person. The body is a marker key the reader renders (`video.call.ended:188`), never a sentence: the reader's locale is not the writer's.
 - readable_recipients — stapel_chat.services.readable_recipients
   Filter a room's participant ids down to who may still read it (scope members the access policy admits) before an inbox fan-out — a participant row outlives the right that created it. Never raises; unresolvable sends to nobody.
 - refresh_room_access — stapel_chat.services.refresh_room_access
@@ -125,6 +133,8 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 ### factory
 - apply_verdict — stapel_chat.services.apply_verdict
   Act on a moderation verdict about a message: rejected hides, approved/dismissed lift a verdict's hide.
+- bounds_of — stapel_chat.services.bounds_of
+  history_bounds for a caller that holds only ids.
 - cleared_at_of — stapel_chat.services.cleared_at_of
   One person's own cleared mark on one thread, in one query — the per-row read for a caller holding no participant row. A caller that already has the row reads participant.cleared_at off it instead.
 - create_direct — stapel_chat.services.create_direct
@@ -143,6 +153,8 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   The inbox's two filters — a search over the three things a row DRAWS (counterpart name, subject card title, last line) and unread-only — applied before the anchor page is taken. A body icontains instead finds rows by text nobody can see and misses the two fields that are not in this database.
 - hide_message — stapel_chat.services.hide_message
   Hide a message keeping its content: tombstone shape everywhere shared, whole for its author and moderators.
+- history_bounds — stapel_chat.services.history_bounds
+  A participant's bounds, as visible_messages keyword arguments.
 - inbox_of — stapel_chat.services.inbox_of
   instead of: stapel_chat.models.Conversation.objects.filter
   The conversations that belong on one person's list — a party to the thread who has not left it. Any list, badge or count that filters on participants__user alone shows threads the caller left, and split across two filter() calls the ORM joins the participant table twice and matches "is you" against "has not left" on different rows, which is every thread with two people in it.
@@ -186,12 +198,16 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - with_last_message — stapel_chat.services.with_last_message
   instead of: stapel_chat.services.last_message_of
   Annotate the line every inbox row draws — the newest message's seq, kind, author, time and body — onto a whole PAGE, inside the SELECT the list already runs. The alternative a client is driven to is GET /messages?limit=1 per row: fifty requests for a fifty-row inbox.
+- with_viewer_activity — stapel_chat.services.with_viewer_activity
+  Order a viewer's list by what they still read.
 - with_viewer_cleared_at — stapel_chat.services.with_viewer_cleared_at
   instead of: stapel_chat.models.Conversation.objects.annotate
-  Annotate viewer_cleared_at — never null, floored to an instant no message predates — on a conversation queryset, once per page for the unread count and the last-line projection to point their own subqueries at. Re-annotating is a no-op, so neither caller has to know whether the other asked.
+  Annotate viewer_cleared_at (never null) on a conversation queryset, once per page, for the unread count and the last line. Re-annotating is a no-op.
+- with_viewer_cut_seq — stapel_chat.services.with_viewer_cut_seq
+  Annotate where the viewer was cut off, once per page.
 - with_viewer_unread — stapel_chat.services.with_viewer_unread
   instead of: stapel_chat.services.unread_count
-  Annotate the caller's unread count onto a whole PAGE of conversations — the read marker, then a count over it, two subqueries however many rows. Any list that draws a badge wants this; unread_count per row is one query per conversation.
+  Annotate the caller's unread count onto a whole PAGE of conversations in two subqueries. Any list that draws a badge wants this; unread_count per row is one query per conversation.
 
 ## Extension points — what a product replaces, fork-free
 - ACTIVITY_STATES [merge_registry]
@@ -251,7 +267,7 @@ Paths are relative to `/chat/api/v1/`.
 - POST /support/conversations/{conversation_id}/resolve — chat_api_v1_support_conversations_resolve_create
 - GET /support/queue — chat_api_v1_support_queue_list
 
-## Error codes (81) — the StapelError envelope
+## Error codes (84) — the StapelError envelope
 Render `t(code, params)`; branch UX on the remediation. Localized text lives in docs/errors.<lang>.md, not here.
 - error.400.bad_request [400] fix_input
 - error.400.captcha_invalid [400] retry
@@ -296,6 +312,7 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.401.unauthorized [401] reauthenticate
 - error.402.payment_required [402] retry
 - error.403.chat_attachment_not_owned [403] fix_input {index}
+- error.403.chat_kind_disabled [403] retry
 - error.403.chat_message_hidden [403] retry
 - error.403.chat_not_author [403] retry
 - error.403.chat_not_moderator [403] retry
@@ -304,6 +321,7 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.403.chat_room_closed [403] retry
 - error.403.chat_rooms_forbidden [403] retry
 - error.403.chat_send_refused [403] retry
+- error.403.chat_workspace_boundary [403] retry
 - error.403.chat_write_forbidden [403] retry
 - error.403.delegation_scope [403] bug
 - error.403.forbidden [403] retry
@@ -333,4 +351,5 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.503.chat_access_unavailable [503] retry
 - error.503.chat_attachment_unavailable [503] retry
 - error.503.chat_blocks_unavailable [503] retry
+- error.503.chat_workspaces_unavailable [503] retry
 - error.503.mandate_unavailable [503] retry

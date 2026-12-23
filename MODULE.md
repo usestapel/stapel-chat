@@ -165,6 +165,19 @@ principal state (`stapel_core.django.scope`), so a registered account holding
 no mandate in any workspace is not an operator. The customer half is
 deliberately untouched — a person opening a support ticket typically holds no
 mandate at all. A lookup that cannot be answered raises 503, never a 403.
+With `SUPPORT_WORKSPACE_ID` set, or the workspace boundary on (§9b), an
+operator is instead an active member of that workspace.
+
+**`filter` decides on both transports** (`gate.py`). The conversation socket
+passes its handshake (path, headers, cookies, query, the authenticated `user`)
+as the request, on connect, at the periodic re-check and before every write
+frame. A browser cannot send an active-scope header with a socket: where
+`filter` leaves the conversation out and `resolve` does not name the
+conversation's scope, `is_scope_member(user, scope_key)` decides, as it does
+for the attachment link; a support customer needs neither. A provider whose
+scope travels in a header must therefore implement `is_scope_member`, and closes
+a kind with `CHAT_KINDS`: its `filter` cannot be heard without the header. A 5xx
+from the provider closes the socket retryable (1011).
 
 Two room questions (0.13.0), both closed (`False`) on the base class so a
 provider written before rooms admits nobody: `is_scope_member(user,
@@ -206,7 +219,8 @@ environment variable -> default. Read lazily at call time.
 
 | Key | Default | What it customizes | Semantics |
 |---|---|---|---|
-| `CHAT_KINDS` | `["direct","group","support"]` | Enabled conversation kinds | **axis** (list; drop `support` to disable the queue). Narrows the built-in kinds only: a host cannot add one, so the schema `enum` is the whole set |
+| `CHAT_KINDS` | `["direct","group","support"]` | Enabled conversation kinds | **axis** (list; drop `support` to disable the queue). Narrows the built-in kinds only: a host cannot add one, so the schema `enum` is the whole set. Existing explicit threads of a dropped kind are read-only on REST and the socket: 403 `error.403.chat_kind_disabled`, socket `kind_disabled`, no frames, typing, receipts or presence. A system line is stored and not pushed; hiding a message still works. Rooms are exempt: to switch them off, stop registering their subject types, so none is opened, and close or hide those that exist (an unregistered type loses its access policy, so do not only unregister) |
+| `DISABLED_KINDS_READABLE` | `True` | Whether those threads are still listed and read; off = 404, and the socket is refused | **axis** (bool) |
 | `ATTACHMENTS` | `True` | Whether messages may carry attachments | **axis** (bool) |
 | `MAX_BODY_LENGTH` | `4000` | Hard cap on a text body (chars) | **axis** (int) |
 | `ATTACHMENT_TYPES` | `{}` | The attachment-type registry | **merge over builtins** (`None` removes) |
@@ -221,7 +235,10 @@ environment variable -> default. Read lazily at call time.
 | `MODERATION_TARGET_TYPE` | `"chat_message"` | The stapel-moderation target registered for messages (`""` = none) | **axis** (enum) |
 | `DIRECT_MESSAGE_PUSH` | `False` | Whether a direct message notifies the other person (§13) | **axis** (bool) |
 | `VIEWING_LEASE_S` | `10` | Seconds one "on screen" signal holds that notification back; 0 = never (§13) | **axis** (int) |
-| `DIRECT_MESSAGE_AUTHORIZER` | `stapel_chat.authorize.allow_any` | Who may open a direct thread with whom, write into one, and put whom into a group (§9a) | **axis** + replace (dotted path) |
+| `DIRECT_MESSAGE_AUTHORIZER` | `stapel_chat.authorize.shared_workspace` | Who may open a direct thread with whom, write into one, and put whom into a group (§9a) | **axis** + replace (dotted path) |
+| `WORKSPACE_BOUNDARY` | `"auto"` | Whether that default asks for a shared workspace: `auto`, `required`, `off` (§9b) | **axis** (enum) |
+| `WORKSPACE_TIMEOUT_S` | `2.0` | Seconds one membership question may take, all its calls together | **axis** (float) |
+| `SUPPORT_WORKSPACE_ID` | `""` | The workspace whose active members operate support (§9b) | **axis** (uuid) |
 | `PUSH_URL_BUILDER` | `stapel_chat.notify.default_push_url` | The route a chat notification opens (§13); `""` / `None` = no link | replace (dotted path) |
 | `SCOPE_PROVIDER` | `stapel_chat.scope.DefaultScopeProvider` | Scope resolution/filtering | replace (dotted path) |
 
@@ -241,8 +258,10 @@ are in effect here), `max_preview_b64_bytes`, `max_body_length`,
 `edit_window_s`, `activity_states[]` (`{name, ttl_s}`), `subject_types[]`
 (names only), `moderation_target_type` (blank when stapel-moderation is
 absent or the axis is off), `direct_message_push` and `viewing_lease_s` (0
-where the `viewing` frame changes nothing). Server-only axes —
-`SUBJECT_CARD_TIMEOUT_S`, `BLOCK_FUNCTION`, `BLOCK_TIMEOUT_S` and
+where the `viewing` frame changes nothing), `workspace_boundary` (whether the
+shared-workspace rule is in effect, resolved) and `disabled_kinds_readable`.
+Server-only axes — `SUBJECT_CARD_TIMEOUT_S`, `BLOCK_FUNCTION`,
+`BLOCK_TIMEOUT_S`, `WORKSPACE_TIMEOUT_S`, `SUPPORT_WORKSPACE_ID` and
 `DIRECT_MESSAGE_AUTHORIZER` (a dotted path) — are not served; `tests/test_capabilities_endpoint.py`
 fails when a new axis is neither served nor named server-only. Core has no
 shared capabilities view yet; this one is local (a core extraction
@@ -794,8 +813,11 @@ Three rules that do not bend:
 ### 9a. Who may write to whom — `DIRECT_MESSAGE_AUTHORIZER` (`authorize.py`)
 
 A plain function `(initiator, target_id, context) -> bool`, called
-positionally. The default, `allow_any`, lets every signed-in user reach every
-other. `context` is a `DirectContext`: `action`, `scope_key`,
+positionally. The default, `shared_workspace`, asks for a shared active
+workspace where the project has workspaces and lets everybody reach everybody
+where it has none (§9b). `allow_any` is the open rule, for a host that wants it
+by name. A rule of your own may call `shared_workspace` and add to it.
+`context` is a `DirectContext`: `action`, `scope_key`,
 `conversation_id` (only for `"send"`), `subject_type`, `subject_key`.
 
 | `action` | asked | initiator → target |
@@ -807,10 +829,10 @@ other. `context` is a `DirectContext`: `action`, `scope_key`,
 **The rule: it guards every act by which one person reaches another.** A denied
 pair creates no thread, adds nothing to an existing one and causes no notification; an existing thread is still returned and its
 history still read, exactly as under a block. Typing, presence and receipts
-follow blocks only. One refused member refuses the whole group and nothing is
+follow blocks and the shipped rule, not a host's own. One refused member refuses the whole group and nothing is
 created. Creating the group is the only way this module puts one user into a conversation at
 another's word. Writing into a group, rooms (their membership is the scope's),
-support and system lines never ask.
+support and system lines never ask the authorizer.
 
 Blocks apply to direct threads only; group conversations do not consult them.
 
@@ -832,13 +854,86 @@ an instance) refuses. The refusal is `SendRefused` — 403 `error.403.chat_send_
 socket `send_refused` — and so is naming a user id that does not exist, for a
 direct thread or a group, after the same lookups as for
 anybody else: existence and the authorizer, and for a direct thread the block
-too. The answer tells no caller which it was. A target id may therefore name nobody when the
+too. The answer tells no caller which it was. The shipped rule refuses with its
+own key (§9b), for an unknown id as well. A target id may therefore name nobody when the
 authorizer sees it.
 
 `stapel_chat.E023`: it cannot be imported, is not a callable, or is a class or
 an `async def`. `stapel_chat.W009`:
-`DIRECT_MESSAGE_PUSH` is on while this is the default, so any signed-in user
-can put a notification on any other user's phone.
+`DIRECT_MESSAGE_PUSH` is on while everybody may write to everybody, so any
+signed-in user can put a notification on any other user's phone.
+
+### 9b. The workspace boundary — `WORKSPACE_BOUNDARY` (`boundary.py`, `cutoff.py`)
+
+Two people meet when both hold an ACTIVE membership in one workspace at the
+moment of the action; an invitation or a suspended membership is none. In force
+while the boundary is on and `DIRECT_MESSAGE_AUTHORIZER` is the default.
+
+| `WORKSPACE_BOUNDARY` | the rule |
+|---|---|
+| `auto` | on where stapel-workspaces is installed in this process or `FUNCTION_ROUTES` leads to `workspaces.`; off without either. **Over a bus nothing here can tell: off, and `stapel_chat.W014` asks for a choice.** A `STAPEL_WORKSPACES` dict decides nothing |
+| `required` | on. Membership that cannot be asked is `stapel_chat.E028` |
+| `off` | off (`stapel_chat.W015` where there are workspaces). Any other value reads as `required` (`stapel_chat.E027`) |
+
+`boundary.DOORS` lists every place a second person appears, and
+`boundary.outside(door, anchor, people)` is the only way to ask:
+
+| Door | Outside |
+|---|---|
+| open a direct thread, create a group | 403, nothing is created |
+| write, edit in a direct thread | 403; the history stays readable; no typing, receipts or presence |
+| a group's participant | cut off, below |
+| a mention or reply in a room | the message is sent, that person is not notified |
+| presence | offline |
+| operate support | 403 |
+
+The refusal is `error.403.chat_workspace_boundary` (socket
+`workspace_boundary`). It names nobody. Not answered in `WORKSPACE_TIMEOUT_S`:
+503 `error.503.chat_workspaces_unavailable` (socket `unavailable`), retryable.
+
+**A group is anchored on its owner** (`Conversation.owner`, who created it): a
+participant belongs while they share a workspace with the owner. Whoever does
+not is cut off, and the group goes on for the rest. `cut_seq` on their row is
+the journal position before the first message withheld, set in the transaction
+that writes that message, and every read is bounded by it: history, one
+message, quotes, attachments, search, counters, the last line, the replay. They
+get no frame, notification or presence, their socket is closed (kick
+`workspace_boundary`, 4410), and write, edit and delete are refused. A message
+edited or deleted after the cut leaves their history. Each read of theirs asks
+again; back inside, they see everything, the interval included.
+
+- The owner outside everybody's workspaces: read-only for all.
+- A group with no stored owner (made before the column, or its owner erased) is
+  anchored on its earliest participant still present; rows of one instant are
+  told apart by who wrote first. The next write stores the answer. Only a group
+  where that names nobody is read-only; the audit counts those. With the
+  boundary off an owner means nothing.
+- No answer: a person's write is 503. A system line is stored, not pushed, and
+  whoever is unconfirmed sees it on their next confirmed read.
+- A participant row saved by hand starts cut off, until confirmed.
+- **Cost**: one `workspaces.user_workspaces` and one
+  `workspaces.check_memberships` per message (one more per further workspace of
+  the owner until everybody is found). Typing and receipts reuse the last
+  answer for 5 s.
+
+**Support.** The customer is never asked about: a person with no workspace opens
+a thread and writes, also while workspaces is down. Operators are the active
+members of `SUPPORT_WORKSPACE_ID` (the shipped `can_operate` only); unset while
+the boundary is on, nobody claims (`stapel_chat.W016`; `E029` for a bad id).
+
+`python manage.py chat_audit_workspace_boundary [--verbose]` counts the threads
+the rule separates and those of disabled kinds. Read-only.
+
+Known limits: no route transfers a group or removes a participant. Whoever is
+cut off cannot delete their own messages there; export and erasure of their data
+are unaffected. Typing and receipts may reach somebody for 5 s after they fell
+outside. An unknown user id answers with the boundary code. A host whose scope
+travels in a header cannot close a kind on the socket through `filter`: use
+`CHAT_KINDS`. Rooms belong
+to the scope provider, and the shipped one admits every account
+(`stapel_chat.E005`). An operator who lost the workspace stays assigned until
+the thread is resolved. A direct thread's open socket stays open; nobody can
+write into it.
 
 ### 10. Room access policies — per subject type, resolved per room (`access.py`)
 
@@ -1217,6 +1312,9 @@ payload's `seq` is the message's place in the thread — the sort key.**
 | `ws/chat/<uuid:conversation_id>` | `ChatConsumer` | resumable journal |
 | `ws/chat/inbox` | `ChatInboxConsumer` | ephemeral (no id in the URL — it comes from the token) |
 
+A browser's handshake carries no scope header: `is_scope_member` then decides
+(§3), and a kind is closed with `CHAT_KINDS`.
+
 Auth is the substrate's G14 JWT stack, behind an origin guard. Close codes are
 the substrate's canon: `4401` unauthenticated, `4403` not a participant (or a
 refused origin, or access lost mid-socket), `4404` unknown stream, `4408`
@@ -1260,7 +1358,7 @@ an `error` frame.
 | `replay_done` | `{up_to_seq}` | — |
 | `live` | a message | ✔ |
 | `resync` | `{gap, window, server_seq}` | — — a normal instruction to re-hydrate over REST history, **not** an error; the socket stays open |
-| `kick` | `{reason}` — `left_conversation`, `removed_from_conversation` or `account_deleted` | — — followed by close `4410` |
+| `kick` | `{reason}` — `left_conversation`, `removed_from_conversation`, `account_deleted`, `access_revoked` or `workspace_boundary` (§9b) | — — followed by close `4410` |
 | `error` | `{code, message}`; an error answering `send` adds `client_msg_id` (as sent, or null) | — |
 | `chat.read` | `{conversation_id, user_id, last_read_seq}` | — |
 | `chat.delivered` | `{conversation_id, user_id, last_delivered_seq}` | — |
@@ -1314,7 +1412,9 @@ Substrate: `bad_envelope`, `bad_type`, `unauthorized`. Chat: `empty`,
 `too_long`, `attachments_disabled`, `invalid_attachment`,
 `attachment_not_owned` (the message names the index), `unknown_attachment_type`, `invalid_reply`, `not_found`, `not_author`,
 `not_editable`, `deleted`, `unknown_activity`, `send_refused` (a block or the
-deployment's authorizer; says nothing more), `unavailable` (the block store could not be asked; retry).
+deployment's authorizer; says nothing more), `workspace_boundary` (§9b),
+`kind_disabled` (the kind is not in `CHAT_KINDS`), `unavailable` (blocks or
+workspaces could not be asked; retry).
 `docs/wire.json` → `errors` maps each code to the frames that can draw it.
 
 An error that answers a `send` carries that send's `client_msg_id` (exactly as

@@ -25,15 +25,18 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import (
     BigIntegerField,
+    Case,
     Count,
     DateTimeField,
     Exists,
+    F,
     IntegerField,
     Max,
     OuterRef,
     Q,
     Subquery,
     Value,
+    When,
 )
 from django.db.models.functions import Coalesce
 from django.utils import timezone
@@ -48,6 +51,8 @@ from .authorize import (
     max_group_participants,
     may_reach,
 )
+from . import boundary, cutoff, gate
+from .boundary import WorkspaceCheckUnavailable  # noqa: F401
 from .activity import resolve_activity
 from .attachments import prepare_attachments
 # Re-exported deliberately: every caller catches this module's refusals as
@@ -206,6 +211,19 @@ class SendRefused(ChatError):
     """
 
 
+class BoundaryRefused(SendRefused):
+    """The workspace boundary stands in the way (:mod:`stapel_chat.boundary`):
+    the two share no active workspace, or a group's participant (or its owner)
+    no longer belongs. Its own error key, because it is a fact about
+    workspaces and not about a person; it names nobody, and an id that does
+    not exist raises it too."""
+
+
+class KindDisabled(SendRefused):
+    """The conversation's kind is not in ``CHAT_KINDS``: its history stays
+    (``DISABLED_KINDS_READABLE``) and nobody writes into it."""
+
+
 # ── Conversation creation ───────────────────────────────────────────────
 
 
@@ -260,12 +278,14 @@ def create_direct(
 
     So the provider is consulted **only on the create branch**, after the
     lookup has already failed to find a thread. A pair with an existing thread
-    costs no block call at all — which also means an outage in the block store
+    costs no block or workspace call at all — which also means an outage in the block store
     can never stand between somebody and their own correspondence.
 
     The create branch also asks ``DIRECT_MESSAGE_AUTHORIZER``
     (:mod:`stapel_chat.authorize`) and checks that the other user exists. All
-    three refusals are the same :class:`SendRefused`.
+    three refusals are the same :class:`SendRefused`; where the default rule
+    is on, no shared workspace is :class:`BoundaryRefused`, for an id that
+    does not exist as well.
     """
     subject_type = (subject_type or "").strip()
     subject_key = (subject_key or "").strip()
@@ -343,7 +363,9 @@ def create_group(
     Putting somebody into a group reaches them as a direct thread does, so
     ``DIRECT_MESSAGE_AUTHORIZER`` is asked about each member. One refused, or
     one who does not exist, refuses the whole group with the same
-    :class:`SendRefused`, and nothing is created. More people than
+    :class:`SendRefused` (:class:`BoundaryRefused` under the default rule), and
+    nothing is created. ``owner`` is stored: with the workspace boundary on the
+    group's participants belong through them (:mod:`stapel_chat.cutoff`). More people than
     ``MAX_GROUP_PARTICIPANTS`` is :class:`TooManyParticipants`, before any of
     them is looked up."""
     subject_type = (subject_type or "").strip()
@@ -368,6 +390,7 @@ def create_group(
             scope_key=scope_key,
             subject_type=subject_type,
             subject_key=subject_key,
+            owner=owner,
         )
         ConversationParticipant.objects.bulk_create(
             ConversationParticipant(conversation=conv, user_id=pk)
@@ -537,7 +560,7 @@ def update_room(*, conversation: Conversation, actor, changes: dict) -> tuple:
                 kind=MessageKind.SYSTEM,
                 body=f"{marker}:{actor.pk}" if actor is not None else marker,
             )
-        recipients = _fanout_recipients(conv)
+        recipients = _fanout_recipients(conv, cutoff.EVERYBODY)
         names = sorted(changed)
         transaction.on_commit(
             lambda: realtime.broadcast_room_updated(
@@ -846,10 +869,27 @@ def _reachable_members(owner, participant_ids, context: DirectContext) -> list:
     if not pks:
         return []
     known = get_user_model().objects.filter(pk__in=pks).count()
-    allowed = [may_reach(owner, pk, context) for pk in pks]
-    if known != len(pks) or not all(allowed):
-        raise SendRefused()
+    _refuse_unauthorized(owner, pks, context, boundary.GROUP_CREATE, known == len(pks))
     return pks
+
+
+def _refuse_unauthorized(
+    initiator, target_pks, context: DirectContext, door: str, others_admit: bool = True
+) -> None:
+    """Raise unless the authorizer lets ``initiator`` reach every target and
+    ``others_admit`` (what the caller already found: existence, blocks).
+
+    The shipped rule is asked once for everybody and answers before
+    ``others_admit`` does, so an id that names nobody reads as somebody of
+    another workspace. A host's own authorizer is asked per person.
+    """
+    if boundary.rule_applies():
+        if boundary.outside(door, initiator.pk, target_pks):
+            raise BoundaryRefused()
+    elif not all([may_reach(initiator, pk, context) for pk in target_pks]):
+        raise SendRefused()
+    if not others_admit:
+        raise SendRefused()
 
 
 # ── Sending ─────────────────────────────────────────────────────────────
@@ -895,7 +935,7 @@ def post_message(
         # Every authored write, whichever door it came through (REST, the
         # socket, a sibling service): the room's access policy decides.
         require_can_post(conversation, sender)
-    _refuse_direct_write(conversation, sender)
+    readers = _refuse_write(conversation, sender)
     client_msg_id = (client_msg_id or "").strip()[:64]
     if client_msg_id:
         existing = _idempotent_twin(conversation, sender, kind, client_msg_id)
@@ -910,7 +950,7 @@ def post_message(
         try:
             msg = _post_once(
                 conversation, sender, body, attachments, reply_to_id, kind,
-                client_msg_id,
+                client_msg_id, readers,
             )
             from .notify import schedule_message_notifications
 
@@ -1022,9 +1062,28 @@ def _refuse_unreachable_target(owner, target_pk, context: DirectContext) -> None
     exists = get_user_model().objects.filter(pk=target_pk).exists()
     pair = (str(owner.pk), str(target_pk))
     blocked = frozenset(pair) in blocked_pairs([pair])
-    allowed = may_reach(owner, target_pk, context)
-    if blocked or not (exists and allowed):
-        raise SendRefused()
+    _refuse_unauthorized(
+        owner, [target_pk], context, boundary.DIRECT_OPEN, exists and not blocked
+    )
+
+
+def _refuse_write(conv: Conversation, author) -> cutoff.Readers:
+    """Who ``conv`` reaches now, or a refusal of ``author``'s write into it.
+
+    Every authored write goes through here (send, edit, delete, a moderator's
+    hide); ``author=None`` is a line on behalf of nobody, never refused. The
+    answer is what :func:`_allocate_seq` and the fan-out need.
+    """
+    _refuse_disabled_kind(conv, author)
+    _refuse_direct_write(conv, author)
+    readers = cutoff.ask(conv)
+    cutoff.refuse_writer(conv, readers, author)
+    return readers
+
+
+def _refuse_disabled_kind(conv: Conversation, author) -> None:
+    if author is not None and not gate.kind_enabled(conv):
+        raise KindDisabled()
 
 
 def _refuse_direct_write(conv: Conversation, sender) -> None:
@@ -1068,18 +1127,23 @@ def _refuse_direct_write(conv: Conversation, sender) -> None:
         conversation_id=str(conv.pk),
         subject_type=conv.subject_type, subject_key=conv.subject_key,
     )
-    if not all(may_reach(sender, other, context) for other in others):
-        raise SendRefused()
+    _refuse_unauthorized(sender, others, context, boundary.DIRECT_WRITE)
 
 
-def _blocked_or_unknown(pairs) -> set:
-    """:func:`blocked_pairs` for ephemeral signals: when the block store cannot
-    answer, every pair counts as blocked. Nothing is owed for a withheld
-    typing or presence signal, so there is no 503 to raise."""
+def _separated(user_id, others, door: str = boundary.DIRECT_WRITE) -> set:
+    """Those of ``others`` no ephemeral signal passes to or from: a block or
+    the workspace boundary stands between them and ``user_id``. When either
+    cannot be asked, everybody counts. Nothing is owed for a withheld typing
+    or presence signal, so there is no 503 to raise."""
+    others = {str(uid) for uid in others}
     try:
-        return blocked_pairs(pairs)
+        hits = blocked_pairs([(str(user_id), other) for other in others])
+        out = {other for other in others if frozenset((str(user_id), other)) in hits}
+        if boundary.rule_applies():
+            out |= boundary.outside(door, user_id, others - out)
+        return out
     except BlockCheckUnavailable:
-        return {frozenset((str(a), str(b))) for a, b in pairs}
+        return others
 
 
 def _direct_counterparts(conversation_ids, user_id) -> dict:
@@ -1096,15 +1160,21 @@ def _direct_counterparts(conversation_ids, user_id) -> dict:
     return {cid: str(uid) for cid, uid in rows}
 
 
-def _blocked_direct_threads(conversation_ids, user_id) -> set:
+def _separated_direct_threads(conversation_ids, user_id) -> set:
     """The direct threads among ``conversation_ids`` whose two people are
-    separated by a block, in one provider call."""
+    :func:`_separated`, in one question per provider."""
     others = _direct_counterparts(conversation_ids, user_id)
-    hits = _blocked_or_unknown([(str(user_id), other) for other in others.values()])
-    return {
-        cid for cid, other in others.items()
-        if frozenset((str(user_id), other)) in hits
-    }
+    apart = _separated(user_id, others.values())
+    return {cid for cid, other in others.items() if other in apart}
+
+
+def _may_signal(conversation: Conversation, user) -> bool:
+    """Whether ``user``'s typing or receipt goes out to the conversation."""
+    if not gate.kind_enabled(conversation):
+        return False
+    if conversation.kind == ConversationKind.DIRECT:
+        return not _separated_direct_threads([conversation.pk], user.pk)
+    return cutoff.may_signal(conversation, user)
 
 
 def _participant_ids(conv: Conversation) -> list:
@@ -1116,7 +1186,7 @@ def _participant_ids(conv: Conversation) -> list:
     ]
 
 
-def _fanout_recipients(conv: Conversation) -> list:
+def _fanout_recipients(conv: Conversation, readers: cutoff.Readers) -> list:
     """Whose INBOX stream a frame from this thread goes to.
 
     Everyone in the thread except those who have left it — a left thread is
@@ -1124,14 +1194,13 @@ def _fanout_recipients(conv: Conversation) -> list:
     show it is how a badge appears over nothing. Callers who have just
     written an authored message never lose anybody this way:
     :func:`_resurface_participants` has already cleared the markers by the
-    time this reads them.
+    time this reads them. Nobody outside ``readers`` is on it, nor anybody a
+    newer answer has cut since.
     """
-    return [
-        str(uid)
-        for uid in ConversationParticipant.objects.filter(
-            conversation=conv, left_at__isnull=True
-        ).values_list("user_id", flat=True)
-    ]
+    rows = ConversationParticipant.objects.filter(conversation=conv, left_at__isnull=True)
+    if readers.governed:
+        rows = rows.filter(cut_seq__isnull=True).exclude(user_id__in=readers.outside)
+    return [str(uid) for uid in rows.values_list("user_id", flat=True)]
 
 
 def _lock_conversation(conversation_pk) -> Conversation:
@@ -1154,15 +1223,22 @@ def _refuse_if_closed(conv: Conversation) -> None:
         raise RoomClosed()
 
 
-def _allocate_seq(conversation_pk) -> tuple[Conversation, int]:
+def _allocate_seq(
+    conversation_pk, readers: cutoff.Readers
+) -> tuple[Conversation, int]:
     """Lock the conversation row and take the next journal sequence.
 
     One counter serves both roles: a message's position in the thread when it
     is created, and its position in the revision journal every time it
     changes. That is what keeps ``rev_seq`` monotonic across creates, edits
     and deletes without a second counter to keep in step.
+
+    ``readers`` is who the conversation reaches (:func:`cutoff.ask`, asked
+    before the transaction). Whoever it leaves out is cut off here, one
+    position before the row about to be written.
     """
     conv = _lock_conversation(conversation_pk)
+    cutoff.store(conv.pk, readers, conv.last_seq)
     seq = conv.last_seq + 1
     conv.last_seq = seq
     conv.save(update_fields=["last_seq", "updated_at"])
@@ -1170,13 +1246,14 @@ def _allocate_seq(conversation_pk) -> tuple[Conversation, int]:
 
 
 def _post_once(
-    conversation, sender, body, attachments, reply_to_id, kind, client_msg_id
+    conversation, sender, body, attachments, reply_to_id, kind, client_msg_id,
+    readers,
 ) -> Message:
     with mutate_and_emit() as emit:
         # Lock the conversation row so concurrent senders serialize on seq
         # allocation (the unique constraint + retry is the backstop for
         # backends that don't honor the lock).
-        conv, seq = _allocate_seq(conversation.pk)
+        conv, seq = _allocate_seq(conversation.pk, readers)
         # Decided on the locked row, not the caller's instance: a close that
         # committed first is final, so no authored line follows its marker.
         if sender is not None:
@@ -1194,13 +1271,15 @@ def _post_once(
         )
         # Before the fan-out reads its recipients: somebody wrote here, so the
         # thread is live again for everyone in it (see `leave_conversation`).
-        _resurface_participants(conv, sender)
+        _resurface_participants(conv, sender, readers)
         emit("chat.message", _message_payload(msg, conv), key=str(conv.pk))
-        _schedule_fanout(msg, conv)
+        _schedule_fanout(msg, conv, readers)
     return msg
 
 
-def _resurface_participants(conv: Conversation, sender) -> None:
+def _resurface_participants(
+    conv: Conversation, sender, readers: cutoff.Readers = cutoff.EVERYBODY
+) -> None:
     """An authored message un-hides the thread for everyone who had left it.
 
     The other half of :func:`leave_conversation`, and the reason leaving is
@@ -1212,25 +1291,40 @@ def _resurface_participants(conv: Conversation, sender) -> None:
     here), and that is not an optimization: the line that says somebody left
     is itself a system line, and a rule without this clause would put the
     thread straight back in the leaver's inbox with their own goodbye on it.
+    Neither does a line somebody is not reached by (``readers``).
     """
     if sender is None:
         return
     ConversationParticipant.objects.filter(
         conversation=conv, left_at__isnull=False
-    ).update(left_at=None)
+    ).exclude(user_id__in=readers.outside).update(left_at=None)
 
 
-def _schedule_fanout(msg: Message, conv: Conversation) -> None:
+def _delivers(conv: Conversation, msg: Message) -> bool:
+    """A thread of a disabled kind sends no frame but the one that takes a
+    message away. A line stored there on nobody's behalf waits in its history."""
+    return gate.kind_enabled(conv) or bool(msg.deleted_at or msg.hidden_at)
+
+
+def _schedule_fanout(msg: Message, conv: Conversation, readers: cutoff.Readers) -> None:
     """After commit, push the frame to the conversation journal and every
     participant's inbox. Best-effort: a missed frame is recovered by replaying
     ``rev_seq``. Not an emit (no outbox), so it must run post-commit against
-    the durable row."""
-    recipients = _fanout_recipients(conv)
-    transaction.on_commit(
-        lambda: realtime.broadcast_message(
+    the durable row. The stream has one frame for all its subscribers, so
+    whoever is outside is disconnected first; while nobody can say who that is,
+    no frame goes out and the next one makes every client fetch the gap."""
+    recipients = _fanout_recipients(conv, readers)
+
+    def _go():
+        if not readers.live or not _delivers(conv, msg):
+            return
+        cutoff.close_sockets(conv.pk, readers)
+        realtime.broadcast_message(
             msg, conv, participant_ids=readable_recipients(conv, recipients)
         )
-    )
+        cutoff.remember(conv.pk, readers)
+
+    transaction.on_commit(_go)
 
 
 def _message_payload(msg: Message, conv: Conversation) -> dict:
@@ -1493,14 +1587,39 @@ def cleared_at_of(conversation, user):
     )
 
 
-def visible_messages(qs, *, cleared_at):
+def history_bounds(participant, conversation=None) -> dict:
+    """What bounds ``participant``'s view of their conversation, as the keyword
+    arguments :func:`visible_messages` takes: their own cleared mark, and the
+    position they were cut off at (:mod:`stapel_chat.cutoff`)."""
+    return {
+        "cleared_at": participant.cleared_at if participant is not None else None,
+        "cut_seq": cutoff.cut_of(participant, conversation),
+    }
+
+
+def bounds_of(conversation_id, user_id) -> dict:
+    """:func:`history_bounds` for a caller holding only ids (the replay)."""
+    return history_bounds(
+        ConversationParticipant.objects.select_related("conversation")
+        .filter(conversation_id=conversation_id, user_id=user_id)
+        .first()
+    )
+
+
+def visible_messages(qs, *, cleared_at, cut_seq=None):
     """``qs`` as the holder of ``cleared_at`` is served it.
 
     ONE rule, read by the history endpoint, the single-message read and the
     socket's replay, so a message that is off a person's list cannot come back
     through another door. A null mark returns the queryset untouched — never a
     comparison against null, which would empty it.
+
+    ``cut_seq`` bounds the other end, on ``rev_seq``: a message changed after
+    the reader was cut off is gone from their view with the change, because the
+    row no longer holds what they had seen.
     """
+    if cut_seq is not None:
+        qs = qs.filter(rev_seq__lte=cut_seq)
     if cleared_at is None:
         return qs
     return qs.filter(created_at__gt=cleared_at)
@@ -1531,6 +1650,64 @@ def with_viewer_cleared_at(qs, *, viewer):
     )
 
 
+#: A ceiling no journal reaches: the SQL spelling of "not cut off".
+_NO_CEILING = 2**63 - 1
+
+
+def with_viewer_cut_seq(qs, *, viewer):
+    """Annotate ``viewer_cut_seq``, the page-level twin of
+    :func:`cutoff.cut_of`. Not added where nobody can be cut off, so those
+    pages keep the query they had."""
+    if "viewer_cut_seq" in qs.query.annotations:
+        return qs
+    kinds = cutoff.kinds_in_force()
+    if not kinds:
+        return qs
+    return qs.annotate(
+        viewer_cut_seq=Coalesce(
+            Subquery(
+                ConversationParticipant.objects.filter(
+                    conversation=OuterRef("pk"), user=viewer,
+                    conversation__kind__in=kinds,
+                    conversation__membership=Membership.EXPLICIT,
+                ).values("cut_seq")[:1],
+                output_field=BigIntegerField(),
+            ),
+            Value(_NO_CEILING, output_field=BigIntegerField()),
+            output_field=BigIntegerField(),
+        )
+    )
+
+
+def _below_viewer_cut(messages, qs):
+    """``messages``, a subquery over the conversations of ``qs``, bounded by
+    the page's ``viewer_cut_seq``."""
+    if "viewer_cut_seq" not in qs.query.annotations:
+        return messages
+    return messages.filter(rev_seq__lte=OuterRef("viewer_cut_seq"))
+
+
+def with_viewer_activity(qs, *, viewer):
+    """``(queryset, field)``: what orders ``viewer``'s list, newest first.
+
+    ``updated_at`` moves with every message. In a conversation the viewer is
+    cut off from it is replaced by the last message they still have, so
+    neither the order nor the anchor tells that the others go on writing.
+    """
+    kinds = cutoff.kinds_in_force()
+    if not kinds or not ConversationParticipant.objects.filter(
+        user=viewer, cut_seq__isnull=False, conversation__kind__in=kinds
+    ).exists():
+        return qs, "updated_at"
+    return qs.annotate(
+        viewer_activity_at=Case(
+            When(viewer_cut_seq=_NO_CEILING, then=F("updated_at")),
+            default=Coalesce("last_message_created_at", "created_at"),
+            output_field=DateTimeField(),
+        )
+    ), "viewer_activity_at"
+
+
 # ── Editing and deletion ────────────────────────────────────────────────
 
 
@@ -1554,8 +1731,8 @@ def edit_message(*, message: Message, editor, body: str) -> Message:
     if message.sender_id is None or str(message.sender_id) != str(editor.pk):
         raise NotAuthor("only the author may edit a message")
     require_can_post(message.conversation, editor)
-    # New text in a direct thread is a delivery, so the send block applies.
-    _refuse_direct_write(message.conversation, editor)
+    # New text is a delivery, so everything that refuses a send applies.
+    readers = _refuse_write(message.conversation, editor)
     window = int(chat_settings.EDIT_WINDOW_S or 0)
     if window > 0:
         age = (timezone.now() - message.created_at).total_seconds()
@@ -1571,13 +1748,13 @@ def edit_message(*, message: Message, editor, body: str) -> Message:
             raise MessageGone("this message has been deleted")
         if message.hidden_at is not None:
             raise MessageHidden()
-        conv, rev = _allocate_seq(message.conversation_id)
+        conv, rev = _allocate_seq(message.conversation_id, readers)
         message.body = body
         message.edited_at = timezone.now()
         message.rev_seq = rev
         message.save(update_fields=["body", "edited_at", "rev_seq"])
         emit("chat.message.edited", _message_payload(message, conv), key=str(conv.pk))
-        _schedule_fanout(message, conv)
+        _schedule_fanout(message, conv, readers)
     return message
 
 
@@ -1604,6 +1781,11 @@ def delete_message(*, message: Message, actor, hard: bool = False) -> Message:
         return message
     if is_room(message.conversation) and message.conversation.state == RoomState.CLOSED:
         raise RoomClosed()
+    # Not `_refuse_write`: taking back one's own words crosses a block. Whoever
+    # is cut off from a group changes nothing in it, a delete included.
+    _refuse_disabled_kind(message.conversation, actor)
+    readers = cutoff.ask(message.conversation)
+    cutoff.refuse_writer(message.conversation, readers, actor)
 
     with mutate_and_emit() as emit:
         # Re-decided on the locked rows (see edit_message): a close that
@@ -1612,7 +1794,7 @@ def delete_message(*, message: Message, actor, hard: bool = False) -> Message:
         message = _lock_message(message.pk)
         if message.deleted_at is not None:
             return message
-        conv, rev = _allocate_seq(message.conversation_id)
+        conv, rev = _allocate_seq(message.conversation_id, readers)
         message.body = ""
         message.attachments = []
         message.deleted_at = timezone.now()
@@ -1634,7 +1816,7 @@ def delete_message(*, message: Message, actor, hard: bool = False) -> Message:
             },
             key=str(conv.pk),
         )
-        _schedule_fanout(message, conv)
+        _schedule_fanout(message, conv, readers)
     return message
 
 
@@ -1669,6 +1851,7 @@ def erase_user_messages(user_id) -> int:
     )
     now = timezone.now()
     for conv_id in conv_ids:
+        readers = cutoff.ask(Conversation.objects.get(pk=conv_id))
         with transaction.atomic():
             conv = Conversation.objects.select_for_update().get(pk=conv_id)
             rows = list(
@@ -1679,6 +1862,7 @@ def erase_user_messages(user_id) -> int:
             if not rows:
                 continue
             base = conv.last_seq
+            cutoff.store(conv.pk, readers, base)
             conv.last_seq = base + len(rows)
             conv.save(update_fields=["last_seq", "updated_at"])
             for offset, msg in enumerate(rows, start=1):
@@ -1693,8 +1877,14 @@ def erase_user_messages(user_id) -> int:
                 msg.save(update_fields=[
                     "body", "attachments", "sender", "deleted_at", "rev_seq",
                 ])
-            recipients = readable_recipients(conv, _participant_ids(conv))
-            for msg in rows:
+            recipients = readable_recipients(
+                conv,
+                [u for u in _participant_ids(conv) if u not in readers.outside],
+            )
+            transaction.on_commit(
+                (lambda c, a: lambda: cutoff.close_sockets(c, a))(conv.pk, readers)
+            )
+            for msg in rows if readers.live else ():
                 transaction.on_commit(
                     (lambda m, c, r: lambda: realtime.broadcast_message(
                         m, c, participant_ids=r
@@ -1718,7 +1908,7 @@ def announce_activity(*, conversation: Conversation, user, state: str) -> dict:
     :class:`~stapel_chat.activity.UnknownActivityState`.
     """
     resolved = resolve_activity(state)
-    if _blocked_direct_threads([conversation.pk], user.pk):
+    if not _may_signal(conversation, user):
         return resolved
     realtime.broadcast_activity(
         conversation.pk, user.pk, resolved["state"], resolved["ttl_s"]
@@ -1751,17 +1941,21 @@ def _advance_marker(conversation, user, upto_seq, field, broadcast) -> bool:
 
     Clamped to the conversation's ``last_seq``, read from the row: a client
     names the number, and one past the end would cover messages nobody has
-    written yet. Between a blocked pair the row still moves (it drives the
-    caller's own unread count) and the receipt is withheld, also while the
-    block store cannot answer.
+    written yet. For somebody cut off the end is where they were cut. Between a
+    pair separated by a block or the workspace boundary the row still moves (it
+    drives the caller's own unread count) and the receipt is withheld, also
+    while neither can be asked.
     """
     last_seq = (
         Conversation.objects.filter(pk=conversation.pk)
         .values_list("last_seq", flat=True)
         .first()
     )
-    upto = min(int(upto_seq), last_seq or 0)
     row = ConversationParticipant.objects.filter(conversation=conversation, user=user)
+    cut_seq = cutoff.cut_of(row.first(), conversation) if cutoff.governs(conversation) else None
+    upto = min(int(upto_seq), last_seq or 0)
+    if cut_seq is not None:
+        upto = min(upto, cut_seq)
     moved = row.filter(**{f"{field}__lt": upto}).update(**{field: upto})
     if not moved and row.filter(**{f"{field}__gt": last_seq or 0}).exists():
         # Stored before markers were bounded. The lock keeps a message being
@@ -1769,7 +1963,7 @@ def _advance_marker(conversation, user, upto_seq, field, broadcast) -> bool:
         with transaction.atomic():
             end = _lock_conversation(conversation.pk).last_seq
             return bool(row.filter(**{f"{field}__gt": end}).update(**{field: upto}))
-    if moved and not _blocked_direct_threads([conversation.pk], user.pk):
+    if moved and _may_signal(conversation, user):
         broadcast(conversation, user.pk, upto)
     return bool(moved)
 
@@ -1804,7 +1998,7 @@ def unread_count(*, conversation: Conversation, participant: ConversationPartici
             Message.objects.filter(
                 conversation=conversation, seq__gt=participant.last_read_seq
             ),
-            cleared_at=participant.cleared_at,
+            **history_bounds(participant, conversation),
         )
         .filter(sender__isnull=False, deleted_at__isnull=True, hidden_at__isnull=True)
         .exclude(sender_id=participant.user_id)
@@ -1853,6 +2047,7 @@ def with_viewer_unread(qs, *, viewer):
     :func:`conversation_to_dto` falls back to the per-row call when it is
     handed a conversation nobody annotated (the single-conversation reads).
     """
+    qs = with_viewer_cut_seq(qs, viewer=viewer)
     marked = with_viewer_cleared_at(qs, viewer=viewer).annotate(
         viewer_last_read_seq=Coalesce(
             Subquery(
@@ -1866,7 +2061,7 @@ def with_viewer_unread(qs, *, viewer):
         )
     )
     counted = (
-        _unread_rows(viewer=viewer)
+        _below_viewer_cut(_unread_rows(viewer=viewer), qs)
         .order_by()
         .values("conversation")
         .annotate(n=Count("id"))
@@ -2138,8 +2333,9 @@ def with_last_message(qs, *, viewer=None):
     """
     last = _last_message_rows()
     if viewer is not None:
-        qs = with_viewer_cleared_at(qs, viewer=viewer)
+        qs = with_viewer_cut_seq(with_viewer_cleared_at(qs, viewer=viewer), viewer=viewer)
         last = last.filter(created_at__gt=OuterRef("viewer_cleared_at"))
+        last = _below_viewer_cut(last, qs)
     sender_pk = Message._meta.get_field("sender").target_field
     return qs.annotate(
         last_message_seq=Subquery(last.values("seq")[:1]),
@@ -2155,14 +2351,14 @@ def with_last_message(qs, *, viewer=None):
     )
 
 
-def last_message_of(conversation: Conversation, *, cleared_at=None):
+def last_message_of(conversation: Conversation, *, cleared_at=None, cut_seq=None):
     """The single message an inbox row would draw, or ``None`` — ONE query.
 
     The per-row read behind :func:`with_last_message`, for the reads that hold
     one conversation rather than a page (and free for a thread nobody has
     written in: ``last_seq`` is 0, so there is nothing to look up).
 
-    ``cleared_at`` is the viewer's own mark, which a caller that holds their
+    ``cleared_at`` and ``cut_seq`` are the viewer's own (:func:`history_bounds`), which a caller that holds their
     participant row already has — passing the stamp rather than the user is
     what keeps this at one query. ``None`` means an unmarked reader, never
     "hide nothing on purpose": the caller is asked for the value precisely so
@@ -2172,7 +2368,8 @@ def last_message_of(conversation: Conversation, *, cleared_at=None):
         return None
     return (
         visible_messages(
-            Message.objects.filter(conversation=conversation), cleared_at=cleared_at
+            Message.objects.filter(conversation=conversation),
+            cleared_at=cleared_at, cut_seq=cut_seq,
         )
         .order_by("-seq")
         .first()
@@ -2199,6 +2396,9 @@ def _subject_title_matches(qs, *, needle: str, viewer=None):
     limit = int(chat_settings.SEARCH_SUBJECT_SCAN or 0)
     if limit <= 0:
         return [], {}
+    if "viewer_cut_seq" in qs.query.annotations:
+        # A card is what the subject is now; see `subject_cards_for`.
+        qs = qs.filter(viewer_cut_seq=_NO_CEILING)
     rows = list(
         qs.exclude(subject_type="")
         .exclude(subject_key="")
@@ -2304,7 +2504,9 @@ def filter_inbox(qs, *, viewer, search: str = "", unread_only: bool = False):
     return _search_inbox(qs, viewer=viewer, needle=search)
 
 
-def journal_rows(*, conversation_id, after_seq: int, limit: int, cleared_at=None):
+def journal_rows(
+    *, conversation_id, after_seq: int, limit: int, cleared_at=None, cut_seq=None
+):
     """Rows a resuming socket has not seen, ordered by ``rev_seq``.
 
     The replay source for :class:`~stapel_chat.consumers.ChatConsumer`.
@@ -2325,6 +2527,7 @@ def journal_rows(*, conversation_id, after_seq: int, limit: int, cleared_at=None
                 conversation_id=conversation_id, rev_seq__gt=after_seq
             ),
             cleared_at=cleared_at,
+            cut_seq=cut_seq,
         )
         .select_related("conversation", "reply_to")
         .order_by("rev_seq")[:limit]
@@ -2549,13 +2752,19 @@ def can_report_message(*, reporter_id, message_key) -> bool:
     try:
         if is_room(conv):
             room_participant(conv, user)
-        elif not ConversationParticipant.objects.filter(
-            conversation=conv, user=user, left_at__isnull=True
-        ).exists():
+            return True
+        if not gate.offered(Conversation.objects.filter(pk=conv.pk)).exists():
             return False
+        cutoff.lift_quietly(user.pk, conv.pk)
+        row = ConversationParticipant.objects.filter(
+            conversation=conv, user=user, left_at__isnull=True
+        ).first()
+        if row is None:
+            return False
+        cut_seq = cutoff.cut_of(row, conv)
+        return cut_seq is None or message.rev_seq <= cut_seq
     except (NotScopeMember, AccessUnavailable):
         return False
-    return True
 
 
 def apply_verdict(
@@ -2625,6 +2834,11 @@ def conversation_participants(conversation_ids) -> dict:
     Deliberately NOT a permission check. It answers *who is a party*; whether
     that means the caller may do a thing is the caller's rule, and a helper
     named ``can_x`` here would be this module deciding another module's policy.
+
+    Somebody the conversation no longer reaches (:mod:`stapel_chat.cutoff`) is
+    not a party: a caller that rings or notifies the parties must not reach
+    them either. Raises :class:`WorkspaceCheckUnavailable` when that cannot be
+    told, rather than answering with a list that is silently short.
     """
     wanted = [str(cid) for cid in (conversation_ids or []) if str(cid or "").strip()]
     if not wanted:
@@ -2654,6 +2868,9 @@ def conversation_participants(conversation_ids) -> dict:
             out[cid] = {"exists": False, "kind": "", "subject_type": "",
                         "subject_key": "", "scope_key": "", "participants": []}
             continue
+        readers = cutoff.ask(conv)
+        if not readers.answered:
+            raise WorkspaceCheckUnavailable(f"the parties of {cid} are not confirmed")
         out[cid] = {
             "exists": True,
             "kind": conv.kind,
@@ -2663,6 +2880,7 @@ def conversation_participants(conversation_ids) -> dict:
             "participants": [
                 {"user_id": str(p.user_id), "role": p.role}
                 for p in conv.participants.all()
+                if str(p.user_id) not in readers.outside
             ],
         }
     return out
@@ -2681,9 +2899,9 @@ def presence_for(conversations, viewer=None) -> dict:
     already renders (:mod:`stapel_chat.presence`). Omitting the argument keeps
     the unfiltered read for server-side callers; every HTTP path passes one.
 
-    Somebody a block separates from the viewer in a direct thread on this page
-    is answered offline, also while the block store cannot answer. A block that
-    IS known adds ``seen_through``, ``{conversation id: the seq of their own
+    Somebody a block or the workspace boundary separates from the viewer is
+    answered offline, also while neither can be asked. In a direct thread a
+    separation that IS known adds ``seen_through``, ``{conversation id: the seq of their own
     last message there}``: what their markers in that thread show instead
     (``views.conversation_to_dto``). An outage adds nothing, or every direct
     thread's receipts would jump back with it.
@@ -2709,6 +2927,9 @@ def presence_for(conversations, viewer=None) -> dict:
             withheld = blocked
         except BlockCheckUnavailable:
             withheld = others
+        apart, unsure = _presence_withheld(conversations, me)
+        blocked = blocked | apart
+        withheld = withheld | apart | unsure
     out = {}
     if viewer is None or readable_by(viewer):
         out = snapshot(user_ids - withheld)
@@ -2732,6 +2953,39 @@ def presence_for(conversations, viewer=None) -> dict:
         for (cid, uid), last in threads.items():
             out[uid].setdefault("seen_through", {})[cid] = last
     return out
+
+
+def _presence_withheld(conversations, me: str) -> tuple[set, set]:
+    """Whose presence ``me`` is not told on this page because of the workspace
+    boundary: the people of direct and group threads they share no active
+    workspace with, and support customers once they no longer operate.
+    ``(known, unsure)``, the second being whom nobody could answer for."""
+    met, served = set(), set()
+    shown, silent = set(), set()
+    for c in conversations:
+        everybody = {str(p.user_id) for p in c.participants.all()}
+        (shown if gate.kind_enabled(c) else silent).update(everybody - {me})
+        rows = {str(p.user_id): p.role for p in c.participants.all()}
+        role = rows.pop(me, None)
+        if c.kind == ConversationKind.SUPPORT:
+            if role == ParticipantRole.OPERATOR:
+                served |= set(rows)
+        elif not is_room(c):
+            met |= set(rows)
+    known: set = set()
+    # Somebody met only in threads of a disabled kind.
+    unsure: set = silent - shown
+    if met and boundary.rule_applies():
+        try:
+            known |= boundary.outside(boundary.PRESENCE, me, met)
+        except WorkspaceCheckUnavailable:
+            unsure |= met
+    if served and boundary.support_ruled():
+        try:
+            known |= served if boundary.not_support([me]) else set()
+        except WorkspaceCheckUnavailable:
+            unsure |= served
+    return known, unsure
 
 
 def _card_viewer_id(viewer):
@@ -2758,8 +3012,20 @@ def subject_cards_for(conversations, resolved=None, viewer=None) -> dict:
     user) means no reader: a ``card_scoped`` type is then asked without
     ``viewer_id`` and its cards are narrowed by scope only, so a server-side
     caller without a viewer must not render them to a person.
+
+    A card is what the subject is NOW, so a viewer cut off from a conversation
+    gets none for it.
     """
     from .subjects import resolve_cards
+
+    if viewer is not None and cutoff.kinds_in_force():
+        conversations = [
+            c for c in conversations
+            if not any(
+                p.user_id == viewer.pk and cutoff.cut_of(p, c) is not None
+                for p in c.participants.all()
+            )
+        ]
 
     def subject(c):
         return (c.subject_type, c.subject_key, c.scope_key)
@@ -2803,11 +3069,14 @@ def may_read_hidden(message: Message, user) -> bool:
     return can_moderate(user, message.conversation.scope_key)
 
 
-def _rejournal(message: Message, fields: list, emit, event: str, extra: dict):
+def _rejournal(
+    message: Message, fields: list, emit, event: str, extra: dict,
+    readers: cutoff.Readers = cutoff.EVERYBODY,
+):
     """Save ``fields`` under a fresh ``rev_seq`` and emit ``event``. Called
     only inside its callers' ``mutate_and_emit()`` block (``emit`` is that
     block's), so the row and the outbox row commit together."""
-    conv, rev = _allocate_seq(message.conversation_id)
+    conv, rev = _allocate_seq(message.conversation_id, readers)
     message.rev_seq = rev
     message.save(update_fields=[*fields, "rev_seq"])
     emit(  # emit-check: ok — `emit` is the caller's mutate_and_emit() handle
@@ -2824,7 +3093,7 @@ def _rejournal(message: Message, fields: list, emit, event: str, extra: dict):
         },
         key=str(conv.pk),
     )
-    _schedule_fanout(message, conv)
+    _schedule_fanout(message, conv, readers)
     return conv
 
 
@@ -2844,6 +3113,8 @@ def hide_message(
     Authority is the caller's (the view asks :func:`can_moderate`; a
     verdict is its own authority). Emits ``chat.message.hidden``.
     """
+    readers = cutoff.ask(message.conversation)
+    cutoff.refuse_writer(message.conversation, readers, actor)
     with mutate_and_emit() as emit:
         # The caller's instance may be stale (a verdict and a moderator can
         # race); decide on the row as it is under the lock.
@@ -2866,6 +3137,7 @@ def hide_message(
                 "source": source,
                 "reason": message.hide_reason,
             },
+            readers,
         )
     return message
 
@@ -2874,6 +3146,8 @@ def unhide_message(*, message: Message, actor=None, source: str = HIDE_SOURCE_MO
     """Lift a hide: the message is re-delivered whole under a fresh
     ``rev_seq``. Emits ``chat.message.unhidden``. A verdict lifts only what a
     verdict hid (``source="verdict"``); a moderator lifts either."""
+    readers = cutoff.ask(message.conversation)
+    cutoff.refuse_writer(message.conversation, readers, actor)
     with mutate_and_emit() as emit:
         _lock_conversation(message.conversation_id)
         message = _lock_message(message.pk)
@@ -2895,6 +3169,7 @@ def unhide_message(*, message: Message, actor=None, source: str = HIDE_SOURCE_MO
                 "actor_id": str(actor.pk) if actor is not None else None,
                 "source": source,
             },
+            readers,
         )
     return message
 
@@ -2942,7 +3217,8 @@ def move_message(*, message: Message, target: Conversation, actor) -> Message:
         message = _lock_message(message.pk)
         if message.deleted_at is not None or message.hidden_at is not None:
             raise MoveRefused()
-        tconv, tseq = _allocate_seq(target.pk)
+        # Rooms only: nobody is cut off from one.
+        tconv, tseq = _allocate_seq(target.pk, cutoff.EVERYBODY)
         if tconv.state == RoomState.CLOSED:
             raise MoveRefused()
         copy = Message.objects.create(
@@ -2960,7 +3236,7 @@ def move_message(*, message: Message, target: Conversation, actor) -> Message:
         )
         copy.created_at, copy.edited_at = message.created_at, message.edited_at
         emit("chat.message", _message_payload(copy, tconv), key=str(tconv.pk))
-        _schedule_fanout(copy, tconv)
+        _schedule_fanout(copy, tconv, cutoff.EVERYBODY)
         # The claim follows the media: the copy's create claims before the
         # tombstone below releases (on-commit order), so the sweeper never
         # sees it unclaimed in between.

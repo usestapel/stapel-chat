@@ -174,6 +174,7 @@ def _user_ids(values) -> set:
 
 def _readers(conv, user_ids) -> set:
     """The subset of ``user_ids`` that read ``conv`` right now."""
+    from .cutoff import governs
     from .models import ConversationParticipant
     from .services import is_room
 
@@ -189,11 +190,29 @@ def _readers(conv, user_ids) -> set:
         except Exception:  # noqa: BLE001 — unresolvable is closed
             logger.warning("stapel_chat: readers of %s unresolvable", conv.pk)
             return set()
-    return {
-        str(u) for u in ConversationParticipant.objects.filter(
-            conversation=conv, user_id__in=list(ids), left_at__isnull=True
-        ).values_list("user_id", flat=True)
-    }
+    rows = ConversationParticipant.objects.filter(
+        conversation=conv, user_id__in=list(ids), left_at__isnull=True
+    )
+    if governs(conv):
+        # The message being announced has just asked and stored who is outside.
+        rows = rows.filter(cut_seq__isnull=True)
+    return {str(u) for u in rows.values_list("user_id", flat=True)}
+
+
+def _within_boundary(conv, sender_id: str, user_ids: set) -> set:
+    """``user_ids`` without those a ROOM's message may not notify: they share
+    no active workspace with its sender, or nobody could say. The message is
+    sent either way. Group and direct threads have decided it by now."""
+    from . import boundary
+    from .services import is_room
+
+    if not is_room(conv) or not user_ids or not boundary.rule_applies():
+        return user_ids
+    try:
+        return user_ids - boundary.outside(boundary.MENTION, sender_id, user_ids)
+    except boundary.WorkspaceCheckUnavailable:
+        logger.warning("stapel_chat: nobody notified in %s: no membership answer", conv.pk)
+        return set()
 
 
 def _send(kind: str, user_id: str, *, dedup: str, variables: dict) -> None:
@@ -232,7 +251,7 @@ def message_recipients(msg, conv, mention_ids=()) -> dict:
     wanted.pop(sender, None)
     if not wanted:
         return {}
-    readers = _readers(conv, wanted)
+    readers = _within_boundary(conv, sender, _readers(conv, wanted))
     return {
         u: k for u, k in wanted.items()
         if u in readers

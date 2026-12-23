@@ -95,6 +95,11 @@ ERROR_UNKNOWN_ACTIVITY = "unknown_activity"
 # carries no reason and no direction — the socket is the path a blocked sender
 # actually uses, and a wire code that named the block would announce it.
 ERROR_SEND_REFUSED = "send_refused"
+# The sender shares no active workspace with the other person, or no longer
+# belongs to the group (stapel_chat.cutoff). Names nobody.
+ERROR_WORKSPACE_BOUNDARY = "workspace_boundary"
+# The conversation's kind is not in CHAT_KINDS: its history is read-only.
+ERROR_KIND_DISABLED = "kind_disabled"
 # The block store is configured and could not be asked. Distinct from
 # `send_refused` on purpose: a client may retry this one, and must not show
 # the sender anything that reads as a rejection by the other party.
@@ -176,44 +181,46 @@ def _attachment_list(payload: dict) -> list:
 # ── sync helpers (each runs in a thread) ────────────────────────────────
 
 
-def _is_participant(conversation_id, user_id) -> bool:
-    """Participant of an explicit thread, or a reader of a ROOM under its
-    scope and access policy (whose participant row is then created).
+def _is_participant(conversation_id, user_id, scope=None) -> bool:
+    """Whether the socket is admitted: :mod:`stapel_chat.gate`, the questions
+    REST asks, with the handshake (``scope``) as the request.
 
-    A scope provider that cannot answer refuses. An access policy that cannot
-    be resolved RAISES (``AccessUnavailable``): on connect that refuses the
-    socket, and on the substrate's periodic re-check it closes 1011 —
-    retryable — rather than 4403, which would tell the client its rights were
-    withdrawn when in fact the host could not be asked.
+    A scope provider that cannot answer about a room refuses. An access policy,
+    a scope filter or a membership question with no answer RAISES: on connect
+    that refuses the socket, and on the substrate's periodic re-check it closes
+    1011 — retryable — rather than 4403, which would tell the client its rights
+    were withdrawn when in fact the host could not be asked.
     """
-    from .access import AccessUnavailable
-
     from django.contrib.auth import get_user_model
     from django.core.exceptions import ValidationError
 
-    from . import services
-    from .models import Conversation, ConversationParticipant
+    from . import cutoff, gate, services
+    from .access import AccessUnavailable
+    from .models import Conversation
 
     try:
         conv = Conversation.objects.filter(pk=conversation_id).first()
-        if conv is None:
-            return False
-        if services.is_room(conv):
-            user = get_user_model().objects.filter(pk=user_id).first()
-            if user is None:
-                return False
-            try:
-                services.room_participant(conv, user)
-            except AccessUnavailable:
-                raise
-            except Exception:  # NotScopeMember, or the provider could not answer
-                return False
-            return True
-        return ConversationParticipant.objects.filter(
-            conversation_id=conversation_id, user_id=user_id
-        ).exists()
+        user = get_user_model().objects.filter(pk=user_id).first()
     except (ValidationError, ValueError):
         return False
+    if conv is None or user is None:
+        return False
+    try:
+        row = gate.reader(conv, user)
+    except AccessUnavailable:
+        raise
+    except Exception:  # NotScopeMember, or the provider could not answer
+        return False
+    if row is None or not gate.in_scope(conv, gate.handshake_request(scope, user)):
+        return False
+    if services.is_room(conv) or cutoff.cut_of(row, conv) is None:
+        # Whoever falls outside a group later is cut and disconnected by the
+        # next thing sent here, before it goes out.
+        return True
+    # Raises when nobody can say, which closes retryable.
+    cutoff.lift(user_id, conv.pk)
+    row.refresh_from_db(fields=["cut_seq"])
+    return row.cut_seq is None
 
 
 def _server_seq(conversation_id) -> int:
@@ -226,10 +233,8 @@ def _server_seq(conversation_id) -> int:
 def _replay(conversation_id, after_seq: int, limit: int, user_id=None) -> list:
     from . import services
 
-    cleared_at = (
-        services.cleared_at_of(conversation_id, user_id)
-        if user_id is not None
-        else None
+    bounds = (
+        services.bounds_of(conversation_id, user_id) if user_id is not None else {}
     )
     from .attachments import resolve_messages
 
@@ -238,7 +243,7 @@ def _replay(conversation_id, after_seq: int, limit: int, user_id=None) -> list:
             conversation_id=conversation_id,
             after_seq=after_seq,
             limit=limit,
-            cleared_at=cleared_at,
+            **bounds,
         )
     )
     # A replay can reach back past any signed link's lifetime, so its URLs
@@ -248,8 +253,7 @@ def _replay(conversation_id, after_seq: int, limit: int, user_id=None) -> list:
         JournalRow(
             seq=m.rev_seq,
             payload=message_payload(
-                m, m.conversation, attachments=resolved[str(m.pk)],
-                cleared_at=cleared_at,
+                m, m.conversation, attachments=resolved[str(m.pk)], **bounds,
             ),
         )
         for m in rows
@@ -318,6 +322,10 @@ def _do_send(conversation_id, user_id, payload: dict) -> dict | None:
             client_msg_id=str(payload.get("client_msg_id") or ""),
             mention_ids=_mention_ids(payload),
         )
+    except services.BoundaryRefused:
+        return {"code": ERROR_WORKSPACE_BOUNDARY, "message": "no shared workspace"}
+    except services.KindDisabled:
+        return {"code": ERROR_KIND_DISABLED, "message": "this kind is read-only"}
     except services.SendRefused:
         return {"code": ERROR_SEND_REFUSED, "message": "message not sent"}
     except services.BlockCheckUnavailable:
@@ -376,6 +384,10 @@ def _do_edit(conversation_id, user_id, payload: dict) -> dict | None:
         return {"code": ERROR_DELETED, "message": "this message has been deleted"}
     except services.NotEditable as exc:
         return {"code": ERROR_NOT_EDITABLE, "message": str(exc)}
+    except services.BoundaryRefused:
+        return {"code": ERROR_WORKSPACE_BOUNDARY, "message": "no shared workspace"}
+    except services.KindDisabled:
+        return {"code": ERROR_KIND_DISABLED, "message": "this kind is read-only"}
     except services.SendRefused:
         return {"code": ERROR_SEND_REFUSED, "message": "message not sent"}
     except services.BlockCheckUnavailable:
@@ -398,6 +410,12 @@ def _do_delete(conversation_id, user_id, payload: dict) -> dict | None:
         services.delete_message(message=msg, actor=actor)
     except services.NotAuthor:
         return {"code": ERROR_NOT_AUTHOR, "message": "only the author may delete"}
+    except services.BoundaryRefused:
+        return {"code": ERROR_WORKSPACE_BOUNDARY, "message": "no shared workspace"}
+    except services.KindDisabled:
+        return {"code": ERROR_KIND_DISABLED, "message": "this kind is read-only"}
+    except services.WorkspaceCheckUnavailable:
+        return {"code": ERROR_UNAVAILABLE, "message": "try again shortly"}
     except services.RoomClosed:
         return {"code": ERROR_ROOM_CLOSED, "message": "this room is closed"}
     return None
@@ -611,7 +629,8 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
         return conversation_stream(self.conversation_id)
 
     async def authorize(self, scope, stream_key) -> bool:
-        """A user may watch a conversation iff they are a participant of it.
+        """A user may watch a conversation iff they are a participant of it
+        and the host's scope provider admits them (:mod:`stapel_chat.gate`).
 
         Not ``WorkspaceCapability``: a chat thread's read right is membership
         of that thread, not a capability in a workspace — a support customer
@@ -622,7 +641,7 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
         if user_id is None:
             return False
         return await database_sync_to_async(_is_participant)(
-            self.conversation_id, user_id
+            self.conversation_id, user_id, scope
         )
 
     # ── journal hooks ────────────────────────────────────────────────────

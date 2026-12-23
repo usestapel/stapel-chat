@@ -137,7 +137,9 @@ class DefaultScopeProvider(MandateScopeMixin, ScopeProvider):
     holding no mandate anywhere is not an operator of anything. In a genuinely
     standalone deployment — where nothing can answer that question and so
     nobody holds a mandate — it stays permissive, and ``checks.py`` says so
-    out loud rather than leaving it implied.
+    out loud rather than leaving it implied. With ``SUPPORT_WORKSPACE_ID`` set,
+    or the workspace boundary on, only that workspace's active members operate
+    (:func:`stapel_chat.boundary.support_ruled`).
 
     Swap for a workspace-aware provider in production: this one closes the
     guest state, it does not separate one tenant's conversations from
@@ -151,7 +153,19 @@ class DefaultScopeProvider(MandateScopeMixin, ScopeProvider):
         return queryset
 
     def can_operate(self, request, conversation=None) -> bool:
-        return self.mandate_admits(request)
+        from stapel_core.django.api.permissions import MandateUnavailable
+
+        from . import boundary
+
+        if not boundary.support_ruled():
+            return self.mandate_admits(request)
+        user = getattr(request, "user", None)
+        if user is None or not getattr(user, "is_authenticated", False):
+            return False
+        try:
+            return not boundary.not_support([user.pk])
+        except boundary.WorkspaceCheckUnavailable as exc:
+            raise MandateUnavailable() from exc
 
     def is_scope_member(self, user, scope_key: str) -> bool:
         # One global scope: every active account is in it.

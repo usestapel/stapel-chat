@@ -880,7 +880,8 @@ def check_direct_message_push(app_configs, **kwargs):
 def check_direct_message_authorizer(app_configs, **kwargs):
     """E023 — nothing can answer who may write to whom, so every direct
     message is refused. W009 — the push is on and the answer is "everybody"."""
-    from .authorize import allow_any, problem_with
+    from .authorize import allow_any, problem_with, shared_workspace
+    from .boundary import boundary_on
     from .conf import chat_settings
 
     try:
@@ -895,17 +896,21 @@ def check_direct_message_authorizer(app_configs, **kwargs):
                 "Every new direct thread, direct message and group with somebody "
                 "else in it is refused.",
                 hint="Point it at a plain function (initiator, target_id, context) -> bool, or "
-                     "drop the setting for stapel_chat.authorize.allow_any.",
+                     "drop the setting for stapel_chat.authorize.shared_workspace.",
                 id="stapel_chat.E023",
             )
         ]
-    if authorizer is not allow_any or not chat_settings.DIRECT_MESSAGE_PUSH:
+    everybody = authorizer is allow_any or (
+        authorizer is shared_workspace and not boundary_on()
+    )
+    if not everybody or not chat_settings.DIRECT_MESSAGE_PUSH:
         return []
     return [
         checks.Warning(
             "STAPEL_CHAT['DIRECT_MESSAGE_PUSH'] is on and "
-            "STAPEL_CHAT['DIRECT_MESSAGE_AUTHORIZER'] is the default, so any "
-            "signed-in user can make any other user's phone show a message.",
+            "STAPEL_CHAT['DIRECT_MESSAGE_AUTHORIZER'] lets everybody write to "
+            "everybody here, so any signed-in user can make any other user's "
+            "phone show a message.",
             hint="Point DIRECT_MESSAGE_AUTHORIZER at this deployment's rule. "
                  "Where everybody may write to everybody, silence "
                  "stapel_chat.W009.",
@@ -959,5 +964,166 @@ def check_max_group_participants(app_configs, **kwargs):
             hint="To allow no groups at all, leave 'group' out of "
                  "STAPEL_CHAT['CHAT_KINDS'].",
             id="stapel_chat.E025",
+        )
+    ]
+
+
+#: The kinds in which one person can bring in another.
+_MEETING_KINDS = {"direct", "group"}
+
+
+@checks.register(checks.Tags.security)
+def check_workspace_boundary(app_configs, **kwargs):
+    """Whether people meet across workspaces here, said at every boot.
+
+    E027 — an unknown ``WORKSPACE_BOUNDARY``. E028 — the boundary is on and
+    membership cannot be asked. W014 — ``auto`` over a transport that cannot
+    say whether workspaces exist, so the rule is off. W015 — a project with
+    workspaces lets everybody write to everybody.
+    """
+    from . import boundary
+    from .authorize import allow_any, shared_workspace
+    from .conf import chat_settings
+
+    raw = str(chat_settings.WORKSPACE_BOUNDARY or "").strip().lower()
+    if raw and raw not in boundary.MODES:
+        return [
+            checks.Error(
+                f"STAPEL_CHAT['WORKSPACE_BOUNDARY'] is {raw!r}; it must be one of "
+                f"{list(boundary.MODES)}. It is read as 'required' until then.",
+                id="stapel_chat.E027",
+            )
+        ]
+    if not _MEETING_KINDS & set(chat_settings.CHAT_KINDS):
+        return []
+    try:
+        authorizer = chat_settings.DIRECT_MESSAGE_AUTHORIZER
+    except Exception:  # noqa: BLE001 — reported by E023
+        return []
+    if authorizer not in (allow_any, shared_workspace):
+        return []
+
+    present = boundary.workspaces_present()
+    if authorizer is allow_any or not boundary.boundary_on():
+        if present:
+            return [
+                checks.Warning(
+                    "Chat kinds are enabled with no authorizer in a project with "
+                    "workspaces: any signed-in user can open a direct thread or a "
+                    "group with any other, whatever workspaces they are in.",
+                    hint="Drop STAPEL_CHAT['WORKSPACE_BOUNDARY'] = 'off' or the "
+                         "allow_any authorizer to ask for a shared workspace, or "
+                         "name a rule of your own in DIRECT_MESSAGE_AUTHORIZER. "
+                         "Where this is meant, silence stapel_chat.W015.",
+                    id="stapel_chat.W015",
+                )
+            ]
+        if present is None and boundary.configured_mode() == boundary.MODE_AUTO:
+            return [
+                checks.Warning(
+                    "STAPEL_CHAT['WORKSPACE_BOUNDARY'] is 'auto', and over the "
+                    f"{boundary._transport()!r} transport this process cannot tell "
+                    "whether the project has workspaces. The shared-workspace rule "
+                    "is OFF: any signed-in user can write to any other.",
+                    hint="Set 'required' if stapel-workspaces is deployed in this "
+                         "fleet, 'off' if it is not or if everybody may write to "
+                         "everybody.",
+                    id="stapel_chat.W014",
+                )
+            ]
+        return []
+
+    reason = boundary.unaskable_reason()
+    if not reason:
+        return []
+    return [
+        checks.Error(
+            f"The workspace boundary is on and membership cannot be asked: {reason}. "
+            "Every new direct thread, direct message, group and group message "
+            "answers 503.",
+            hint="Deploy stapel-workspaces >= 0.42.0; over http route "
+                 f"{boundary.USER_WORKSPACES} and {boundary.CHECK_MEMBERSHIPS} to it.",
+            id="stapel_chat.E028",
+        )
+    ]
+
+
+@checks.register(checks.Tags.security)
+def check_support_workspace(app_configs, **kwargs):
+    """E029 — ``SUPPORT_WORKSPACE_ID`` names no workspace or cannot be asked
+    about. W016 — support is on, the boundary is on, and nobody may operate."""
+    from . import boundary
+    from .conf import chat_settings
+
+    if "support" not in chat_settings.CHAT_KINDS:
+        return []
+    try:
+        ruled = boundary.support_ruled()
+    except Exception:  # noqa: BLE001 — an unusable provider is E001's
+        return []
+    if not ruled:
+        return []
+    workspace_id = boundary.support_workspace_id()
+    if not workspace_id:
+        return [
+            checks.Warning(
+                "Support threads can be opened and nobody can claim them: "
+                "STAPEL_CHAT['SUPPORT_WORKSPACE_ID'] is empty in a project whose "
+                "workspace boundary is on.",
+                hint="Name the workspace whose active members are the support "
+                     "team, answer can_operate in a SCOPE_PROVIDER of your own, or "
+                     "leave 'support' out of STAPEL_CHAT['CHAT_KINDS'].",
+                id="stapel_chat.W016",
+            )
+        ]
+    problem = (
+        "" if boundary.valid_workspace_id(workspace_id)
+        else f"{workspace_id!r} is not a workspace id"
+    ) or boundary.unaskable_reason()
+    if not problem:
+        return []
+    return [
+        checks.Error(
+            "STAPEL_CHAT['SUPPORT_WORKSPACE_ID'] cannot be used: "
+            f"{problem}. The operator surface answers 503.",
+            id="stapel_chat.E029",
+        )
+    ]
+
+
+@checks.register(checks.Tags.compatibility)
+def check_push_link_for_subject_rooms(app_configs, **kwargs):
+    """W017 — a notification about a subject's room opens the chat screen,
+    because nobody said where that subject's own screen is."""
+    from .conf import chat_settings
+    from .notify import (
+        KIND_MENTION,
+        KIND_REPLY,
+        default_push_url,
+        direct_message_push_enabled,
+        notification_type,
+    )
+    from .subjects import subject_type_names
+
+    notifies = (
+        notification_type(KIND_MENTION) or notification_type(KIND_REPLY)
+        or direct_message_push_enabled()
+    )
+    try:
+        names = sorted(subject_type_names())
+        is_default = chat_settings.PUSH_URL_BUILDER is default_push_url
+    except Exception:  # noqa: BLE001 — reported by the checks of those settings
+        return []
+    if not (notifies and names and is_default):
+        return []
+    return [
+        checks.Warning(
+            "Chat notifications link to /chat/<conversation>?message=<id>, and "
+            f"this project has conversations about {', '.join(names)}: if they are "
+            "shown on that subject's own screen, the link opens another one.",
+            hint="Point STAPEL_CHAT['PUSH_URL_BUILDER'] at a function that routes "
+                 "by conversation.subject_type and subject_key, or silence "
+                 "stapel_chat.W017 if /chat/<id> shows them.",
+            id="stapel_chat.W017",
         )
     ]

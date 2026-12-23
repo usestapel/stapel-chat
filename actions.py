@@ -57,7 +57,7 @@ def handle_user_merged(event):
     visitor who messaged a seller as a guest loses the membership that lets
     them read the thread at all. Everything below happens in one transaction:
 
-    * authored messages and operator assignments move wholesale;
+    * authored messages, operator assignments and owned groups move wholesale;
     * a participation moves unless the survivor already sits in that thread,
       in which case the two read markers are folded (max wins — taking the
       guest's lower mark would re-unread what the survivor has already read)
@@ -137,6 +137,7 @@ def handle_user_merged(event):
         Conversation.objects.filter(assigned_operator_id=from_user_id).update(
             assigned_operator_id=into_user_id
         )
+        Conversation.objects.filter(owner_id=from_user_id).update(owner_id=into_user_id)
         _merge_participations(from_user_id, into_user_id)
         stale = list(
             Conversation.objects.filter(

@@ -588,7 +588,7 @@ class ChatCapabilitiesResponse:
     providers, timeouts, caches, function names — are not here.
 
     Attributes:
-        chat_kinds: Conversation kinds that may be created (``CHAT_KINDS``).
+        chat_kinds: Conversation kinds that may be created (``CHAT_KINDS``). Existing rooms (``membership: scope``) are not limited by it: read each one's ``can_post``.
         attachments: Whether a message may carry attachments at all (``ATTACHMENTS``); when false every type below is refused.
         location_attachments: Whether the builtin ``location`` type is on (``LOCATION_ATTACHMENTS``).
         attachment_types: Every type a send may name (``ATTACHMENT_TYPES`` merged over the builtins), in registry order.
@@ -596,6 +596,8 @@ class ChatCapabilitiesResponse:
         max_attachments: Attachments per message (``MAX_ATTACHMENTS``).
         max_group_participants: Other people one group may be created with (``MAX_GROUP_PARTICIPANTS``).
         blocks_enforced: Whether a block closes direct threads in this deployment (``BLOCK_ENFORCEMENT`` and a provider that can serve it). Says nothing about any person.
+        workspace_boundary: Whether two people must share an active workspace to meet in a direct thread or a group here (``WORKSPACE_BOUNDARY`` resolved, with the default ``DIRECT_MESSAGE_AUTHORIZER``). False = another rule, or none.
+        disabled_kinds_readable: Whether threads of a kind missing from ``chat_kinds`` are still listed and read (``DISABLED_KINDS_READABLE``). Nobody writes into them either way (403 ``chat_kind_disabled``).
         max_preview_b64_bytes: Ceiling on an inline ``preview_b64`` data URI a client sends (``MAX_PREVIEW_B64_BYTES``).
         max_body_length: Characters in one message body (``MAX_BODY_LENGTH``).
         edit_window_s: Seconds after posting an author may still edit; ``0`` = no deadline (``EDIT_WINDOW_S``).
@@ -614,6 +616,8 @@ class ChatCapabilitiesResponse:
     max_attachments: int
     max_group_participants: int
     blocks_enforced: bool
+    workspace_boundary: bool
+    disabled_kinds_readable: bool
     max_preview_b64_bytes: int
     max_body_length: int
     edit_window_s: int

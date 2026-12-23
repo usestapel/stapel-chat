@@ -104,7 +104,13 @@ KICK_REMOVED = "removed_from_conversation"
 KICK_ACCOUNT_DELETED = "account_deleted"
 #: The room's access policy no longer admits the user (stapel_chat.access).
 KICK_ACCESS_REVOKED = "access_revoked"
-KICK_REASONS = (KICK_LEFT, KICK_REMOVED, KICK_ACCOUNT_DELETED, KICK_ACCESS_REVOKED)
+#: The participant is outside the workspace boundary (stapel_chat.cutoff).
+#: Their history up to here stays readable over REST.
+KICK_WORKSPACE_BOUNDARY = "workspace_boundary"
+KICK_REASONS = (
+    KICK_LEFT, KICK_REMOVED, KICK_ACCOUNT_DELETED, KICK_ACCESS_REVOKED,
+    KICK_WORKSPACE_BOUNDARY,
+)
 
 
 def conversation_stream(conversation_id) -> str:
@@ -124,7 +130,9 @@ def user_stream(user_id) -> str:
 # ── payloads ─────────────────────────────────────────────────────────────
 
 
-def message_payload(msg, conv=None, attachments=None, *, cleared_at=None) -> dict:
+def message_payload(
+    msg, conv=None, attachments=None, *, cleared_at=None, cut_seq=None
+) -> dict:
     """The one message shape, used by the journal frame, the ``chat.message``
     Action and the REST serializer alike.
 
@@ -139,9 +147,9 @@ def message_payload(msg, conv=None, attachments=None, *, cleared_at=None) -> dic
     id keeps arriving so a client cache knows exactly which row to purge.
 
     ``reply_preview`` is read from the original now
-    (:func:`stapel_chat.replies.reply_preview`); ``cleared_at`` is the
-    reader's own mark on a per-reader path (the replay), ``None`` on a frame
-    every subscriber shares.
+    (:func:`stapel_chat.replies.reply_preview`); ``cleared_at`` and
+    ``cut_seq`` are the reader's own bounds on a per-reader path (the replay),
+    ``None`` on a frame every subscriber shares.
     """
     conversation_id = conv.id if conv is not None else msg.conversation_id
     deleted = msg.deleted_at is not None
@@ -158,7 +166,9 @@ def message_payload(msg, conv=None, attachments=None, *, cleared_at=None) -> dic
         kind=msg.kind,
         body="" if redacted else msg.body,
         reply_to=str(msg.reply_to_id) if msg.reply_to_id else None,
-        reply_preview=None if redacted else reply_preview(msg, cleared_at=cleared_at),
+        reply_preview=None if redacted else reply_preview(
+            msg, cleared_at=cleared_at, cut_seq=cut_seq
+        ),
         attachments=[] if redacted else (
             list(attachments) if attachments is not None
             else stored_attachments(msg)
@@ -357,6 +367,7 @@ __all__ = [
     "KICK_LEFT",
     "KICK_REASONS",
     "KICK_REMOVED",
+    "KICK_WORKSPACE_BOUNDARY",
     "SIGNALS",
     "SIGNAL_ACTIVITY",
     "SIGNAL_CLEARED",
