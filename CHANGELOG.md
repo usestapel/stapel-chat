@@ -75,7 +75,9 @@ columns) and 0015 (an index).
 - **The conversation socket asks `SCOPE_PROVIDER.filter`**, with the handshake
   as the request, on connect and before every write. A provider that reads its
   scope from a header browsers cannot send there must implement
-  `is_scope_member`, or its sockets are refused.
+  `is_scope_member`, or its sockets are refused. The inbox of a direct thread or
+  a group is asked about the same way, per recipient: whoever left the scope gets
+  no more inbox frames.
 - **Push links.** The default stays `/chat/<conversation>?message=<id>`. Where
   the project declares `SUBJECT_TYPES`, set `PUSH_URL_BUILDER` to open the
   subject's own screen (`stapel_chat.W017`).

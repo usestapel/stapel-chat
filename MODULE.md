@@ -888,7 +888,7 @@ with another one, or the boundary on with `allow_any`). Capabilities `workspace_
 | Door | Outside |
 |---|---|
 | open a direct thread, create a group | 403, nothing is created |
-| write, edit in a direct thread | 403; the history stays readable; no typing, receipts or presence |
+| write, edit in a direct thread | 403; the history stays readable; no typing, receipts, presence or inbox frame |
 | a group's participant | cut off, below |
 | a mention or reply in a room | the message is sent, that person is not notified |
 | online and last seen, in every kind of conversation: direct, group, support, room | offline, no last-seen. A stream has one frame for all, so with anybody outside on it none is sent; REST answers per reader |

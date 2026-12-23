@@ -117,6 +117,47 @@ def in_scope(conv: Conversation, request) -> bool:
     return bool(provider.is_scope_member(request.user, conv.scope_key))
 
 
+def inbox_readers(conv: Conversation, user_ids, *, unasked: bool = False) -> list:
+    """Those of ``user_ids`` whose INBOX a frame of an explicit thread may go to.
+
+    The scope is asked as for a socket without headers (:func:`in_scope`): a
+    participant row outlives the membership that let somebody in. ``unasked``
+    is a line nobody authored, so nobody was asked yet whether the two people of
+    a direct thread still share a workspace; apart, neither is told. A group's
+    boundary is settled before the row is written (:mod:`stapel_chat.cutoff`),
+    and support has its own rule.
+
+    Raises what a provider raises for "could not find out".
+    """
+    from django.contrib.auth import get_user_model
+
+    from . import boundary
+    from .scope import DefaultScopeProvider, get_scope_provider
+
+    ids = [str(uid) for uid in user_ids]
+    if not ids or conv.kind not in (ConversationKind.DIRECT, ConversationKind.GROUP):
+        return ids
+    if unasked and conv.kind == ConversationKind.DIRECT and boundary.rule_applies():
+        pair = [
+            str(uid) for uid in ConversationParticipant.objects.filter(
+                conversation_id=conv.pk
+            ).values_list("user_id", flat=True)
+        ]
+        if len(pair) == 2 and boundary.outside(boundary.DIRECT_WRITE, pair[0], pair[1:]):
+            return []
+    provider = type(get_scope_provider())
+    if all(
+        getattr(provider, name) is getattr(DefaultScopeProvider, name)
+        for name in ("filter", "is_scope_member")
+    ):
+        return ids  # one global scope
+    users = get_user_model().objects.in_bulk(ids)
+    admitted = {
+        str(pk) for pk, user in users.items() if in_scope(conv, handshake_request(None, user))
+    }
+    return [uid for uid in ids if uid in admitted]
+
+
 def _is_support_customer(conv: Conversation, user) -> bool:
     from .models import ParticipantRole
 
@@ -149,6 +190,7 @@ __all__ = [
     "disabled_kinds",
     "handshake_request",
     "in_scope",
+    "inbox_readers",
     "kind_enabled",
     "offered",
     "reader",

@@ -718,11 +718,12 @@ def require_can_post(conv: Conversation, user, checker=None) -> None:
         raise WriteForbidden()
 
 
-def readable_recipients(conv: Conversation, user_ids) -> list:
+def readable_recipients(conv: Conversation, user_ids, *, unasked: bool = False) -> list:
     """The subset of ``user_ids`` that may still read ``conv``.
 
-    An explicit thread returns them unchanged (the participant row is the
-    membership). A ROOM keeps only current scope members its access policy
+    A direct thread or a group keeps those the host's scope still admits, and a
+    direct thread's ``unasked`` line nobody whose two people share no workspace
+    any more (:func:`gate.inbox_readers`). A ROOM keeps only current scope members its access policy
     admits: a participant row outlives the right that created it, and a
     fan-out to every row would put the room's messages into the inbox of
     somebody who has left the scope or lost the capability. Never raises: an
@@ -730,16 +731,18 @@ def readable_recipients(conv: Conversation, user_ids) -> list:
     still there for every reader who asks over REST.
     """
     ids = [str(u) for u in user_ids]
-    if not is_room(conv) or not ids:
+    if not ids:
         return ids
     from .access import AccessChecker, resolve_access
 
     try:
+        if not is_room(conv):
+            return gate.inbox_readers(conv, ids, unasked=unasked)
         access = resolve_access([conv]).get(conv.pk)
         allowed = AccessChecker().readers(conv, access, ids)
     except Exception:  # noqa: BLE001 — a fan-out never breaks a committed write
         logger.warning(
-            "stapel_chat: could not resolve the readers of room %s; its inbox "
+            "stapel_chat: could not resolve the readers of conversation %s; its inbox "
             "fan-out goes to nobody", conv.pk, exc_info=True,
         )
         return []
@@ -1345,8 +1348,11 @@ def _schedule_fanout(msg: Message, conv: Conversation, readers: cutoff.Readers) 
         if not readers.live or not _delivers(conv, msg):
             return
         cutoff.close_sockets(conv.pk, readers)
+        # A tombstone holds nothing to withhold.
+        unasked = msg.sender_id is None and not (msg.deleted_at or msg.hidden_at)
         realtime.broadcast_message(
-            msg, conv, participant_ids=readable_recipients(conv, recipients)
+            msg, conv,
+            participant_ids=readable_recipients(conv, recipients, unasked=unasked),
         )
         cutoff.remember(conv.pk, readers)
 
