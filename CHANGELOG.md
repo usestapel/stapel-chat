@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.19.1] — 2026-12-23
+
+0.19.0 was tagged but never published: the publish workflow lacked a system
+library its tests need. 0.19.1 is the same code; install this one.
+
 ## [0.19.0] — 2026-12-23
 
 Direct-message notifications, a rule for who may write to whom, a screen link
@@ -109,6 +114,8 @@ thread. No migration.
   recognised at boot: with stapel-profiles every direct message there answers
   503. Such a host names its own `BLOCK_FUNCTION` or sets `off`.
 - Blocks apply to direct threads only; group conversations do not consult them.
+  Creating a group with a person, and writing in a shared group, are not
+  refused by a block.
 - The last marker shown is not stored, so the value the server shows is not
   fully monotonic (see Upgrade).
 - A client that dies silently, without `active: false` or a close the server
