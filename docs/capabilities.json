@@ -481,7 +481,7 @@
       "name": "conversation_participants",
       "kind": "predicate",
       "path": "stapel_chat.services.conversation_participants",
-      "intent": "Answer, in one batched call, who is a party to each of these conversations — with the thread's kind and subject. Reach for it instead of keeping the party ids on your own row: that copy goes stale the moment a participant changes here. Every id asked about is answered, including one that names nothing (exists: false), because a caller holding a dead id must be told rather than left to infer it from an absence.",
+      "intent": "Answer, in one batched call, who is a party to each of these conversations — with the thread's kind and subject. Reach for it instead of keeping the party ids on your own row: that copy goes stale the moment a participant changes here. Every id asked about is answered, one that names nothing with exists: false.",
       "instead_of": [
         "stapel_chat.models.ConversationParticipant.objects.filter"
       ]
@@ -628,7 +628,7 @@
       "name": "leave_conversation",
       "kind": "gate_function",
       "path": "stapel_chat.services.leave_conversation",
-      "intent": "A person hiding a thread: stamps their participant row left_at, posts the chat.participant.left system line and revokes their live subscription; messages, markers, other participants and a group's owner stay. Stamping the row by hand skips the line and the revoke (their socket keeps receiving a thread that is off their list); deleting the row takes the history, the markers and a direct thread's identity from somebody who asked only for a quieter inbox.",
+      "intent": "A person hiding a thread: stamps their participant row left_at, posts the chat.participant.left system line and revokes their live subscription; messages, markers, other participants and a group's owner stay. Stamping the row by hand skips the line and the revoke (their socket keeps receiving a thread that is off their list); deleting the row takes the history, the markers and a direct thread's identity.",
       "instead_of": [
         "stapel_chat.models.ConversationParticipant.objects.delete"
       ]
@@ -764,6 +764,12 @@
       "kind": "gate_function",
       "path": "stapel_chat.services.resolve_support",
       "intent": "Close a support thread — status resolved plus its system line — so \"resolved\" reads the same way in every deployment's transcript and no thread closes without a marker in its history."
+    },
+    {
+      "name": "retract_system_message",
+      "kind": "gate_function",
+      "path": "stapel_chat.services.retract_system_message",
+      "intent": "The server takes back its own system line for everyone, as delete_message does. Refuses anybody's words."
     },
     {
       "name": "room_participant",

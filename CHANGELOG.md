@@ -98,6 +98,8 @@ columns) and 0015 (an index).
   run without `--apply`): make another participant a group's owner.
   `services.readmit_participant` and the command's `--readmit` lift a confirmed
   cut-off, which a change of owner leaves to an operator.
+- `services.retract_system_message(message)`: the server withdraws its own system
+  line for everyone, with the outcome of a deletion. In-process only.
 
 ### Changed
 

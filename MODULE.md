@@ -511,7 +511,7 @@ items are read too. Without a CDN module installed the claim is a no-op.
 | Path | Claim |
 |---|---|
 | `post_message` | claims every ref on commit — never under the conversation lock, never for a send that rolled back |
-| `delete_message` | releases: the tombstone empties `attachments` |
+| `delete_message`, `retract_system_message` | releases: the tombstone empties `attachments` |
 | `erase_user_messages` (GDPR) | releases — the bytes must not outlive the right exercised over them |
 | `move_message` | the copy claims, then the tombstone releases (on-commit order) — never unclaimed in between |
 | a conversation delete (GDPR dead-direct, user-merge fold) | releases the cascaded messages on commit — including the counterparty's; a delete that fails or rolls back releases nothing |
@@ -1325,6 +1325,12 @@ and from the by-id read for a link, and one pagination vocabulary stays one.
 | Signal | `chat.inbox` | `{conversation_id, conversation_kind, last_seq, message{…}}` | ephemeral, on `chat:user:<id>` |
 | Signal | `chat.conversation.cleared` | `{conversation_id, user_id, cleared_at}` | ephemeral, on `chat:user:<id>` — the clearer's OWN tabs, never the counterpart's |
 | Signal | `chat.presence.changed` | `{conversation_id, user_id, online, last_seen_at, online_until}` | ephemeral, on `chat:conv:<id>` |
+
+`services.retract_system_message(message)` takes such a line back for everyone:
+a tombstone under a fresh `rev_seq`, `chat.message.deleted` with `sender_id`
+null, the same frames as a deletion, and its `client_msg_id` freed (a late
+redelivery of the original post therefore posts it again). `NotAuthor` for a
+message somebody wrote. In-process only: no route, frame or Function.
 
 Every signal's payload, field by field with types and nullability, is in
 `docs/wire.json` (below).

@@ -1893,11 +1893,36 @@ def delete_message(*, message: Message, actor, hard: bool = False) -> Message:
     _refuse_disabled_kind(message.conversation, actor)
     readers = cutoff.ask(message.conversation, actor)
     cutoff.refuse_writer(message.conversation, readers, actor)
+    return _tombstone(message, readers)
 
+
+@cutoff.asks_again
+def retract_system_message(message: Message) -> Message:
+    """Take a system line back for everyone, on behalf of nobody.
+
+    The server's own line, posted by :func:`post_system_message`, ends as an
+    ordinary deletion does (:func:`delete_message`). Its ``client_msg_id`` is
+    freed as well, so the same key posts a new line. A line somebody wrote is
+    theirs to delete: :class:`NotAuthor`. Repeating it changes nothing. A closed
+    room does not stand in the way, as it does not when a line is posted. No
+    HTTP route or socket frame leads here.
+    """
+    if message.sender_id is not None or message.kind != MessageKind.SYSTEM:
+        raise NotAuthor("only a system line is retracted; its author deletes a message")
+    if message.deleted_at is not None:
+        return message
+    return _tombstone(message, cutoff.ask(message.conversation))
+
+
+def _tombstone(message: Message, readers: cutoff.Readers) -> Message:
+    """The write both deletions share: empty the row, journal it again, emit
+    ``chat.message.deleted`` and fan it out."""
     with mutate_and_emit() as emit:
         # Re-decided on the locked rows (see edit_message): a close that
         # committed first refuses, a delete that committed first is this one.
-        _refuse_if_closed(_lock_conversation(message.conversation_id))
+        conv = _lock_conversation(message.conversation_id)
+        if message.sender_id is not None:
+            _refuse_if_closed(conv)
         message = _lock_message(message.pk)
         if message.deleted_at is not None:
             return message
@@ -1906,9 +1931,11 @@ def delete_message(*, message: Message, actor, hard: bool = False) -> Message:
         message.attachments = []
         message.deleted_at = timezone.now()
         message.rev_seq = rev
-        message.save(
-            update_fields=["body", "attachments", "deleted_at", "rev_seq"]
-        )
+        fields = ["body", "attachments", "deleted_at", "rev_seq"]
+        if message.kind == MessageKind.SYSTEM:
+            message.client_msg_id = ""
+            fields.append("client_msg_id")
+        message.save(update_fields=fields)
         emit(
             "chat.message.deleted",
             {
