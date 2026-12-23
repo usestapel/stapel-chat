@@ -971,6 +971,41 @@ def _refuse_if_blocked(conv: Conversation, sender) -> None:
             raise SendRefused()
 
 
+def _blocked_or_unknown(pairs) -> set:
+    """:func:`blocked_pairs` for ephemeral signals: when the block store cannot
+    answer, every pair counts as blocked. Nothing is owed for a withheld
+    typing or presence signal, so there is no 503 to raise."""
+    try:
+        return blocked_pairs(pairs)
+    except BlockCheckUnavailable:
+        return {frozenset((str(a), str(b))) for a, b in pairs}
+
+
+def _direct_counterparts(conversation_ids, user_id) -> dict:
+    """``{conversation id: the other user's id}`` for the direct threads among
+    ``conversation_ids``."""
+    rows = (
+        ConversationParticipant.objects.filter(
+            conversation_id__in=list(conversation_ids),
+            conversation__kind=ConversationKind.DIRECT,
+        )
+        .exclude(user_id=user_id)
+        .values_list("conversation_id", "user_id")
+    )
+    return {cid: str(uid) for cid, uid in rows}
+
+
+def _blocked_direct_threads(conversation_ids, user_id) -> set:
+    """The direct threads among ``conversation_ids`` whose two people are
+    separated by a block, in one provider call."""
+    others = _direct_counterparts(conversation_ids, user_id)
+    hits = _blocked_or_unknown([(str(user_id), other) for other in others.values()])
+    return {
+        cid for cid, other in others.items()
+        if frozenset((str(user_id), other)) in hits
+    }
+
+
 def _participant_ids(conv: Conversation) -> list:
     return [
         str(uid)
@@ -1418,6 +1453,8 @@ def edit_message(*, message: Message, editor, body: str) -> Message:
     if message.sender_id is None or str(message.sender_id) != str(editor.pk):
         raise NotAuthor("only the author may edit a message")
     require_can_post(message.conversation, editor)
+    # New text in a direct thread is a delivery, so the send block applies.
+    _refuse_if_blocked(message.conversation, editor)
     window = int(chat_settings.EDIT_WINDOW_S or 0)
     if window > 0:
         age = (timezone.now() - message.created_at).total_seconds()
@@ -1580,6 +1617,8 @@ def announce_activity(*, conversation: Conversation, user, state: str) -> dict:
     :class:`~stapel_chat.activity.UnknownActivityState`.
     """
     resolved = resolve_activity(state)
+    if _blocked_direct_threads([conversation.pk], user.pk):
+        return resolved
     realtime.broadcast_activity(
         conversation.pk, user.pk, resolved["state"], resolved["ttl_s"]
     )
@@ -2521,6 +2560,17 @@ def presence_for(conversations, viewer=None) -> dict:
     user_ids = {
         str(p.user_id) for c in conversations for p in c.participants.all()
     }
+    if viewer is not None:
+        # A counterpart behind a block is left out, so the DTO ships the
+        # offline default for them.
+        me = str(viewer.pk)
+        others = {
+            str(p.user_id)
+            for c in conversations if c.kind == ConversationKind.DIRECT
+            for p in c.participants.all() if str(p.user_id) != me
+        }
+        hits = _blocked_or_unknown([(me, other) for other in others])
+        user_ids -= {other for other in others if frozenset((me, other)) in hits}
     return snapshot(user_ids)
 
 

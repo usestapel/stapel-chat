@@ -1150,6 +1150,7 @@
               "error.403.chat_not_author",
               "error.403.chat_not_participant",
               "error.403.chat_room_closed",
+              "error.403.chat_send_refused",
               "error.403.chat_write_forbidden"
             ]
           },
@@ -1177,7 +1178,8 @@
             },
             "description": "Service Unavailable",
             "x-stapel-errors": [
-              "error.503.chat_access_unavailable"
+              "error.503.chat_access_unavailable",
+              "error.503.chat_blocks_unavailable"
             ]
           }
         }
@@ -2498,7 +2500,17 @@
           "chat_kinds": {
             "type": "array",
             "items": {
-              "type": "string"
+              "allOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "direct",
+                    "group",
+                    "support"
+                  ],
+                  "description": "A conversation kind"
+                }
+              ]
             },
             "description": "Conversation kinds that may be created (``CHAT_KINDS``)"
           },
@@ -2549,6 +2561,10 @@
           "moderation_target_type": {
             "type": "string",
             "description": "The stapel-moderation target type a report about a message names (``MODERATION_TARGET_TYPE``); empty when messages are not reportable here"
+          },
+          "direct_message_push": {
+            "type": "boolean",
+            "description": "Whether a message in a direct thread notifies the other person (``DIRECT_MESSAGE_PUSH`` with a notification type named)"
           }
         },
         "required": [
@@ -2557,6 +2573,7 @@
           "attachment_types",
           "attachments",
           "chat_kinds",
+          "direct_message_push",
           "edit_window_s",
           "location_attachments",
           "max_attachments",
@@ -2575,7 +2592,17 @@
             "description": "Conversation id (UUID)"
           },
           "kind": {
-            "type": "string",
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "direct",
+                  "group",
+                  "support"
+                ],
+                "description": "``direct`` / ``group`` / ``support``"
+              }
+            ],
             "description": "``direct`` / ``group`` / ``support``"
           },
           "scope_key": {
@@ -2723,7 +2750,17 @@
         "description": "Create a conversation.",
         "properties": {
           "kind": {
-            "type": "string",
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "direct",
+                  "group",
+                  "support"
+                ],
+                "description": "``direct`` / ``group`` / ``support``; ``direct`` takes exactly one other participant, and ``support`` opens a thread for the requesting user with no other participants"
+              }
+            ],
             "description": "``direct`` / ``group`` / ``support``; ``direct`` takes exactly one other participant, and ``support`` opens a thread for the requesting user with no other participants"
           },
           "participant_ids": {

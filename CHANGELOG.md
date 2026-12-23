@@ -1,5 +1,49 @@
 # Changelog
 
+## [Unreleased]
+
+Direct-message notifications, a screen link on every chat notification, and
+blocks closing the rest of an existing direct thread. No migration.
+
+### Added
+
+- `DIRECT_MESSAGE_PUSH` (default **off**) with
+  `NOTIFICATION_TYPES["direct_message"]`: a message in a direct thread asks for
+  a notification to the other participant, one per person and message (mention
+  and reply win). Skipped while they have the thread open or have read past it
+  — per user, not per device (MODULE.md §13). Capabilities
+  `direct_message_push`; `stapel_chat.W008` for the axis without a type.
+- `push_url` on every chat notification (`data.url` on the device), built by
+  `PUSH_URL_BUILDER`; `object_type` / `object_id` naming the conversation.
+- Conversation kind is an enum in the schema (`ConversationResponse.kind`,
+  `CreateConversationRequest.kind`, capabilities `chat_kinds`). Same values on
+  the wire.
+
+### Changed — behaviour under a block in a direct thread
+
+- A blocked pair can no longer **edit** a message there (REST 403 / 503,
+  socket `send_refused` / `unavailable`); through 0.18.0 an edit delivered new
+  text past the block.
+- Typing / activity signals and presence (live and REST) are no longer shown
+  between the two; they are withheld too while the block store cannot answer.
+
+### Known limitation
+
+- Several messages in one thread arrive as separate notifications until the
+  notifications library gains a collapse key.
+
+### Tests
+
+- A PostgreSQL-only test (marker `postgres`) that skips while
+  `STAPEL_TEST_DATABASE_URL` is set now fails the run, as in stapel-core; the
+  CI `postgres` job sets it.
+
+### Removed — breaking for anyone calling the command
+
+- `manage.py chat_backfill_cdn_refs`, deprecated in 0.18.0. Use stapel-core's
+  `manage.py cdn_claims_sync --model chat.Message` (same `--limit` and
+  `--dry-run`).
+
 ## [0.18.0] — 2026-12-16
 
 Media claims by construction. **Breaking for deployments** (core floor, one

@@ -775,3 +775,23 @@ def check_attachment_ownership(app_configs, **kwargs):
             id="stapel_chat.W006",
         )
     ]
+
+
+@checks.register(checks.Tags.compatibility)
+def check_direct_message_push(app_configs, **kwargs):
+    """W008 — the direct-message push is on and can send nothing."""
+    from .conf import chat_settings
+    from .notify import KIND_DIRECT_MESSAGE, notification_type
+
+    if not chat_settings.DIRECT_MESSAGE_PUSH or notification_type(KIND_DIRECT_MESSAGE):
+        return []
+    return [
+        checks.Warning(
+            "STAPEL_CHAT['DIRECT_MESSAGE_PUSH'] is on but "
+            "STAPEL_CHAT['NOTIFICATION_TYPES'] names no 'direct_message' type, "
+            "so no direct-message notification is requested.",
+            hint="Register a type in STAPEL_NOTIFICATIONS['TYPES'] and name it "
+                 "in NOTIFICATION_TYPES['direct_message'].",
+            id="stapel_chat.W008",
+        )
+    ]

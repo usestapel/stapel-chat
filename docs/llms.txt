@@ -2,7 +2,7 @@
 
 Conversations and messaging over WebSocket: direct (1:1, idempotent by participant pair), group and support threads on one model; realtime send/edit/delete with a monotonic per-conversation seq for order and a separate revision sequence for resume, so an edit or a deletion made while a client was offline reaches it on reconnect; deletion is a tombstone the id keeps arriving under, so client caches and offline databases learn what to purge; attachments carry the render metadata a bubble needs on first paint (aspect, byte size, a 16px base64 thumbnail, voice duration and waveform, document mime and extension) behind an OPEN type registry; typing and activity states, read and delivery receipts as ephemeral signals; a live inbox stream so the conversation list does not poll either; anchor-paginated history and lists; leaving a thread, which hides it for the person who left and takes nothing away from anybody else (their messages, the other party's copy and their own history by id all stay), un-hides on the next message written there, and is undoable (the left threads are listed by ?left=true and put back by POST /conversations/{id}/rejoin, which clears the departure and nothing else); and a support layer (queue, first-come assignment, open/pending/resolved with reopen).
 
-Contract: axes 16 · surface 55 · extension points 9 · operations 23 · error codes 80.
+Contract: axes 17 · surface 55 · extension points 10 · operations 23 · error codes 80.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -23,6 +23,8 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
   Seconds to wait for the block provider before treating the call as failed. Unlike a subject card, a timeout here is never shrugged off.
 - CHAT_KINDS [list, default ["direct", "group", "support"]] — Which conversation types are offered
   The enabled subset of direct (1:1), group and support threads. Drop "support" to run a pure peer-to-peer chat with no operator queue or assignment; drop "group" to allow only 1:1 direct threads. Creating (or, for support, operating on) a kind that is not enabled is refused. Values: any non-empty subset of direct, group, support.
+- DIRECT_MESSAGE_PUSH [bool, default false] — Notify on every direct message
+  A 1:1 message notifies the other person unless they have the thread open. Needs NOTIFICATION_TYPES["direct_message"]. Off by default.
 - EDIT_WINDOW_S [enum, default 0] — How long a message stays editable
   Seconds after posting during which the author may still correct their own message. Zero — the default — means there is no deadline. Deleting is unaffected: a message can always be taken back, and taking it back leaves a tombstone rather than a hole.
 - LOCATION_ATTACHMENTS [bool, default false] — Allow sharing a location
@@ -192,6 +194,8 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   The OPEN attachment-type registry — builtins (image, gif, video, audio, file) merged under the setting and then under register_attachment_type(), later wins, None removes. Stickers are the named next type: adding one is a settings line, not a contract change.
 - MODERATION_TARGET_TYPE [merge_registry]
   The stapel-moderation target type registered for chat messages (chat_message) when that module is installed and no host declared the type first — the host's declaration always wins.
+- PUSH_URL_BUILDER [dotted_path]
+  The route a chat notification opens (data.url). Default /chat/<conversation id>[?message=<id>].
 - SCOPE_PROVIDER [dotted_path]
   Swap how the opaque scope_key (workspace/org/tenant) is resolved from the request and enforced on querysets — the default is a single global scope; a host may return the active workspace_id so conversations are partitioned per tenant.
 - chat.message [comm_event]

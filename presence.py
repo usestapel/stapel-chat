@@ -52,6 +52,7 @@ guests is unaffected — the field the test reads does not exist there.
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import timedelta
 
 logger = logging.getLogger(__name__)
@@ -264,6 +265,39 @@ def touch(user_id) -> bool:
     )
 
 
+# ── who has this thread open ─────────────────────────────────────────────
+#
+# A lease per (user, conversation) in stapel-realtime's presence registry
+# (fleet-shared cache, ``STAPEL_REALTIME["PRESENCE_TTL_S"]``), written by the
+# conversation socket only. It says a socket is subscribed, not that anybody is
+# looking at the screen. An unreachable cache answers "nobody".
+
+
+def _viewer_key(user_id, conversation_id) -> str:
+    return f"{user_id}:conv.{uuid.UUID(str(conversation_id))}"
+
+
+def watch(user_id, conversation_id, session_id) -> None:
+    """A socket of this user is subscribed to this thread (also renews)."""
+    from stapel_realtime import presence as registry
+
+    registry.record_connect(
+        _viewer_key(user_id, conversation_id), session_id, family="chat"
+    )
+
+
+def unwatch(user_id, conversation_id, session_id) -> None:
+    from stapel_realtime import presence as registry
+
+    registry.record_disconnect(_viewer_key(user_id, conversation_id), session_id)
+
+
+def is_watching(user_id, conversation_id) -> bool:
+    from stapel_realtime import presence as registry
+
+    return bool(registry.is_live(_viewer_key(user_id, conversation_id))["live"])
+
+
 # ── fan-out ──────────────────────────────────────────────────────────────
 
 
@@ -319,6 +353,10 @@ def announce(user_id, *, online: bool, last_seen_at=None, online_until=None) -> 
             conversation_ids = [
                 cid for cid in conversation_ids if str(cid) not in listening
             ]
+    from .services import _blocked_direct_threads
+
+    blocked = _blocked_direct_threads(conversation_ids, user_id)
+    conversation_ids = [cid for cid in conversation_ids if cid not in blocked]
     for conversation_id in conversation_ids:
         broadcast_presence(
             conversation_id,
@@ -336,9 +374,12 @@ __all__ = [
     "for_user",
     "is_account",
     "is_online",
+    "is_watching",
     "on_connect",
     "on_disconnect",
     "readable_by",
     "snapshot",
     "touch",
+    "unwatch",
+    "watch",
 ]

@@ -600,6 +600,7 @@ class ChatCapabilitiesResponse:
         activity_states: Every activity state a client may announce (``ACTIVITY_STATES`` merged over the builtins), by name.
         subject_types: Subject types a conversation may be about (``SUBJECT_TYPES``), names only.
         moderation_target_type: The stapel-moderation target type a report about a message names (``MODERATION_TARGET_TYPE``); empty when messages are not reportable here.
+        direct_message_push: Whether a message in a direct thread notifies the other person (``DIRECT_MESSAGE_PUSH`` with a notification type named).
     """
 
     chat_kinds: List[str]
@@ -614,3 +615,4 @@ class ChatCapabilitiesResponse:
     activity_states: List[ActivityStateInfo]
     subject_types: List[str]
     moderation_target_type: str
+    direct_message_push: bool

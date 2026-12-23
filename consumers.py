@@ -375,6 +375,10 @@ def _do_edit(conversation_id, user_id, payload: dict) -> dict | None:
         return {"code": ERROR_DELETED, "message": "this message has been deleted"}
     except services.NotEditable as exc:
         return {"code": ERROR_NOT_EDITABLE, "message": str(exc)}
+    except services.SendRefused:
+        return {"code": ERROR_SEND_REFUSED, "message": "message not sent"}
+    except services.BlockCheckUnavailable:
+        return {"code": ERROR_UNAVAILABLE, "message": "try again shortly"}
     return None
 
 
@@ -556,6 +560,55 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
     #: Every write re-asks membership uncached: a participant removed by any
     #: path is refused at the next frame, not at the next reconnect.
     reauthorize_frames = frozenset({SEND, EDIT, DELETE, READ, DELIVERED, ACTIVITY})
+
+    # ── "this thread is open" (suppresses the direct-message push) ───────
+
+    async def connect(self):
+        self._watched_at = None
+        await super().connect()
+        if getattr(self, "group", None) is not None:
+            await self._watch()
+
+    async def receive_json(self, content, **kwargs):
+        # Any inbound frame, the heartbeat's pong included, renews the lease.
+        if getattr(self, "group", None) is not None:
+            await self._watch()
+        await super().receive_json(content, **kwargs)
+
+    async def disconnect(self, code):
+        await super().disconnect(code)
+        if getattr(self, "_watched_at", None) is None:
+            return
+        self._watched_at = None
+        await self._viewing_lease("unwatch")
+
+    async def _watch(self) -> None:
+        import time
+
+        from .conf import chat_settings
+
+        if not chat_settings.DIRECT_MESSAGE_PUSH:
+            return
+        now = time.monotonic()
+        if self._watched_at is not None and (
+            now - self._watched_at < self.presence_touch_interval_s
+        ):
+            return
+        self._watched_at = now
+        await self._viewing_lease("watch")
+
+    async def _viewing_lease(self, verb: str) -> None:
+        from . import presence
+
+        user_id = self._user_id()
+        if user_id is None:
+            return
+        try:
+            await database_sync_to_async(getattr(presence, verb))(
+                user_id, self.conversation_id, self.channel_name
+            )
+        except Exception:  # noqa: BLE001 — presence never closes a socket
+            logger.warning("chat: viewing lease %s failed", verb, exc_info=True)
 
     async def get_stream_key(self) -> str:
         kwargs = (self.scope.get("url_route") or {}).get("kwargs") or {}

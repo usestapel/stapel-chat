@@ -32,6 +32,7 @@ def main(argv=None):
     #   BLOCK_ENFORCEMENT     (enum) — whether a blocked user may still send
     #   BLOCK_FUNCTION        (str)  — who is asked, by name
     #   BLOCK_TIMEOUT_S       (int)  — how long to wait for that answer
+    #   DIRECT_MESSAGE_PUSH   (bool) — whether a direct message notifies
     #
     # There is deliberately NO realtime axis: the socket is the path, and a
     # deployment that cannot serve one fails manage.py check rather than
@@ -54,6 +55,7 @@ def main(argv=None):
         "BLOCK_ENFORCEMENT",
         "BLOCK_FUNCTION",
         "BLOCK_TIMEOUT_S",
+        "DIRECT_MESSAGE_PUSH",
     }
     return run_capabilities_cli(
         argv,
@@ -80,6 +82,7 @@ def main(argv=None):
                 "BLOCK_ENFORCEMENT": "chat.blocks",
                 "BLOCK_FUNCTION": "chat.blocks",
                 "BLOCK_TIMEOUT_S": "chat.blocks",
+                "DIRECT_MESSAGE_PUSH": "chat.notifications",
             }
         ),
         prog="stapel-chat-capabilities",

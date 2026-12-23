@@ -173,6 +173,21 @@
       }
     },
     {
+      "key": "DIRECT_MESSAGE_PUSH",
+      "kind": "bool",
+      "default": false,
+      "group": "chat.notifications",
+      "gates": {
+        "operations": [],
+        "co_gates": [],
+        "behavior": "A mention or reply replaces it; groups, rooms and support are unaffected."
+      },
+      "curated": {
+        "summary": "A 1:1 message notifies the other person unless they have the thread open. Needs NOTIFICATION_TYPES[\"direct_message\"]. Off by default.",
+        "business_label": "Notify on every direct message"
+      }
+    },
+    {
       "key": "SUBJECT_TYPES",
       "kind": "enum",
       "default": {},
@@ -253,6 +268,11 @@
       "name": "SCOPE_PROVIDER",
       "kind": "dotted_path",
       "summary": "Swap how the opaque scope_key (workspace/org/tenant) is resolved from the request and enforced on querysets — the default is a single global scope; a host may return the active workspace_id so conversations are partitioned per tenant."
+    },
+    {
+      "name": "PUSH_URL_BUILDER",
+      "kind": "dotted_path",
+      "summary": "The route a chat notification opens (data.url). Default /chat/<conversation id>[?message=<id>]."
     },
     {
       "name": "chat.message",

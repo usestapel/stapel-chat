@@ -31,6 +31,7 @@ SERVED = {
     "ACTIVITY_STATES": "activity_states",
     "SUBJECT_TYPES": "subject_types",
     "MODERATION_TARGET_TYPE": "moderation_target_type",
+    "DIRECT_MESSAGE_PUSH": "direct_message_push",
 }
 
 #: Axes a client has no use for: providers, function names and timeouts.

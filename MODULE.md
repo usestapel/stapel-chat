@@ -206,7 +206,7 @@ environment variable -> default. Read lazily at call time.
 
 | Key | Default | What it customizes | Semantics |
 |---|---|---|---|
-| `CHAT_KINDS` | `["direct","group","support"]` | Enabled conversation kinds | **axis** (list; drop `support` to disable the queue) |
+| `CHAT_KINDS` | `["direct","group","support"]` | Enabled conversation kinds | **axis** (list; drop `support` to disable the queue). Narrows the built-in kinds only: a host cannot add one, so the schema `enum` is the whole set |
 | `ATTACHMENTS` | `True` | Whether messages may carry attachments | **axis** (bool) |
 | `MAX_BODY_LENGTH` | `4000` | Hard cap on a text body (chars) | **axis** (int) |
 | `ATTACHMENT_TYPES` | `{}` | The attachment-type registry | **merge over builtins** (`None` removes) |
@@ -218,6 +218,8 @@ environment variable -> default. Read lazily at call time.
 | `MAX_PREVIEW_B64_BYTES` | `4096` | Ceiling on an inline `data:` preview | **axis** (int) |
 | `EDIT_WINDOW_S` | `0` | Seconds an author may still edit (0 = forever) | **axis** (int) |
 | `MODERATION_TARGET_TYPE` | `"chat_message"` | The stapel-moderation target registered for messages (`""` = none) | **axis** (enum) |
+| `DIRECT_MESSAGE_PUSH` | `False` | Whether a direct message notifies the other person (§13) | **axis** (bool) |
+| `PUSH_URL_BUILDER` | `stapel_chat.notify.default_push_url` | The route a chat notification opens (§13) | replace (dotted path) |
 | `SCOPE_PROVIDER` | `stapel_chat.scope.DefaultScopeProvider` | Scope resolution/filtering | replace (dotted path) |
 
 **There is no realtime key.** See *Why there is no realtime switch*.
@@ -233,8 +235,8 @@ time (runtime registrations included): `chat_kinds`, `attachments`,
 point, fields[]}`, the effective registry), `attachment_metadata`,
 `max_attachments`, `max_preview_b64_bytes`, `max_body_length`,
 `edit_window_s`, `activity_states[]` (`{name, ttl_s}`), `subject_types[]`
-(names only) and `moderation_target_type` (blank when stapel-moderation is
-absent or the axis is off). Server-only axes — `SUBJECT_CARD_TIMEOUT_S` and
+(names only), `moderation_target_type` (blank when stapel-moderation is
+absent or the axis is off) and `direct_message_push`. Server-only axes — `SUBJECT_CARD_TIMEOUT_S` and
 the three `BLOCK_*` — are not served; `tests/test_capabilities_endpoint.py`
 fails when a new axis is neither served nor named server-only. Core has no
 shared capabilities view yet; this one is local (a core extraction
@@ -504,8 +506,7 @@ the message exists.
 **Reconcile / backfill**: stapel-core's generic pass,
 `manage.py cdn_claims_sync --model chat.Message`, re-asserts every live
 message's claim additively (`old_hashes=[]`, idempotent, measured `added` /
-`unresolved` when the `cdn.refs_sync` Function is reachable). The old
-`manage.py chat_backfill_cdn_refs` is a deprecated alias of it until 0.19.0.
+`unresolved` when the `cdn.refs_sync` Function is reachable).
 Check the result with the CDN's own diagnostic,
 `manage.py cdn_sweep_unclaimed --dry-run --as-of +49h --json`.
 
@@ -661,6 +662,14 @@ independently deployable.
 | `create_direct` opens a thread that does not exist | **refused** (403) |
 | `create_direct` returns a thread that already exists | **allowed** — no provider call at all |
 | `post_message` into any direct thread | **refused** (403) |
+| `edit_message` in a direct thread | **refused** (403) |
+| typing / activity in a direct thread, either way | **not broadcast** |
+| presence between the two (live frame and REST) | **withheld** (reads offline) |
+
+The last two are signals, so a failing provider withholds them instead of
+answering 503. REST presence is keyed by user per response: a list page that
+holds the blocked thread shows that person offline in its other rows too.
+Read and delivery receipts are not filtered.
 
 **That middle row is the design, not an oversight.** Creating is a write;
 returning the pair's existing thread is a READ of history, and across this
@@ -853,25 +862,53 @@ hidden one does there:
 | notifications (§13) | never for a hidden message |
 | a reply's `reply_preview` (§14) | `state: "hidden"`, no text, no attachment marks, no thumbnail — for every reader, its author and moderators included; they read it whole by id (`GET …/messages/{id}`) |
 
-### 13. Notifications — mentions, replies, new topics (`notify.py`)
+### 13. Notifications — mentions, replies, direct messages, new topics (`notify.py`)
 
-General chatter is quiet. With `STAPEL_CHAT["NOTIFICATION_TYPES"]` naming a
-type per kind (all `""` = off by default), chat calls core's
-`request_notification` after commit:
+With `STAPEL_CHAT["NOTIFICATION_TYPES"]` naming a type per kind (all `""` =
+off by default), chat calls core's `request_notification` after commit:
 
 | kind | when | to whom |
 |---|---|---|
 | `mention` | a message's `mention_ids` (REST and socket `send`, ≤50) | the named users who read the conversation |
-| `reply` | a message replies to another | that message's author, if a reader (a mention wins: one notification) |
+| `reply` | a message replies to another | that message's author, if a reader |
+| `direct_message` | any message in a `direct` thread, **and `DIRECT_MESSAGE_PUSH` is on** (default off) | the other participant, unless viewing the thread |
 | `new_topic` | a manager creates a subjectless room over REST | `ScopeProvider.topic_audience(scope_key, room)` (base: nobody) ∩ readers |
+
+One notification per person and message: mention wins over reply, reply over
+direct message. Groups, rooms and support have no every-message kind. The
+axis on with no `direct_message` type is `stapel_chat.W008` and sends nothing;
+capabilities `direct_message_push` is true only when both are set.
 
 Never the sender, never for a system line or an idempotent retry, never for
 a message hidden or deleted by the time the commit lands. An id that is not a
 well-formed user pk is dropped, and a failure after commit is a log line,
-never the sender's response. Variables:
-`conversation_id`, `message_id`, `sender_id`, `title`, `preview` (140
-chars; `description`, `creator_id` for a topic); dedup key
+never the sender's response.
+
+**Registering and muting.** The host registers each type in
+`STAPEL_NOTIFICATIONS["TYPES"]`, with a `category` to let a user mute it.
+Quiet hours, preferences and device fan-out are stapel-notifications'.
+
+**Request.** Variables: `conversation_id`, `message_id`, `sender_id`,
+`title`, `preview` (140 chars; `description`, `creator_id` for a topic);
+`object_type="conversation"`, `object_id` (inbox item); `push_url`. Dedup key
 `chat.<kind>.<message or room id>.<user id>`.
+
+**Link.** `push_url` comes from `PUSH_URL_BUILDER`
+(`f(*, kind, conversation, message) -> str`; default
+`/chat/<conversation id>[?message=<id>]`; `""` = none) and reaches the device
+as `data.url`. `data` carries no `conversation_id` of its own: read it from
+the URL.
+
+**Viewing.** The `direct_message` kind is skipped when the recipient's read
+marker already covers the message, or a conversation socket of theirs is
+subscribed to the thread (a lease in stapel-realtime's presence registry,
+`STAPEL_REALTIME["PRESENCE_TTL_S"]`). It is per user, not per device: a thread
+left open anywhere, a background tab included, silences every device. It needs
+a cache shared by the ASGI and web processes; without one the push is sent. A
+socket that dies without disconnecting suppresses until the lease lapses.
+
+**Known limitation.** Several messages in one thread arrive as separate
+notifications: the request API has no collapse key.
 
 ### 14. Replies — `reply_preview`, a message by id, the window around it
 
@@ -1541,6 +1578,10 @@ Two rules hold in this suite and are worth reusing:
   `STAPEL_TEST_STRICT_SIBLINGS=1`, which turns a missing *declared* sibling
   from a skip into a failure — because there the extra is installed, so a skip
   would mean the install step silently did not run.
+
+The row-lock and race tests (`tests/test_concurrency_postgres.py`, marker
+`postgres`) run in the CI `postgres` job; with `STAPEL_TEST_DATABASE_URL` set,
+one of them skipping fails the run.
 
 ## App-layer override vs upstream contribution — rule of thumb
 

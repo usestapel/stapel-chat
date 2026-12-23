@@ -180,8 +180,10 @@
         "not_editable",
         "not_found",
         "room_closed",
+        "send_refused",
         "too_long",
         "unauthorized",
+        "unavailable",
         "write_forbidden"
       ]
     },
@@ -614,6 +616,7 @@
     "send_refused": {
       "origin": "chat",
       "answers": [
+        "edit",
         "send"
       ]
     },
@@ -639,6 +642,7 @@
     "unavailable": {
       "origin": "chat",
       "answers": [
+        "edit",
         "send"
       ]
     },

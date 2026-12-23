@@ -31,6 +31,9 @@ deployment that shipped "updates every few seconds" never chose it either.
 | ATTACHMENT_URL_CACHE_S | env | tuning: seconds a CDN describe snapshot (and its URLs) is reused across reads. Attachments are stored as refs and every read resolves fresh URLs; keep this well under stapel-cdn's `SIGNED_MEDIA_TTL_SECONDS`. A snapshot still pending at the CDN (`meta_reason: not_generated`) is cached for `min(this, 3)` seconds only. 0 disables the cache. | no | 60 |
 | MAX_PREVIEW_B64_BYTES | env | axis: ceiling on an inline `data:` preview (micro-thumbnail / poster / waveform) — untrusted bytes rendered on other people's screens. Matches stapel-cdn's MICRO_PREVIEW_MAX_BYTES and is measured the same way. | no | 4096 |
 | EDIT_WINDOW_S | env | axis: seconds an author may still edit their own message; 0 = no deadline. | no | 0 |
+| DIRECT_MESSAGE_PUSH | env | axis: whether every message in a direct thread asks for a notification to the other participant (skipped while they have it open). Needs NOTIFICATION_TYPES["direct_message"] (`stapel_chat.W008`). | no | false |
+| NOTIFICATION_TYPES | env | wiring: notification type per kind {mention, reply, new_topic, direct_message}; "" = off. A dict: set it in `STAPEL_CHAT`. | no | all "" |
+| PUSH_URL_BUILDER | env | dotted path `f(*, kind, conversation, message) -> str`: the route a chat notification opens (`push_url` → `data.url`). Never read from an env var. | no | stapel_chat.notify.default_push_url |
 | SCOPE_PROVIDER | env | dotted path to a ScopeProvider (resolve/filter the opaque scope_key). | no | stapel_chat.scope.DefaultScopeProvider |
 | PRESENCE_TTL_S | env | tuning: seconds a live socket's evidence of life stands without renewal. Keep it above PRESENCE_WRITE_THROTTLE_S. | no | 90 |
 | PRESENCE_WRITE_THROTTLE_S | env | tuning: least seconds between two presence writes for one user; 0 writes on every touch. | no | 30 |

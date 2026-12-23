@@ -176,11 +176,15 @@ def test_capabilities_axes():
         "BLOCK_TIMEOUT_S",
         # 0.16.0 — the builtin `location` attachment, off by default.
         "LOCATION_ATTACHMENTS",
+        # The direct-message notification, off by default.
+        "DIRECT_MESSAGE_PUSH",
     }
     assert axes["CHAT_KINDS"]["kind"] == "list"
     assert axes["ATTACHMENTS"]["kind"] == "bool"
     assert axes["LOCATION_ATTACHMENTS"]["kind"] == "bool"
     assert axes["LOCATION_ATTACHMENTS"]["default"] is False
+    assert axes["DIRECT_MESSAGE_PUSH"]["kind"] == "bool"
+    assert axes["DIRECT_MESSAGE_PUSH"]["default"] is False
     # Behavioral, not gating: they change what endpoints accept, not which exist.
     for axis in axes.values():
         assert axis["gates"]["operations"] == []
@@ -241,3 +245,18 @@ def test_readme_version_matches_the_package():
 
     pyproject = tomllib.loads((REPO / "pyproject.toml").read_text())
     assert resolve_version(load_inputs(REPO)) == pyproject["project"]["version"]
+
+
+@pytest.mark.parametrize("name", ["schema.json", "schema.v2.json"])
+def test_conversation_kind_is_an_enum_in_the_schema(name):
+    from stapel_chat.models import ConversationKind
+
+    schemas = json.loads((DOCS / name).read_text())["components"]["schemas"]
+
+    def enum(node):
+        return node["allOf"][0]["enum"]
+
+    for component in ("ConversationResponse", "CreateConversationRequest"):
+        assert enum(schemas[component]["properties"]["kind"]) == ConversationKind.values
+    kinds = schemas["ChatCapabilitiesResponse"]["properties"]["chat_kinds"]
+    assert enum(kinds["items"]) == ConversationKind.values

@@ -649,6 +649,7 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
     from .activity import get_activity_states
     from .attachments import get_attachment_types
     from .moderation import moderation_installed
+    from .notify import direct_message_push_enabled
     from .subjects import subject_type_names
 
     return ChatCapabilitiesResponse(
@@ -679,6 +680,7 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
             str(chat_settings.MODERATION_TARGET_TYPE or "")
             if moderation_installed() else ""
         ),
+        direct_message_push=direct_message_push_enabled(),
     )
 
 
@@ -1437,6 +1439,10 @@ class MessageDetailView(SerializerSeamMixin, APIView):
             return StapelErrorResponse(400, ERR_400_MESSAGE_DELETED)
         except services.NotEditable:
             return StapelErrorResponse(400, ERR_400_NOT_EDITABLE)
+        except services.SendRefused:
+            return StapelErrorResponse(403, ERR_403_SEND_REFUSED)
+        except services.BlockCheckUnavailable:
+            return StapelErrorResponse(503, ERR_503_BLOCKS_UNAVAILABLE)
         response_cls = self.get_response_serializer_class()
         return StapelResponse(
             response_cls(

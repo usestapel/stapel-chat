@@ -1,3 +1,6 @@
+import os
+
+
 def _optional_test_apps() -> tuple:
     from importlib.util import find_spec
 
@@ -44,6 +47,28 @@ def pytest_configure(config):
 
 
 import pytest  # noqa: E402
+
+#: The skip reason of a PostgreSQL-only test (stapel-core's convention).
+POSTGRES_ONLY_REASON = "needs a real Postgres"
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """With STAPEL_TEST_DATABASE_URL set, a PostgreSQL-only test (marker
+    ``postgres``, or the reason above) that skips is an error: the PostgreSQL
+    job cannot go green by not running them."""
+    outcome = yield
+    report = outcome.get_result()
+    if not report.skipped or not os.environ.get("STAPEL_TEST_DATABASE_URL"):
+        return
+    longrepr = report.longrepr
+    reason = longrepr[2] if isinstance(longrepr, tuple) and len(longrepr) == 3 else str(longrepr)
+    if item.get_closest_marker("postgres") or POSTGRES_ONLY_REASON in str(reason):
+        report.outcome = "failed"
+        report.longrepr = (
+            "a PostgreSQL-only test was skipped although STAPEL_TEST_DATABASE_URL "
+            f"is set: {reason}"
+        )
 
 
 @pytest.fixture(autouse=True)

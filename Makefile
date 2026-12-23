@@ -139,7 +139,10 @@ PYTHON ?= python3
 # is that a hidden message is redacted on every SHARED surface (frames,
 # replay, inbox line, search, events) for everyone, author included, and
 # readable whole only over REST by its author and the scope's moderators.
-LLMS_BUDGET ?= 9200
+# Raised after 0.18.0, from 9200, by 200: the direct-message axis and the push-link
+# seam. The lines an agent needs are that the push also takes a named
+# notification type, and where its link comes from.
+LLMS_BUDGET ?= 9400
 
 .PHONY: contract contract-check
 
