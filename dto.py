@@ -595,6 +595,7 @@ class ChatCapabilitiesResponse:
         attachment_metadata: ``cdn`` (the server describes every media attachment) or ``client`` (the server stores what the client sends: send ``aspect``, ``preview_b64`` and the rest yourself) (``ATTACHMENT_METADATA``).
         max_attachments: Attachments per message (``MAX_ATTACHMENTS``).
         max_group_participants: Other people one group may be created with (``MAX_GROUP_PARTICIPANTS``).
+        blocks_enforced: Whether a block closes direct threads in this deployment (``BLOCK_ENFORCEMENT`` and a provider that can serve it). Says nothing about any person.
         max_preview_b64_bytes: Ceiling on an inline ``preview_b64`` data URI a client sends (``MAX_PREVIEW_B64_BYTES``).
         max_body_length: Characters in one message body (``MAX_BODY_LENGTH``).
         edit_window_s: Seconds after posting an author may still edit; ``0`` = no deadline (``EDIT_WINDOW_S``).
@@ -612,6 +613,7 @@ class ChatCapabilitiesResponse:
     attachment_metadata: str
     max_attachments: int
     max_group_participants: int
+    blocks_enforced: bool
     max_preview_b64_bytes: int
     max_body_length: int
     edit_window_s: int

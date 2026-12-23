@@ -655,6 +655,61 @@ def _access_policy_issues(types: dict) -> list:
     return issues
 
 
+def _block_user_id_issues(name: str, required: bool):
+    """E026 / W013 / W012 — integer user ids and the default block provider;
+    ``None`` when that is not this host. Only what the configuration shows."""
+    from django.db.models import IntegerField
+    from stapel_core.comm import comm_setting
+
+    from . import blocks
+    from .conf import DEFAULTS, chat_settings
+
+    mismatch = blocks.ids_mismatch_reason()
+    transport = str(comm_setting("FUNCTION_TRANSPORT", "inprocess") or "")
+    if not mismatch and (
+        transport == "inprocess"
+        or name != DEFAULTS["BLOCK_FUNCTION"]
+        or not isinstance(blocks._user_pk_field(), IntegerField)
+        or blocks.provider_unreachable_reason()
+    ):
+        return None
+    if "direct" not in chat_settings.CHAT_KINDS:
+        return []
+    own = "Name a provider that takes these ids in STAPEL_CHAT['BLOCK_FUNCTION']"
+    if not mismatch:
+        return [
+            checks.Warning(
+                f"This project's user ids are integers. If {name!r} is served by "
+                "stapel-profiles, which takes UUIDs only, every new direct "
+                "thread and every direct message answers 503.",
+                hint=f"{own}, or set STAPEL_CHAT['BLOCK_ENFORCEMENT'] = 'off' if "
+                     "this deployment has no blocks.",
+                id="stapel_chat.W012",
+            )
+        ]
+    if required:
+        return [
+            checks.Error(
+                "STAPEL_CHAT['BLOCK_ENFORCEMENT'] is 'required' and the block "
+                f"provider {name!r} cannot serve this project: {mismatch}. Every "
+                "new direct thread and every direct message answers 503.",
+                hint=f"{own}, or drop 'required'.",
+                id="stapel_chat.E026",
+            )
+        ]
+    return [
+        checks.Warning(
+            f"Blocks are NOT in effect in this deployment: {mismatch}, so "
+            f"{name!r} is not asked and direct messages are delivered whoever "
+            "has blocked whom.",
+            hint=f"{own}, or declare the choice in "
+                 "STAPEL_CHAT['BLOCK_ENFORCEMENT']: 'required' (refuse to run "
+                 "without blocks) or 'off' (this deployment has none).",
+            id="stapel_chat.W013",
+        )
+    ]
+
+
 @checks.register(checks.Tags.security)
 def check_block_enforcement(app_configs, **kwargs):
     """Say out loud, at every boot, whether blocks are enforced here.
@@ -700,8 +755,12 @@ def check_block_enforcement(app_configs, **kwargs):
             )
         ]
 
-    reason = provider_unreachable_reason()
     name = (chat_settings.BLOCK_FUNCTION or "").strip()
+    by_ids = _block_user_id_issues(name, mode == ENFORCEMENT_REQUIRED)
+    if by_ids is not None:
+        return by_ids
+
+    reason = provider_unreachable_reason()
     if not reason:
         from stapel_core.comm import comm_setting
 
@@ -881,59 +940,6 @@ def check_viewing_lease(app_configs, **kwargs):
             hint="Point CACHES['default'] at a shared backend (Redis), or set "
                  "STAPEL_CHAT['VIEWING_LEASE_S'] = 0 to say so on purpose.",
             id="stapel_chat.W010",
-        )
-    ]
-
-
-@checks.register(checks.Tags.security)
-def check_block_user_ids(app_configs, **kwargs):
-    """E026 / W012 — integer user ids and the default block provider.
-
-    stapel-profiles refuses an id that is not a UUID, and a refused question is
-    an outage: every new direct thread and every direct message would be a 503.
-    """
-    from django.db.models import IntegerField
-    from stapel_core.comm import comm_setting, function_registry
-
-    from . import blocks
-    from .conf import DEFAULTS, chat_settings
-
-    name = (chat_settings.BLOCK_FUNCTION or "").strip()
-    if (
-        not isinstance(blocks._user_pk_field(), IntegerField)
-        or "direct" not in chat_settings.CHAT_KINDS
-        or blocks.enforcement_mode() == blocks.ENFORCEMENT_OFF
-        or name != DEFAULTS["BLOCK_FUNCTION"]
-        or blocks.provider_unreachable_reason()
-    ):
-        return []
-    message = (
-        f"This project's user ids are integers, and {name!r} as stapel-profiles "
-        "serves it answers for UUIDs only"
-    )
-    hint = (
-        "Name a provider that takes these ids in STAPEL_CHAT['BLOCK_FUNCTION'], "
-        "or set STAPEL_CHAT['BLOCK_ENFORCEMENT'] = 'off' if this deployment has "
-        "no blocks."
-    )
-    if str(comm_setting("FUNCTION_TRANSPORT", "inprocess") or "") == "inprocess":
-        provider = str(getattr(function_registry.get(name), "__module__", ""))
-        if provider.split(".")[0] != "stapel_profiles":
-            return []
-        return [
-            checks.Error(
-                f"{message}: every new direct thread and every direct message "
-                "answers 503.",
-                hint=hint,
-                id="stapel_chat.E026",
-            )
-        ]
-    return [
-        checks.Warning(
-            f"{message}. If that is what is deployed, every new direct thread "
-            "and every direct message answers 503.",
-            hint=hint,
-            id="stapel_chat.W012",
         )
     ]
 

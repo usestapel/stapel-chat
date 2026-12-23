@@ -9,7 +9,7 @@ import pytest
 from stapel_core.comm import function_registry
 
 from stapel_chat import services
-from stapel_chat.checks import check_block_enforcement, check_block_user_ids
+from stapel_chat.checks import check_block_enforcement
 from stapel_chat.blocks import PAIRS_PER_CALL, BlockCheckUnavailable, blocked_pairs
 from stapel_chat.models import Conversation
 
@@ -138,9 +138,7 @@ def _open_and_send(client, ann, ben):
 
 
 def _boot():
-    return [
-        i.id for i in check_block_enforcement(None) + check_block_user_ids(None)
-    ]
+    return [i.id for i in check_block_enforcement(None)]
 
 
 def test_host_without_profiles_works_and_is_told_blocks_are_off(pair, api_client):  # noqa: F811
@@ -154,12 +152,10 @@ def test_host_with_profiles_and_uuid_ids_works_in_silence(pair, profiles, api_cl
     assert _boot() == []
 
 
-@requires_profiles
-def test_host_with_profiles_and_integer_ids_fails_at_boot(
-    pair, profiles, api_client, monkeypatch  # noqa: F811
-):
-    """The suite's user model has UUIDs, so the ids are turned into integers
-    where chat asks and the model's key is described as one."""
+@pytest.fixture
+def integer_ids(monkeypatch):
+    """A host whose user ids are integers: the key's type says so, and so do
+    the ids chat asks about (the suite's own user model has UUIDs)."""
     from django.db.models import BigAutoField
 
     from stapel_chat import blocks
@@ -170,43 +166,80 @@ def test_host_with_profiles_and_integer_ids_fails_at_boot(
         services, "blocked_pairs",
         lambda pairs: real([(uuid.UUID(a).int, uuid.UUID(b).int) for a, b in pairs]),
     )
+
+
+def _blocks_in_effect(client):
+    return client.get("/chat/api/v1/capabilities").json()["blocks_enforced"]
+
+
+@requires_profiles
+def test_integer_ids_in_auto_work_without_blocks_and_say_so(
+    pair, profiles, integer_ids, api_client  # noqa: F811
+):
+    assert _open_and_send(api_client, *pair) == (201, 201)
+    assert _boot() == ["stapel_chat.W013"]
+    assert _blocks_in_effect(api_client) is False
+
+
+@requires_profiles
+def test_integer_ids_in_required_are_an_error_at_boot(
+    pair, profiles, integer_ids, api_client, settings  # noqa: F811
+):
+    settings.STAPEL_CHAT = {"BLOCK_ENFORCEMENT": "required"}
     assert _open_and_send(api_client, *pair) == (503, 503)
     assert _boot() == ["stapel_chat.E026"]
+    assert _blocks_in_effect(api_client) is True
 
 
 @requires_profiles
 @pytest.mark.parametrize("transport, config, ids", [
     ("http", {}, ["stapel_chat.W012"]),  # the default name, served elsewhere
     ("nats", {"BLOCK_ENFORCEMENT": "required"}, ["stapel_chat.W012"]),
-    ("inprocess", {}, ["stapel_chat.E026"]),
-    ("inprocess", {"BLOCK_ENFORCEMENT": "off"}, []),
+    ("inprocess", {}, ["stapel_chat.W013"]),
+    ("inprocess", {"BLOCK_ENFORCEMENT": "off"}, ["stapel_chat.W004"]),
     ("inprocess", {"CHAT_KINDS": ["group"]}, []),
     ("http", {"BLOCK_FUNCTION": "acme.blocks"}, []),
 ])
 def test_integer_ids_are_reported_as_surely_as_they_are_known(
-    profiles, settings, monkeypatch, transport, config, ids
+    profiles, integer_ids, settings, transport, config, ids
 ):
-    from django.db.models import AutoField
-
-    monkeypatch.setattr("stapel_chat.blocks._user_pk_field", lambda: AutoField())
     settings.STAPEL_COMM = {
-        "FUNCTION_TRANSPORT": transport, "FUNCTION_ROUTES": {"profiles.": "http://fn", "acme.": "http://fn"},
+        "FUNCTION_TRANSPORT": transport,
+        "FUNCTION_ROUTES": {"profiles.": "http://fn", "acme.": "http://fn"},
     }
     settings.STAPEL_CHAT = config
-    assert [i.id for i in check_block_user_ids(None)] == ids
+    assert _boot() == ids
 
 
-def test_a_provider_of_the_host_s_own_may_take_any_id(monkeypatch):
-    from django.db.models import AutoField
+@requires_profiles
+@pytest.mark.parametrize("mode", ["auto", "required"])
+def test_a_malformed_id_in_a_request_never_switches_blocks_off(
+    pair, profiles, api_client, settings, mode  # noqa: F811
+):
+    """Whether the provider fits this host is read from its configuration,
+    never learned from a failure."""
+    settings.STAPEL_CHAT = {"BLOCK_ENFORCEMENT": mode}
+    ann, ben = pair
+    _block(ben, ann)
+    api_client.force_authenticate(user=ann)
+    for bad in ("abc", "7", ""):
+        answer = api_client.post(
+            URL, {"kind": "direct", "participant_ids": [bad]}, format="json"
+        )
+        assert answer.status_code in (400, 403)
+        with pytest.raises(BlockCheckUnavailable):
+            blocked_pairs([(ann.pk, bad or "x")])
+    assert _open_and_send(api_client, ann, ben) == (403, 403)
+    assert _blocks_in_effect(api_client) is True
+    assert _boot() == []
 
-    monkeypatch.setattr("stapel_chat.blocks._user_pk_field", lambda: AutoField())
+
+@pytest.mark.parametrize("answer, status", [({"blocked": []}, 201), (None, 503), ({}, 503)])
+def test_a_provider_of_the_host_s_own_may_take_any_id(
+    pair, integer_ids, api_client, answer, status  # noqa: F811
+):
+    """It is asked, so its outage is an outage."""
     function_registry._providers.pop(NAME, None)
-    function_registry.register(NAME, lambda payload: {"blocked": []})
-    assert check_block_user_ids(None) == []
-
-
-def test_no_provider_at_all_has_nothing_to_choke_on(monkeypatch):
-    from django.db.models import AutoField
-
-    monkeypatch.setattr("stapel_chat.blocks._user_pk_field", lambda: AutoField())
-    assert check_block_user_ids(None) == []
+    function_registry.register(NAME, lambda payload: answer)
+    assert _open_and_send(api_client, *pair) == (status, status)
+    assert _boot() == []

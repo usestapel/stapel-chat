@@ -2544,6 +2544,10 @@
             "type": "integer",
             "description": "Other people one group may be created with (``MAX_GROUP_PARTICIPANTS``)"
           },
+          "blocks_enforced": {
+            "type": "boolean",
+            "description": "Whether a block closes direct threads in this deployment (``BLOCK_ENFORCEMENT`` and a provider that can serve it). Says nothing about any person"
+          },
           "max_preview_b64_bytes": {
             "type": "integer",
             "description": "Ceiling on an inline ``preview_b64`` data URI a client sends (``MAX_PREVIEW_B64_BYTES``)"
@@ -2581,6 +2585,7 @@
           "attachment_metadata",
           "attachment_types",
           "attachments",
+          "blocks_enforced",
           "chat_kinds",
           "direct_message_push",
           "edit_window_s",

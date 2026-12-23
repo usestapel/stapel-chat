@@ -25,11 +25,14 @@ thread. No migration.
   More is 400 `error.400.chat_too_many_participants`, with nothing created. A
   host with larger groups raises the setting. `stapel_chat.E025` for a value
   that is not an integer >= 1.
-- **Integer user ids with stapel-profiles in the same process** answer 503 on
-  every new direct thread and direct message, because that provider takes UUIDs
-  only. `manage.py check` now refuses this (`stapel_chat.E026`; `W012` where the
-  provider is another service): name your own `BLOCK_FUNCTION`, or set
-  `BLOCK_ENFORCEMENT` to `off`.
+- **Integer user ids with stapel-profiles in the same process.** Before: that
+  provider refuses an id that is not a UUID, and chat answered 503 to every new
+  direct thread and direct message. Now: with `BLOCK_ENFORCEMENT` at `auto`
+  direct messages work and blocks are not in effect, which `manage.py check`
+  (`stapel_chat.W013`) and capabilities (`blocks_enforced: false`) say; with
+  `required` it is a boot error (`stapel_chat.E026`). To have blocks, name your
+  own `BLOCK_FUNCTION`. Where the provider is another service nothing changes
+  but a warning (`stapel_chat.W012`).
 - **Clients MUST keep the highest read and delivery marker they have seen.** A
   block, a repaired marker or an erased last message can show a lower one.
 
@@ -102,6 +105,9 @@ thread. No migration.
 
 ### Known limitations
 
+- A user model with a text primary key holding ids that are not UUIDs is not
+  recognised at boot: with stapel-profiles every direct message there answers
+  503. Such a host names its own `BLOCK_FUNCTION` or sets `off`.
 - Blocks apply to direct threads only; group conversations do not consult them.
 - The last marker shown is not stored, so the value the server shows is not
   fully monotonic (see Upgrade).

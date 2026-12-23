@@ -236,12 +236,13 @@ client shapes its UI by, with this deployment's values, read at request
 time (runtime registrations included): `chat_kinds`, `attachments`,
 `location_attachments`, `attachment_types[]` (`{name, preview_kind, media,
 point, fields[]}`, the effective registry), `attachment_metadata`,
-`max_attachments`, `max_group_participants`, `max_preview_b64_bytes`, `max_body_length`,
+`max_attachments`, `max_group_participants`, `blocks_enforced` (whether blocks
+are in effect here), `max_preview_b64_bytes`, `max_body_length`,
 `edit_window_s`, `activity_states[]` (`{name, ttl_s}`), `subject_types[]`
 (names only), `moderation_target_type` (blank when stapel-moderation is
 absent or the axis is off), `direct_message_push` and `viewing_lease_s` (0
 where the `viewing` frame changes nothing). Server-only axes —
-`SUBJECT_CARD_TIMEOUT_S`, the three `BLOCK_*` and
+`SUBJECT_CARD_TIMEOUT_S`, `BLOCK_FUNCTION`, `BLOCK_TIMEOUT_S` and
 `DIRECT_MESSAGE_AUTHORIZER` (a dotted path) — are not served; `tests/test_capabilities_endpoint.py`
 fails when a new axis is neither served nor named server-only. Core has no
 shared capabilities view yet; this one is local (a core extraction
@@ -724,6 +725,18 @@ stand between somebody and their own correspondence**.
 | `required` | enforced | **503**, `E017` at boot | **503** |
 | `off` | not asked, `W004` | not asked, `W004` | not asked, `W004` |
 
+**A provider that cannot serve this host counts as absent.** stapel-profiles in
+this process takes UUIDs only. With integer user ids, `auto` runs without
+blocks and says so (`stapel_chat.W013`, capabilities `blocks_enforced: false`),
+and `required` refuses at boot (`stapel_chat.E026`) and answers 503. This is
+read from the type of the user model's key and the registered provider, never
+from a failure at run time: a malformed id in a request fails that request and
+changes nothing for anybody else. **Known limit:** a text key holding ids that
+are not UUIDs is not seen at boot; every direct message there is a 503 until
+the host names its own `BLOCK_FUNCTION` or sets `off`. Where the default name
+is served by another service, integer ids only warn (`stapel_chat.W012`): this
+process cannot see who answers, so it goes on asking.
+
 `off` is how a deployment says it has no blocks: nobody is asked, so there is
 no outage to have.
 
@@ -737,11 +750,9 @@ is asked in parts of 500 under one `BLOCK_TIMEOUT_S`, and one failed part fails
 the whole question. A host that lowers `PROFILES_PAIRS_MAX` below the size of
 its pages or of `PRESENCE_FANOUT_LIMIT` (200 each at most, by default) brings
 the outage back. A deployment whose user ids are not UUIDs needs its own
-`BLOCK_FUNCTION`, or `off`: with integer ids and stapel-profiles in this
-process `manage.py check` refuses (`stapel_chat.E026`), and where the default
-name is served by another service it warns (`stapel_chat.W012`).
+`BLOCK_FUNCTION` to have blocks at all.
 
-| During an outage | |
+| During an outage (a provider that can serve this host and does not answer), in `auto` and `required` | |
 |---|---|
 | open a new direct thread, send or edit in one | **503** `error.503.chat_blocks_unavailable` |
 | typing and other activity, live receipts | withheld; the marker itself moves |

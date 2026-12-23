@@ -78,8 +78,42 @@ class BlockCheckUnavailable(Exception):
     """
 
 
+def _user_pk_field():
+    from django.contrib.auth import get_user_model
+
+    return get_user_model()._meta.pk
+
+
+def ids_mismatch_reason() -> str:
+    """Why the provider in this process cannot serve this host's user ids, or
+    ``""``: stapel-profiles answers for UUIDs only.
+
+    Read from the host's configuration (the type of the user model's key, the
+    provider registered) and from nothing else. An id in a request must never
+    be able to change the answer, or one malformed id would switch blocks off
+    for everybody. A text key holding other ids is therefore not seen here.
+    """
+    from django.db.models import IntegerField
+    from stapel_core.comm import comm_setting, function_registry
+
+    from .conf import chat_settings
+
+    if str(comm_setting("FUNCTION_TRANSPORT", "inprocess") or "") != "inprocess":
+        return ""
+    if not isinstance(_user_pk_field(), IntegerField):
+        return ""
+    try:
+        provider = function_registry.get((chat_settings.BLOCK_FUNCTION or "").strip())
+    except Exception:  # noqa: BLE001 — nobody registered: another reason
+        return ""
+    if str(getattr(provider, "__module__", "")).split(".")[0] != "stapel_profiles":
+        return ""
+    return "this project's user ids are integers and stapel-profiles takes UUIDs only"
+
+
 def provider_unreachable_reason() -> str:
-    """Why the block provider cannot be called, or ``""`` when it can."""
+    """Why the block provider cannot be used here at all, or ``""`` when it
+    can: it is not there, or it cannot serve this host's user ids."""
     from stapel_core.comm import function_unreachable_reason
 
     from .conf import chat_settings
@@ -87,7 +121,16 @@ def provider_unreachable_reason() -> str:
     name = (chat_settings.BLOCK_FUNCTION or "").strip()
     if not name:
         return "no BLOCK_FUNCTION is configured"
-    return function_unreachable_reason(name) or ""
+    return function_unreachable_reason(name) or ids_mismatch_reason()
+
+
+def blocks_enforced() -> bool:
+    """Whether blocks are in effect in this deployment. An outage does not
+    change it: a send then answers 503, never "allowed"."""
+    mode = enforcement_mode()
+    if mode == ENFORCEMENT_AUTO:
+        return not provider_unreachable_reason()
+    return mode == ENFORCEMENT_REQUIRED
 
 
 def enforcement_mode() -> str:
@@ -163,12 +206,6 @@ def _now() -> float:
     return time.monotonic()
 
 
-def _user_pk_field():
-    from django.contrib.auth import get_user_model
-
-    return get_user_model()._meta.pk
-
-
 def _read_answer(name: str, answer) -> set:
     """The pairs in ``{"blocked": [[a, b], ...]}``. Any other shape is a
     provider that did not answer, never one that said "nobody"."""
@@ -196,7 +233,9 @@ __all__ = [
     "ENFORCEMENT_REQUIRED",
     "PAIRS_PER_CALL",
     "blocked_pairs",
+    "blocks_enforced",
     "enforcement_mode",
+    "ids_mismatch_reason",
     "is_blocked",
     "provider_unreachable_reason",
 ]

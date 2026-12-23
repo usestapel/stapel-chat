@@ -661,6 +661,7 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
     from .moderation import moderation_installed
     from .notify import direct_message_push_enabled
     from .authorize import max_group_participants
+    from .blocks import blocks_enforced
     from .presence import viewing_lease_s
     from .subjects import subject_type_names
 
@@ -681,6 +682,7 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
         attachment_metadata=str(chat_settings.ATTACHMENT_METADATA),
         max_attachments=int(chat_settings.MAX_ATTACHMENTS),
         max_group_participants=max_group_participants(),
+        blocks_enforced=blocks_enforced(),
         max_preview_b64_bytes=int(chat_settings.MAX_PREVIEW_B64_BYTES),
         max_body_length=int(chat_settings.MAX_BODY_LENGTH),
         edit_window_s=int(chat_settings.EDIT_WINDOW_S),
