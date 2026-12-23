@@ -33,10 +33,13 @@ def main(argv=None):
     #   BLOCK_FUNCTION        (str)  — who is asked, by name
     #   BLOCK_TIMEOUT_S       (int)  — how long to wait for that answer
     #   DIRECT_MESSAGE_PUSH   (bool) — whether a direct message notifies
+    #   VIEWING_LEASE_S       (int)  — how long "on screen" holds it back
+    #   DIRECT_MESSAGE_AUTHORIZER (dotted path) — who may write to whom;
+    #                                 also an extension seam
     #
     # There is deliberately NO realtime axis: the socket is the path, and a
     # deployment that cannot serve one fails manage.py check rather than
-    # degrading into a polling product. SCOPE_PROVIDER is the one extension
+    # degrading into a polling product. SCOPE_PROVIDER is an extension
     # seam (curated in docs/capabilities.meta.json), not an axis.
     axes = {
         "CHAT_KINDS",
@@ -56,6 +59,8 @@ def main(argv=None):
         "BLOCK_FUNCTION",
         "BLOCK_TIMEOUT_S",
         "DIRECT_MESSAGE_PUSH",
+        "VIEWING_LEASE_S",
+        "DIRECT_MESSAGE_AUTHORIZER",
     }
     return run_capabilities_cli(
         argv,
@@ -83,6 +88,8 @@ def main(argv=None):
                 "BLOCK_FUNCTION": "chat.blocks",
                 "BLOCK_TIMEOUT_S": "chat.blocks",
                 "DIRECT_MESSAGE_PUSH": "chat.notifications",
+                "VIEWING_LEASE_S": "chat.notifications",
+                "DIRECT_MESSAGE_AUTHORIZER": "chat.direct",
             }
         ),
         prog="stapel-chat-capabilities",

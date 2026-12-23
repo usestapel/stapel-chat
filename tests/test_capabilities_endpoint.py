@@ -32,6 +32,7 @@ SERVED = {
     "SUBJECT_TYPES": "subject_types",
     "MODERATION_TARGET_TYPE": "moderation_target_type",
     "DIRECT_MESSAGE_PUSH": "direct_message_push",
+    "VIEWING_LEASE_S": "viewing_lease_s",
 }
 
 #: Axes a client has no use for: providers, function names and timeouts.
@@ -40,6 +41,7 @@ SERVER_ONLY = {
     "BLOCK_ENFORCEMENT": "a refusal is the same 403 whatever the mode",
     "BLOCK_FUNCTION": "a server-side comm function name",
     "BLOCK_TIMEOUT_S": "how long the server waits for the block store",
+    "DIRECT_MESSAGE_AUTHORIZER": "a server-side dotted path; a refusal is the same 403",
 }
 
 

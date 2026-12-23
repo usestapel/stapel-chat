@@ -795,3 +795,70 @@ def check_direct_message_push(app_configs, **kwargs):
             id="stapel_chat.W008",
         )
     ]
+
+
+@checks.register(checks.Tags.security)
+def check_direct_message_authorizer(app_configs, **kwargs):
+    """E023 — nothing can answer who may write to whom, so every direct
+    message is refused. W009 — the push is on and the answer is "everybody"."""
+    from .authorize import allow_any
+    from .conf import chat_settings
+
+    try:
+        authorizer = chat_settings.DIRECT_MESSAGE_AUTHORIZER
+        problem = "" if callable(authorizer) else "it is not a callable"
+    except Exception as exc:  # noqa: BLE001 — reported, not raised
+        authorizer, problem = None, f"it could not be imported: {exc}"
+    if problem:
+        return [
+            checks.Error(
+                f"STAPEL_CHAT['DIRECT_MESSAGE_AUTHORIZER'] is unusable: {problem}. "
+                "Every new direct thread and every direct message is refused.",
+                hint="Point it at (initiator, target_id, context) -> bool, or "
+                     "drop the setting for stapel_chat.authorize.allow_any.",
+                id="stapel_chat.E023",
+            )
+        ]
+    if authorizer is not allow_any or not chat_settings.DIRECT_MESSAGE_PUSH:
+        return []
+    return [
+        checks.Warning(
+            "STAPEL_CHAT['DIRECT_MESSAGE_PUSH'] is on and "
+            "STAPEL_CHAT['DIRECT_MESSAGE_AUTHORIZER'] is the default, so any "
+            "signed-in user can make any other user's phone show a message.",
+            hint="Point DIRECT_MESSAGE_AUTHORIZER at this deployment's rule. "
+                 "Where everybody may write to everybody, silence "
+                 "stapel_chat.W009.",
+            id="stapel_chat.W009",
+        )
+    ]
+
+
+@checks.register(checks.Tags.compatibility)
+def check_viewing_lease(app_configs, **kwargs):
+    """E024 — a lease that is not a number of seconds. W010 — no cache the
+    socket and web processes share, so the push is never held back."""
+    from .conf import chat_settings
+    from .notify import direct_message_push_enabled
+    from .presence import viewing_cache_is_shared
+
+    lease = chat_settings.VIEWING_LEASE_S
+    if not isinstance(lease, int) or isinstance(lease, bool) or lease < 0:
+        return [
+            checks.Error(
+                "STAPEL_CHAT['VIEWING_LEASE_S'] must be an integer >= 0.",
+                id="stapel_chat.E024",
+            )
+        ]
+    if not lease or not direct_message_push_enabled() or viewing_cache_is_shared():
+        return []
+    return [
+        checks.Warning(
+            "The default cache is private to one process, so the one that "
+            "sends a direct message cannot see that its recipient has the "
+            "thread on screen: they are notified of messages they are reading.",
+            hint="Point CACHES['default'] at a shared backend (Redis), or set "
+                 "STAPEL_CHAT['VIEWING_LEASE_S'] = 0 to say so on purpose.",
+            id="stapel_chat.W010",
+        )
+    ]

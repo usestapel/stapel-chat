@@ -91,6 +91,17 @@ def flips(monkeypatch):
     return out
 
 
+@pytest.fixture
+def receipts(monkeypatch):
+    out = []
+    for name in ("read", "delivered"):
+        monkeypatch.setattr(
+            f"stapel_chat.realtime.broadcast_{name}",
+            lambda conv, user_id, seq, name=name: out.append((name, str(conv.pk), seq)),
+        )
+    return out
+
+
 # ── The refusal ──────────────────────────────────────────────────────────
 
 
@@ -656,3 +667,89 @@ class TestAnExistingThreadAfterTheBlock:
                 for row in rows for p in row["participants"]
             }
             assert seen[str(other_user.pk)] == (False, None)
+
+    @pytest.mark.parametrize("fail", [False, True])
+    def test_no_receipt_crosses_the_block_and_the_marker_still_moves(
+        self, user, other_user, blocking, receipts, fail
+    ):
+        from stapel_chat.models import ConversationParticipant
+
+        conv = _direct(user, other_user)
+        msg = services.post_message(conversation=conv, sender=user, body="x")
+        blocking(blocked=[(user.pk, other_user.pk)], fail=fail)
+
+        for seq in (msg.seq, msg.seq + 5, 2**31 - 1):
+            services.mark_read(conversation=conv, user=other_user, upto_seq=seq)
+            services.mark_delivered(conversation=conv, user=other_user, upto_seq=seq)
+
+        assert receipts == []
+        row = ConversationParticipant.objects.get(conversation=conv, user=other_user)
+        assert (row.last_read_seq, row.last_delivered_seq) == (msg.seq, msg.seq)
+
+    def test_receipts_flow_between_unblocked_people_and_in_a_shared_group(
+        self, user, other_user, blocking, receipts
+    ):
+        conv = _direct(user, other_user)
+        group = services.create_group(owner=user, participant_ids=[other_user.pk])
+        for thread in (conv, group):
+            services.post_message(conversation=thread, sender=user, body="x")
+        blocking(blocked=[])
+        services.mark_read(conversation=conv, user=other_user, upto_seq=1)
+        function_registry._providers.pop(BLOCK_FUNCTION, None)
+        blocking(blocked=[(user.pk, other_user.pk)])
+        services.mark_read(conversation=group, user=other_user, upto_seq=1)
+        assert receipts == [("read", str(conv.pk), 1), ("read", str(group.pk), 1)]
+
+    @pytest.mark.parametrize("fail", [False, True])
+    def test_rest_markers_of_a_blocked_counterpart_read_zero(
+        self, user, other_user, blocking, api_client, fail
+    ):
+        conv = _direct(user, other_user)
+        group = services.create_group(owner=user, participant_ids=[other_user.pk])
+        for thread in (conv, group):
+            services.post_message(conversation=thread, sender=user, body="x")
+            for person in (user, other_user):
+                services.mark_read(conversation=thread, user=person, upto_seq=1)
+                services.mark_delivered(conversation=thread, user=person, upto_seq=1)
+        calls = blocking(blocked=[(user.pk, other_user.pk)], fail=fail)
+        api_client.force_authenticate(user=user)
+
+        def markers(url):
+            body = api_client.get(url).json()
+            return {
+                (row["kind"], p["user_id"]): (p["last_read_seq"], p["last_delivered_seq"])
+                for row in (body["items"] if "items" in body else [body])
+                for p in row["participants"]
+            }
+
+        listed = markers("/chat/api/v1/conversations")
+        assert len(calls) == 1  # one question for the whole page
+        assert listed == {
+            ("direct", str(user.pk)): (1, 1),
+            ("direct", str(other_user.pk)): (0, 0),
+            ("group", str(user.pk)): (1, 1),
+            ("group", str(other_user.pk)): (1, 1),
+        }
+        detail = markers(f"/chat/api/v1/conversations/{conv.pk}")
+        assert detail[("direct", str(other_user.pk))] == (0, 0)
+
+    def test_a_guest_learns_no_marker_through_the_block_either(
+        self, user, other_user, blocking
+    ):
+        user.is_anonymous = True
+        user.save()
+        conv = _direct(user, other_user)
+        blocking(blocked=[(user.pk, other_user.pk)])
+        answer = services.presence_for([conv], viewer=user)
+        assert answer[str(other_user.pk)]["withheld"] is True
+        assert answer[str(other_user.pk)]["online"] is False
+
+    def test_group_presence_and_mentions_are_not_filtered(
+        self, user, other_user, blocking, flips
+    ):
+        """Blocks are scoped to the direct thread."""
+        group = services.create_group(owner=user, participant_ids=[other_user.pk])
+        blocking(blocked=[(user.pk, other_user.pk)])
+        presence.on_connect(other_user.pk)
+        assert flips == [str(group.pk)]
+        assert services.presence_for([group], viewer=user)[str(other_user.pk)]["online"]

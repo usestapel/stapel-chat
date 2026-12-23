@@ -277,6 +277,8 @@ async def _drive():
     await _until(a_conv, realtime.SIGNAL_READ)
     await a_conv.send("delivered", {"upto_seq": 2})
     await _until(a_conv, realtime.SIGNAL_DELIVERED)
+    await a_conv.send("viewing", {"active": True})
+    await a_conv.send("viewing", {"active": False})
     await a_conv.send("activity", {"state": "typing"})
     await _until(a_conv, realtime.SIGNAL_ACTIVITY)
     await a_conv.send("activity", {"state": "levitating"})

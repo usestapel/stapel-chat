@@ -32,7 +32,12 @@
     {
       "name": "PUSH_URL_BUILDER",
       "kind": "dotted_path",
-      "summary": "The route a chat notification opens (data.url). Default /chat/<conversation id>[?message=<id>]."
+      "summary": "The route a chat notification opens (data.url). Default /chat/<conversation id>[?message=<id>]; empty = the type's own link."
+    },
+    {
+      "name": "DIRECT_MESSAGE_AUTHORIZER",
+      "kind": "dotted_path",
+      "summary": "(initiator, target_id, context) -> bool; context.action is \"open\" or \"send\". Fail-closed."
     },
     {
       "name": "chat.message",
@@ -473,8 +478,18 @@
     },
     "DIRECT_MESSAGE_PUSH": {
       "business_label": "Notify on every direct message",
-      "summary": "A 1:1 message notifies the other person unless they have the thread open. Needs NOTIFICATION_TYPES[\"direct_message\"]. Off by default.",
+      "summary": "A 1:1 message notifies the other person unless they have the thread on screen. Needs NOTIFICATION_TYPES[\"direct_message\"]. Off by default.",
       "behavior": "A mention or reply replaces it; groups, rooms and support are unaffected."
+    },
+    "VIEWING_LEASE_S": {
+      "business_label": "How long \"I am looking at this chat\" counts",
+      "summary": "Seconds one socket `viewing` frame (\"on screen\") holds back that person's direct-message notification. 0 = never.",
+      "behavior": "Set by the socket's `viewing` frame only. A lapsed lease, an old client or a cache not shared between processes delivers the notification."
+    },
+    "DIRECT_MESSAGE_AUTHORIZER": {
+      "business_label": "Who may write to whom",
+      "summary": "Who may open a direct thread with whom, or write into one. Everybody by default.",
+      "behavior": "A dotted path to (initiator, target_id, context) -> bool. Fail-closed; the refusal is the one a block gives, and an unknown user gives it too."
     }
   }
 }

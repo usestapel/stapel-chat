@@ -403,7 +403,8 @@ READ_RECEIPT = Payload(
     name="chat.read",
     description=(
         "A participant's read marker moved forward. The durable answer is "
-        "last_read_seq on the participant row over REST."
+        "last_read_seq on the participant row over REST. Not sent in a "
+        "direct thread between two people a block separates."
     ),
     fields=(
         _CONVERSATION_ID,
@@ -416,7 +417,8 @@ DELIVERED_RECEIPT = Payload(
     name="chat.delivered",
     description=(
         "A participant's delivery marker moved forward: their client holds "
-        "the message, nobody has necessarily looked at it."
+        "the message, nobody has necessarily looked at it. Withheld "
+        "behind a block, like chat.read."
     ),
     fields=(
         _CONVERSATION_ID,
@@ -617,7 +619,7 @@ DELETE = Payload(
 
 READ = Payload(
     name="read",
-    description="Move the caller's read marker forward (never backwards).",
+    description="Move the caller's read marker forward (never backwards, never past the thread's last_seq).",
     strict=False,
     fields=(
         Field(
@@ -630,7 +632,7 @@ READ = Payload(
 
 DELIVERED = Payload(
     name="delivered",
-    description="Move the caller's delivery marker forward (never backwards).",
+    description="Move the caller's delivery marker forward (never backwards, never past the thread's last_seq).",
     strict=False,
     fields=(
         Field(
@@ -648,6 +650,23 @@ ACTIVITY_FRAME = Payload(
     fields=(Field("state", "string", "A name from the activity-state registry."),),
 )
 
+VIEWING_FRAME = Payload(
+    name="viewing",
+    description=(
+        "Whether this thread is on the caller's screen: tab visible and "
+        "focused, or app in the foreground on this thread. active:true holds "
+        "back the caller's own direct-message push for viewing_lease_s "
+        "seconds (REST capabilities; 0 = the signal changes nothing here); "
+        "repeat it at about half that while it stays true. active:false, or "
+        "the socket closing, ends it at once. Nobody else is told. A client "
+        "that never sends it always gets the push."
+    ),
+    strict=False,
+    fields=(
+        Field("active", "boolean", "true: on screen now; false: no longer."),
+    ),
+)
+
 #: Client frame type -> payload, for the frames chat adds to the substrate's.
 CLIENT_PAYLOADS: dict[str, Payload] = {
     "send": SEND,
@@ -656,6 +675,7 @@ CLIENT_PAYLOADS: dict[str, Payload] = {
     "read": READ,
     "delivered": DELIVERED,
     "activity": ACTIVITY_FRAME,
+    "viewing": VIEWING_FRAME,
 }
 
 #: What each substrate close code means on a chat socket, keyed by the

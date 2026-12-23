@@ -2,30 +2,68 @@
 
 ## [Unreleased]
 
-Direct-message notifications, a screen link on every chat notification, and
-blocks closing the rest of an existing direct thread. No migration.
+Direct-message notifications, a rule for who may write to whom, a screen link
+on every chat notification, and blocks closing the rest of an existing direct
+thread. No migration.
 
 ### Added
 
 - `DIRECT_MESSAGE_PUSH` (default **off**) with
   `NOTIFICATION_TYPES["direct_message"]`: a message in a direct thread asks for
   a notification to the other participant, one per person and message (mention
-  and reply win). Skipped while they have the thread open or have read past it
-  — per user, not per device (MODULE.md §13). Capabilities
-  `direct_message_push`; `stapel_chat.W008` for the axis without a type.
+  and reply win). Capabilities `direct_message_push`; `stapel_chat.W008` for
+  the axis without a type.
+- Socket frame `viewing {"active": bool}`: a client says the thread is on
+  screen, and that person's direct-message notification is held back for
+  `VIEWING_LEASE_S` (default 25; capabilities `viewing_lease_s`, 0 = no
+  effect). Repeating it renews; `active: false`, the socket closing or the
+  lease running out ends it. A client that never sends it always gets the
+  push, and so does everybody where no cache is shared between processes
+  (`stapel_chat.W010`) or the cache is down. `stapel_chat.E024` for a bad
+  value. MODULE.md §13 states the bounded window in which a push can be missed.
+- `DIRECT_MESSAGE_AUTHORIZER` (default: everybody): a callable deciding who may
+  open a direct thread with whom and write into one (MODULE.md §9a).
+  Fail-closed; refused as `error.403.chat_send_refused` / `send_refused`.
+  `stapel_chat.E023` when unusable, `stapel_chat.W009` when the push is on
+  with the default.
+- Notification variables `sender_name`, `attachment_type` and
+  `attachment_count` for mentions, replies and direct messages, so a template
+  can word a message that is only attachments (MODULE.md §13 lists all).
 - `push_url` on every chat notification (`data.url` on the device), built by
   `PUSH_URL_BUILDER`; `object_type` / `object_id` naming the conversation.
-- Conversation kind is an enum in the schema (`ConversationResponse.kind`,
-  `CreateConversationRequest.kind`, capabilities `chat_kinds`). Same values on
-  the wire.
+- Enums in the schema, same values on the wire: conversation kind
+  (`ConversationResponse`, `CreateConversationRequest`, capabilities
+  `chat_kinds`), message kind (`MessageResponse`, `LastMessageResponse`),
+  `membership` (`ConversationResponse`, `CreateConversationRequest`) and
+  `ParticipantResponse.role`. `support_status` stays a string.
 
-### Changed — behaviour under a block in a direct thread
+### Changed
 
-- A blocked pair can no longer **edit** a message there (REST 403 / 503,
-  socket `send_refused` / `unavailable`); through 0.18.0 an edit delivered new
-  text past the block.
-- Typing / activity signals and presence (live and REST) are no longer shown
-  between the two; they are withheld too while the block store cannot answer.
+- **Existing `mention`, `reply` and `new_topic` notifications now carry
+  `push_url`**, which stapel-notifications prefers over the type's own `link`.
+  To keep routing by `link`, set `PUSH_URL_BUILDER` to `""` or `None`.
+- With a block provider reachable, these now ask it once each, with
+  `DIRECT_MESSAGE_PUSH` off too: a conversation list page or conversation read
+  that holds a direct thread, a typing signal and a read / delivery marker move
+  in a direct thread, and a socket connect or disconnect that flips presence.
+  Each waits at most `BLOCK_TIMEOUT_S`, and a provider that fails withholds the
+  signal rather than failing the request.
+- Opening a direct thread with a user id that does not exist, or is not an id,
+  answers 403 `error.403.chat_send_refused` instead of a server error.
+- Read and delivery markers stop at the conversation's `last_seq`: a larger
+  `upto_seq` is stored and broadcast as `last_seq`.
+
+### Security
+
+- Edits, typing, presence, and read and delivery receipts no longer cross a
+  block in an existing direct thread. An edit is refused as a send is (REST
+  403 / 503, socket `send_refused` / `unavailable`); the other party reads as
+  offline with both markers `0`. The signals are also withheld while the block
+  store cannot answer. Blocks are scoped to the direct thread: presence,
+  receipts, mentions and replies in a GROUP or room the two share are not
+  filtered.
+- A client can no longer store or broadcast a read or delivery marker past the
+  end of a thread.
 
 ### Known limitation
 
@@ -34,9 +72,9 @@ blocks closing the rest of an existing direct thread. No migration.
 
 ### Tests
 
-- A PostgreSQL-only test (marker `postgres`) that skips while
-  `STAPEL_TEST_DATABASE_URL` is set now fails the run, as in stapel-core; the
-  CI `postgres` job sets it.
+- With `STAPEL_TEST_DATABASE_URL` set, a PostgreSQL-only test (marker
+  `postgres`) that skips fails the run, as in stapel-core, and one that is
+  deselected stops it; the CI `postgres` job sets the variable.
 
 ### Removed — breaking for anyone calling the command
 

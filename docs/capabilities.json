@@ -183,8 +183,38 @@
         "behavior": "A mention or reply replaces it; groups, rooms and support are unaffected."
       },
       "curated": {
-        "summary": "A 1:1 message notifies the other person unless they have the thread open. Needs NOTIFICATION_TYPES[\"direct_message\"]. Off by default.",
+        "summary": "A 1:1 message notifies the other person unless they have the thread on screen. Needs NOTIFICATION_TYPES[\"direct_message\"]. Off by default.",
         "business_label": "Notify on every direct message"
+      }
+    },
+    {
+      "key": "VIEWING_LEASE_S",
+      "kind": "enum",
+      "default": 25,
+      "group": "chat.notifications",
+      "gates": {
+        "operations": [],
+        "co_gates": [],
+        "behavior": "Set by the socket's `viewing` frame only. A lapsed lease, an old client or a cache not shared between processes delivers the notification."
+      },
+      "curated": {
+        "summary": "Seconds one socket `viewing` frame (\"on screen\") holds back that person's direct-message notification. 0 = never.",
+        "business_label": "How long \"I am looking at this chat\" counts"
+      }
+    },
+    {
+      "key": "DIRECT_MESSAGE_AUTHORIZER",
+      "kind": "enum",
+      "default": "stapel_chat.authorize.allow_any",
+      "group": "chat.direct",
+      "gates": {
+        "operations": [],
+        "co_gates": [],
+        "behavior": "A dotted path to (initiator, target_id, context) -> bool. Fail-closed; the refusal is the one a block gives, and an unknown user gives it too."
+      },
+      "curated": {
+        "summary": "Who may open a direct thread with whom, or write into one. Everybody by default.",
+        "business_label": "Who may write to whom"
       }
     },
     {
@@ -272,7 +302,12 @@
     {
       "name": "PUSH_URL_BUILDER",
       "kind": "dotted_path",
-      "summary": "The route a chat notification opens (data.url). Default /chat/<conversation id>[?message=<id>]."
+      "summary": "The route a chat notification opens (data.url). Default /chat/<conversation id>[?message=<id>]; empty = the type's own link."
+    },
+    {
+      "name": "DIRECT_MESSAGE_AUTHORIZER",
+      "kind": "dotted_path",
+      "summary": "(initiator, target_id, context) -> bool; context.action is \"open\" or \"send\". Fail-closed."
     },
     {
       "name": "chat.message",

@@ -71,6 +71,19 @@ def pytest_runtest_makereport(item, call):
         )
 
 
+def pytest_deselected(items):
+    """The same gate for a test that never ran at all: deselected by ``-m`` or
+    ``-k`` it produces no report, and the job stays green without it."""
+    if not os.environ.get("STAPEL_TEST_DATABASE_URL"):
+        return
+    names = [item.nodeid for item in items if item.get_closest_marker("postgres")]
+    if names:
+        raise pytest.UsageError(
+            "PostgreSQL-only tests were deselected although "
+            f"STAPEL_TEST_DATABASE_URL is set (run with -m \"\"): {', '.join(names)}"
+        )
+
+
 @pytest.fixture(autouse=True)
 def _fresh_attachment_snapshot_cache():
     """Describe snapshots are cached across reads; a test starts with none,

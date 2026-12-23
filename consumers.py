@@ -76,6 +76,7 @@ DELETE = "delete"
 READ = "read"
 DELIVERED = "delivered"
 ACTIVITY = "activity"
+VIEWING = "viewing"
 
 #: ``error`` codes this module emits, on top of the substrate's.
 ERROR_EMPTY = "empty"
@@ -407,7 +408,7 @@ def _do_marker(conversation_id, user_id, payload: dict, *, read: bool) -> dict |
 
     try:
         upto = max(0, int(payload.get("upto_seq") or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return {"code": wire.ERROR_BAD_ENVELOPE, "message": "'upto_seq' must be an int"}
     conv, user = _conversation_and_user(conversation_id, user_id)
     if conv is None or user is None:
@@ -436,6 +437,26 @@ def _do_activity(conversation_id, user_id, payload: dict) -> dict | None:
             "message": f"unknown activity state {exc}",
         }
     return None
+
+
+def _do_viewing(conversation_id, user_id, payload: dict, *, session_id) -> dict | None:
+    """The thread is, or is no longer, on this client's screen."""
+    from . import presence
+
+    active = payload.get("active")
+    if not isinstance(active, bool):
+        raise BadField("'active' must be a boolean")
+    if active:
+        presence.start_viewing(user_id, conversation_id, session_id)
+    else:
+        presence.stop_viewing(user_id, conversation_id, session_id)
+    return None
+
+
+def _viewing_ended(user_id, conversation_id, session_id) -> None:
+    from . import presence
+
+    presence.stop_viewing(user_id, conversation_id, session_id)
 
 
 def _presence_connect(user_id) -> None:
@@ -549,7 +570,7 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
 
     The substrate owns authentication, the envelope, the heartbeat, backpressure
     and revoke-to-kick. This class supplies the two journal hooks, the
-    participation gate, and chat's six write frames.
+    participation gate, and chat's own client frames.
     """
 
     module = "chat"
@@ -559,56 +580,16 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
     stream_key_kwarg = "conversation_id"
     #: Every write re-asks membership uncached: a participant removed by any
     #: path is refused at the next frame, not at the next reconnect.
+    #: ``viewing`` writes nothing anybody else can see, so it is not one.
     reauthorize_frames = frozenset({SEND, EDIT, DELETE, READ, DELIVERED, ACTIVITY})
-
-    # ── "this thread is open" (suppresses the direct-message push) ───────
-
-    async def connect(self):
-        self._watched_at = None
-        await super().connect()
-        if getattr(self, "group", None) is not None:
-            await self._watch()
-
-    async def receive_json(self, content, **kwargs):
-        # Any inbound frame, the heartbeat's pong included, renews the lease.
-        if getattr(self, "group", None) is not None:
-            await self._watch()
-        await super().receive_json(content, **kwargs)
 
     async def disconnect(self, code):
         await super().disconnect(code)
-        if getattr(self, "_watched_at", None) is None:
-            return
-        self._watched_at = None
-        await self._viewing_lease("unwatch")
-
-    async def _watch(self) -> None:
-        import time
-
-        from .conf import chat_settings
-
-        if not chat_settings.DIRECT_MESSAGE_PUSH:
-            return
-        now = time.monotonic()
-        if self._watched_at is not None and (
-            now - self._watched_at < self.presence_touch_interval_s
-        ):
-            return
-        self._watched_at = now
-        await self._viewing_lease("watch")
-
-    async def _viewing_lease(self, verb: str) -> None:
-        from . import presence
-
-        user_id = self._user_id()
-        if user_id is None:
-            return
-        try:
-            await database_sync_to_async(getattr(presence, verb))(
-                user_id, self.conversation_id, self.channel_name
+        if getattr(self, "_viewing", False):
+            self._viewing = False
+            await database_sync_to_async(_viewing_ended)(
+                self._user_id(), self.conversation_id, self.channel_name
             )
-        except Exception:  # noqa: BLE001 — presence never closes a socket
-            logger.warning("chat: viewing lease %s failed", verb, exc_info=True)
 
     async def get_stream_key(self) -> str:
         kwargs = (self.scope.get("url_route") or {}).get("kwargs") or {}
@@ -655,6 +636,7 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
                 READ: self.on_read,
                 DELIVERED: self.on_delivered,
                 ACTIVITY: self.on_activity,
+                VIEWING: self.on_viewing,
             }
         )
         return handlers
@@ -704,6 +686,13 @@ class ChatConsumer(PresenceMixin, ResumableStreamConsumer):
     async def on_activity(self, frame):
         await self._run(_do_activity, frame)
 
+    async def on_viewing(self, frame):
+        # Set first: a close must clear whatever this frame managed to write.
+        self._viewing = True
+        await self._run(
+            lambda c, u, p: _do_viewing(c, u, p, session_id=self.channel_name), frame
+        )
+
 
 class ChatInboxConsumer(PresenceMixin, EphemeralStreamConsumer):
     """One socket ↔ one user's inbox. Read-only, ephemeral.
@@ -745,4 +734,5 @@ __all__ = [
     "EDIT",
     "READ",
     "SEND",
+    "VIEWING",
 ]

@@ -62,3 +62,39 @@ class TestReadUnread:
             f"/chat/api/v1/conversations/{conv.id}/read", {"upto_seq": 1}, format="json"
         )
         assert r.status_code == 403
+
+    @pytest.mark.parametrize("upto", [2**31 - 1, 2**80])
+    def test_a_marker_never_passes_the_end_of_the_thread(
+        self, auth_client, user, other_user, monkeypatch, upto
+    ):
+        out = []
+        for name in ("read", "delivered"):
+            monkeypatch.setattr(
+                f"stapel_chat.realtime.broadcast_{name}",
+                lambda conv, user_id, seq: out.append(seq),
+            )
+        conv = self._pair(user, other_user)
+        services.post_message(conversation=conv, sender=other_user, body="1")
+        # `conv` predates the message: the end is read from the row, not from it.
+        services.mark_read(conversation=conv, user=user, upto_seq=upto)
+        services.mark_delivered(conversation=conv, user=user, upto_seq=upto)
+        p = self._participant(conv, user)
+        assert (p.last_read_seq, p.last_delivered_seq) == (1, 1)
+        assert out == [1, 1]
+        services.post_message(conversation=conv, sender=other_user, body="2")
+        assert services.unread_count(conversation=conv, participant=p) == 1
+
+    def test_an_overshoot_in_an_empty_thread_moves_nothing(self, user, other_user):
+        conv = self._pair(user, other_user)
+        assert services.mark_read(conversation=conv, user=user, upto_seq=9) is False
+        assert self._participant(conv, user).last_read_seq == 0
+
+    @pytest.mark.parametrize("raw", [float("inf"), float("nan"), "soon"])
+    def test_a_socket_marker_that_is_no_number_is_a_bad_field(
+        self, user, other_user, raw
+    ):
+        from stapel_chat.consumers import _do_marker
+
+        conv = self._pair(user, other_user)
+        refusal = _do_marker(conv.pk, user.pk, {"upto_seq": raw}, read=True)
+        assert refusal["code"] == "bad_envelope"

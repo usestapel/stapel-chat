@@ -39,6 +39,7 @@ from django.utils import timezone
 from stapel_core.comm import mutate_and_emit
 
 from . import realtime
+from .authorize import ACTION_OPEN, ACTION_SEND, DirectContext, may_reach
 from .activity import resolve_activity
 from .attachments import prepare_attachments
 # Re-exported deliberately: every caller catches this module's refusals as
@@ -245,6 +246,10 @@ def create_direct(
     lookup has already failed to find a thread. A pair with an existing thread
     costs no block call at all — which also means an outage in the block store
     can never stand between somebody and their own correspondence.
+
+    The create branch also asks ``DIRECT_MESSAGE_AUTHORIZER``
+    (:mod:`stapel_chat.authorize`) and checks that the other user exists. All
+    three refusals are the same :class:`SendRefused`.
     """
     subject_type = (subject_type or "").strip()
     subject_key = (subject_key or "").strip()
@@ -256,6 +261,10 @@ def create_direct(
             )
         resolve_subject_type(subject_type)
 
+    # One person is one key, however the caller spelled the id.
+    other_pk = _user_pk(other_user_id)
+    if other_pk is not None:
+        other_user_id = other_pk
     key = _direct_key(scope_key, owner.pk, other_user_id, subject_type, subject_key)
     existing = Conversation.objects.filter(
         kind=ConversationKind.DIRECT, direct_key=key
@@ -266,7 +275,14 @@ def create_direct(
         # already said. See the docstring: this branch is the point of 0.6.1
         # as much as the refusal below is.
         return existing
-    _refuse_if_pair_blocked(owner.pk, other_user_id)
+    _refuse_unreachable_target(
+        owner,
+        other_pk,
+        DirectContext(
+            action=ACTION_OPEN, scope_key=scope_key,
+            subject_type=subject_type, subject_key=subject_key,
+        ),
+    )
     try:
         with mutate_and_emit() as emit:
             conv = Conversation.objects.create(
@@ -824,7 +840,7 @@ def post_message(
         # Every authored write, whichever door it came through (REST, the
         # socket, a sibling service): the room's access policy decides.
         require_can_post(conversation, sender)
-    _refuse_if_blocked(conversation, sender)
+    _refuse_direct_write(conversation, sender)
     client_msg_id = (client_msg_id or "").strip()[:64]
     if client_msg_id:
         existing = _idempotent_twin(conversation, sender, kind, client_msg_id)
@@ -916,10 +932,25 @@ def post_system_message(
     )
 
 
-def _refuse_if_pair_blocked(user_a, user_b) -> None:
-    """Refuse to OPEN a direct thread between two people a block separates.
+def _user_pk(value):
+    """``value`` as a user pk, or ``None`` when it cannot be one."""
+    from django.contrib.auth import get_user_model
 
-    The creation half of the same rule ``_refuse_if_blocked`` states for the
+    try:
+        return get_user_model()._meta.pk.to_python(value)
+    except (ValidationError, ValueError, TypeError):
+        return None
+
+
+def _refuse_unreachable_target(owner, target_pk, context: DirectContext) -> None:
+    """Refuse to OPEN a direct thread with somebody who does not exist, whom a
+    block separates from ``owner``, or whom the authorizer does not allow.
+
+    Every question is asked before any is answered, so neither the refusal nor
+    its cost says which one it was. An id that is not even well-formed skips
+    the questions: its shape is no secret to the caller who wrote it.
+
+    The creation half of the same rule ``_refuse_direct_write`` states for the
     send path, and it obeys the same three: the refusal is
     :class:`SendRefused` — the very same exception and error key a refused
     send raises, so the two doors are not distinguishable from outside — it
@@ -929,13 +960,21 @@ def _refuse_if_pair_blocked(user_a, user_b) -> None:
     Only ever called where a thread is about to be **created**. Returning one
     that already exists does not come through here, deliberately.
     """
-    pair = (str(user_a), str(user_b))
-    if frozenset(pair) in blocked_pairs([pair]):
+    from django.contrib.auth import get_user_model
+
+    if target_pk is None:
+        raise SendRefused()
+    exists = get_user_model().objects.filter(pk=target_pk).exists()
+    pair = (str(owner.pk), str(target_pk))
+    blocked = frozenset(pair) in blocked_pairs([pair])
+    allowed = may_reach(owner, target_pk, context)
+    if blocked or not (exists and allowed):
         raise SendRefused()
 
 
-def _refuse_if_blocked(conv: Conversation, sender) -> None:
-    """Refuse a send that a block stands in the way of.
+def _refuse_direct_write(conv: Conversation, sender) -> None:
+    """Refuse a send or an edit that a block, or the deployment's
+    ``DIRECT_MESSAGE_AUTHORIZER``, stands in the way of.
 
     Enforced here, in the service, rather than in a view — because the socket
     is the canonical send path since 0.3.0 and a check that lived only in REST
@@ -969,6 +1008,13 @@ def _refuse_if_blocked(conv: Conversation, sender) -> None:
     for a, b in pairs:
         if frozenset((a, b)) in hits:
             raise SendRefused()
+    context = DirectContext(
+        action=ACTION_SEND, scope_key=conv.scope_key,
+        conversation_id=str(conv.pk),
+        subject_type=conv.subject_type, subject_key=conv.subject_key,
+    )
+    if not all(may_reach(sender, other, context) for other in others):
+        raise SendRefused()
 
 
 def _blocked_or_unknown(pairs) -> set:
@@ -1454,7 +1500,7 @@ def edit_message(*, message: Message, editor, body: str) -> Message:
         raise NotAuthor("only the author may edit a message")
     require_can_post(message.conversation, editor)
     # New text in a direct thread is a delivery, so the send block applies.
-    _refuse_if_blocked(message.conversation, editor)
+    _refuse_direct_write(message.conversation, editor)
     window = int(chat_settings.EDIT_WINDOW_S or 0)
     if window > 0:
         age = (timezone.now() - message.created_at).total_seconds()
@@ -1636,12 +1682,35 @@ def mark_read(*, conversation: Conversation, user, upto_seq: int) -> bool:
     truth is the participant row, which every conversation response already
     carries, so a subscriber who was away reads the marker instead of being
     owed a replay of it.
+
+    The marker stops at the thread's ``last_seq``, and a receipt never crosses
+    a block in a direct thread (:func:`_advance_marker`).
     """
+    return _advance_marker(
+        conversation, user, upto_seq, "last_read_seq", realtime.broadcast_read
+    )
+
+
+def _advance_marker(conversation, user, upto_seq, field, broadcast) -> bool:
+    """Move one of the caller's markers forward, and tell the thread.
+
+    Clamped to the conversation's ``last_seq``, read from the row: a client
+    names the number, and one past the end would cover messages nobody has
+    written yet. Between a blocked pair the row still moves (it drives the
+    caller's own unread count) and the receipt is withheld, also while the
+    block store cannot answer.
+    """
+    last_seq = (
+        Conversation.objects.filter(pk=conversation.pk)
+        .values_list("last_seq", flat=True)
+        .first()
+    )
+    upto = min(int(upto_seq), last_seq or 0)
     moved = ConversationParticipant.objects.filter(
-        conversation=conversation, user=user, last_read_seq__lt=upto_seq
-    ).update(last_read_seq=upto_seq)
-    if moved:
-        realtime.broadcast_read(conversation, user.pk, upto_seq)
+        conversation=conversation, user=user, **{f"{field}__lt": upto}
+    ).update(**{field: upto})
+    if moved and not _blocked_direct_threads([conversation.pk], user.pk):
+        broadcast(conversation, user.pk, upto)
     return bool(moved)
 
 
@@ -1653,13 +1722,13 @@ def mark_delivered(*, conversation: Conversation, user, upto_seq: int) -> bool:
     is what lets a UI draw one tick and two, and it is the client — not the
     server — that knows the difference, which is why this is an explicit call
     rather than something inferred from a socket being open.
+
+    Bounded and withheld exactly as :func:`mark_read` is.
     """
-    moved = ConversationParticipant.objects.filter(
-        conversation=conversation, user=user, last_delivered_seq__lt=upto_seq
-    ).update(last_delivered_seq=upto_seq)
-    if moved:
-        realtime.broadcast_delivered(conversation, user.pk, upto_seq)
-    return bool(moved)
+    return _advance_marker(
+        conversation, user, upto_seq, "last_delivered_seq",
+        realtime.broadcast_delivered,
+    )
 
 
 def unread_count(*, conversation: Conversation, participant: ConversationParticipant) -> int:
@@ -2551,18 +2620,19 @@ def presence_for(conversations, viewer=None) -> dict:
     an empty map, and the DTO then ships the offline default that every caller
     already renders (:mod:`stapel_chat.presence`). Omitting the argument keeps
     the unfiltered read for server-side callers; every HTTP path passes one.
-    """
-    from .presence import readable_by, snapshot
 
-    if viewer is not None and not readable_by(viewer):
-        return {}
+    Somebody a block separates from the viewer in a direct thread on this page
+    is answered offline and marked ``withheld``, which also blanks their read
+    and delivery markers in that thread (``views.conversation_to_dto``). That
+    holds for a guest viewer too.
+    """
+    from .presence import UNKNOWN, readable_by, snapshot
 
     user_ids = {
         str(p.user_id) for c in conversations for p in c.participants.all()
     }
+    withheld: set = set()
     if viewer is not None:
-        # A counterpart behind a block is left out, so the DTO ships the
-        # offline default for them.
         me = str(viewer.pk)
         others = {
             str(p.user_id)
@@ -2570,8 +2640,12 @@ def presence_for(conversations, viewer=None) -> dict:
             for p in c.participants.all() if str(p.user_id) != me
         }
         hits = _blocked_or_unknown([(me, other) for other in others])
-        user_ids -= {other for other in others if frozenset((me, other)) in hits}
-    return snapshot(user_ids)
+        withheld = {other for other in others if frozenset((me, other)) in hits}
+    out = {}
+    if viewer is None or readable_by(viewer):
+        out = snapshot(user_ids - withheld)
+    out.update({uid: {**UNKNOWN, "withheld": True} for uid in withheld})
+    return out
 
 
 def _card_viewer_id(viewer):

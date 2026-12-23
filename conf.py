@@ -51,6 +51,10 @@ CTO-facing config axes (capability-config.md §16):
   OTHER participant's connections, never about the reader's own socket.
 - ``DIRECT_MESSAGE_PUSH`` — whether every message in a direct thread asks for
   a notification to the other person (``notify.py``). Off by default.
+- ``VIEWING_LEASE_S`` — how long a client's "this thread is on screen" signal
+  holds that notification back.
+- ``DIRECT_MESSAGE_AUTHORIZER`` — who may open a direct thread with whom, and
+  write into one (``authorize.py``). Everybody, by default.
 - ``PUSH_URL_BUILDER`` — what route a chat notification opens.
 - ``SUBJECT_TYPES`` — the OPEN subject-type registry (``subjects.py``), EMPTY
   out of the box. Each policy names the ``card_function`` that renders that
@@ -148,8 +152,18 @@ DEFAULTS = {
     # to the other participant. A "bool" behavior axis, off by default; it
     # also needs NOTIFICATION_TYPES["direct_message"] (stapel_chat.W008).
     "DIRECT_MESSAGE_PUSH": False,
+    # Seconds one ``viewing`` frame ("this thread is on my screen") holds back
+    # that person's direct-message notification (an "int" axis). A client
+    # repeats the frame at about half of this. It is also the longest a socket
+    # that died silently can go on suppressing. 0 = never suppress.
+    "VIEWING_LEASE_S": 25,
+    # Dotted path to ``f(initiator, target_id, context) -> bool``
+    # (authorize.py): may this person open a direct thread with that one, or
+    # write into it. Anything but a truthy answer refuses.
+    "DIRECT_MESSAGE_AUTHORIZER": "stapel_chat.authorize.allow_any",
     # Dotted path to ``f(*, kind, conversation, message) -> str``: the screen a
-    # chat notification opens, carried as ``push_url``. "" = no link.
+    # chat notification opens, carried as ``push_url``. "" or None = no link:
+    # the notification type's own ``link`` applies.
     "PUSH_URL_BUILDER": "stapel_chat.notify.default_push_url",
     # OPEN subject-type registry (subjects.py). EMPTY builtins: a messaging
     # engine has no subject types of its own, and the one that would go here
@@ -255,7 +269,9 @@ DEFAULTS = {
 chat_settings = AppSettings(
     "STAPEL_CHAT",
     defaults=DEFAULTS,
-    import_strings=("SCOPE_PROVIDER", "PUSH_URL_BUILDER"),
+    import_strings=(
+        "SCOPE_PROVIDER", "PUSH_URL_BUILDER", "DIRECT_MESSAGE_AUTHORIZER",
+    ),
 )
 
 __all__ = ["chat_settings", "DEFAULTS"]

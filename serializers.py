@@ -28,7 +28,14 @@ from .dto import (
     HideMessageRequest,
     MoveMessageRequest,
 )
-from .models import ConversationKind, MessageKind, ReplyState, RoomState
+from .models import (
+    ConversationKind,
+    Membership,
+    MessageKind,
+    ParticipantRole,
+    ReplyState,
+    RoomState,
+)
 from .services import PREVIEW_REASONS
 from .wire import attachment_input_schema
 
@@ -81,6 +88,11 @@ class ParticipantResponseSerializer(StapelDataclassSerializer):
     class Meta:
         dataclass = ParticipantResponse
 
+    def get_fields(self):
+        fields = super().get_fields()
+        closed_set(fields["role"], ParticipantRole.values)
+        return fields
+
 
 class SubjectResponseSerializer(StapelDataclassSerializer):
     class Meta:
@@ -117,6 +129,7 @@ class MessageResponseSerializer(StapelDataclassSerializer):
 
     def get_fields(self):
         fields = super().get_fields()
+        closed_set(fields["kind"], MessageKind.values)
         fields["reply_preview"] = ReplyPreviewResponseSerializer(
             required=False, allow_null=True,
             help_text=fields["reply_preview"].help_text,
@@ -130,6 +143,7 @@ class LastMessageResponseSerializer(StapelDataclassSerializer):
 
     def get_fields(self):
         fields = super().get_fields()
+        closed_set(fields["kind"], MessageKind.values)
         closed_set(fields["preview_reason"], PREVIEW_REASONS)
         return fields
 
@@ -145,8 +159,13 @@ class ConversationResponseSerializer(StapelDataclassSerializer):
         closed_set(fields["access_mode"], ("",) + ACCESS_MODES)
         closed_set(fields["state"], RoomState.values)
         closed_set(fields["kind"], ConversationKind.values)
-        # The nested line is built by this module's own serializer, so the
-        # closed set it declares reaches the schema here too.
+        closed_set(fields["membership"], Membership.values)
+        # Nested shapes are built by this module's own serializers, so the
+        # closed sets they declare reach the schema here too.
+        fields["participants"] = ParticipantResponseSerializer(
+            many=True, required=False,
+            help_text=fields["participants"].help_text,
+        )
         fields["last_message"] = LastMessageResponseSerializer(
             required=False, allow_null=True,
             help_text=fields["last_message"].help_text,
@@ -202,6 +221,7 @@ class CreateConversationRequestSerializer(StapelDataclassSerializer):
         fields["title"].max_length = 200
         fields["description"].max_length = 2000
         fields["membership"].required = False
+        closed_set(fields["membership"], Membership.values)
         closed_set(fields["kind"], ConversationKind.values)
         return fields
 

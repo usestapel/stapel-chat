@@ -1503,6 +1503,10 @@
           "direct_message_push": {
             "type": "boolean",
             "description": "Whether a message in a direct thread notifies the other person (``DIRECT_MESSAGE_PUSH`` with a notification type named)"
+          },
+          "viewing_lease_s": {
+            "type": "integer",
+            "description": "Seconds one socket ``viewing`` frame holds back the caller's own direct-message notification for that thread (``VIEWING_LEASE_S``): repeat it at about half this while the thread is on screen; ``0`` = the frame changes nothing here"
           }
         },
         "required": [
@@ -1518,7 +1522,8 @@
           "max_body_length",
           "max_preview_b64_bytes",
           "moderation_target_type",
-          "subject_types"
+          "subject_types",
+          "viewing_lease_s"
         ]
       },
       "ConversationResponse": {
@@ -1620,7 +1625,16 @@
             "description": "Where the REQUESTING user's history of this thread starts, or ``null`` until they clear it (``POST /conversations/{id}/clear``); everything created at or before it is gone from what this caller is served — the message list, ``unread_count``, ``last_message`` and ``?search=``"
           },
           "membership": {
-            "type": "string",
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "explicit",
+                  "scope"
+                ],
+                "description": "``explicit`` (the participants are the membership) or ``scope`` (a ROOM: every member of ``scope_key`` reads and writes, and ``participants`` lists only those who have opened it)"
+              }
+            ],
             "description": "``explicit`` (the participants are the membership) or ``scope`` (a ROOM: every member of ``scope_key`` reads and writes, and ``participants`` lists only those who have opened it)"
           },
           "title": {
@@ -1721,7 +1735,16 @@
             "description": "Ignored — the scope is resolved server-side from the SCOPE_PROVIDER seam; present for symmetry only"
           },
           "membership": {
-            "type": "string",
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "explicit",
+                  "scope"
+                ],
+                "description": "``explicit`` (default — the participants are the membership) or ``scope`` (a ROOM every member of the caller's scope reads and writes: ``kind=group``, no ``participant_ids``, and the scope provider's ``can_manage_rooms`` to create it)"
+              }
+            ],
             "description": "``explicit`` (default — the participants are the membership) or ``scope`` (a ROOM every member of the caller's scope reads and writes: ``kind=group``, no ``participant_ids``, and the scope provider's ``can_manage_rooms`` to create it)"
           },
           "title": {
@@ -1753,7 +1776,16 @@
             "description": "That message's position in the thread — the newest one in it — so a client can tell whether the line it holds is still the row's current one; it is NOT always equal to the conversation's ``last_seq``"
           },
           "kind": {
-            "type": "string",
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "system"
+                ],
+                "description": "``text`` or ``system``"
+              }
+            ],
             "description": "``text`` or ``system``"
           },
           "created_at": {
@@ -1863,7 +1895,16 @@
             "description": "Position in the conversation's revision journal, changing on every edit, delete, hide and unhide — the realtime resume cursor, never a sort key"
           },
           "kind": {
-            "type": "string",
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "system"
+                ],
+                "description": "``text`` or ``system``"
+              }
+            ],
             "description": "``text`` or ``system``"
           },
           "body": {
@@ -2089,16 +2130,25 @@
             "description": "The participant's user id"
           },
           "role": {
-            "type": "string",
+            "allOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "member",
+                  "operator"
+                ],
+                "description": "``member`` or ``operator``"
+              }
+            ],
             "description": "``member`` or ``operator``"
           },
           "last_read_seq": {
             "type": "integer",
-            "description": "seq of the newest message this participant has read"
+            "description": "seq of the newest message this participant has read; ``0`` also for the other person of a direct thread while a block separates the two (either way round), or while that cannot be checked"
           },
           "last_delivered_seq": {
             "type": "integer",
-            "description": "seq of the newest message their client acknowledged receiving — a weaker fact than read, so a UI that draws one tick and two ticks needs both"
+            "description": "seq of the newest message their client acknowledged receiving — a weaker fact than read, so a UI that draws one tick and two ticks needs both; ``0`` behind a block, like ``last_read_seq``"
           },
           "online": {
             "type": "boolean",

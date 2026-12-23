@@ -449,6 +449,15 @@ def conversation_to_dto(
     # map in; a caller that passes none simply ships the offline default,
     # which is the honest degradation (never a fabricated "online").
     presence = presence or {}
+
+    def marker(participant, field: str) -> int:
+        """A participant's marker; 0 for a direct counterpart behind a block
+        (``services.presence_for``): how far they read since is theirs."""
+        state = presence.get(str(participant.user_id)) or {}
+        if conv.kind == ConversationKind.DIRECT and state.get("withheld"):
+            return 0
+        return getattr(participant, field)
+
     # A list annotates the count for the whole page (services.with_viewer_unread)
     # — reading it per row was one query per conversation, which is the shape a
     # fifty-row inbox must never have. A single-conversation read is handed no
@@ -487,8 +496,8 @@ def conversation_to_dto(
             ParticipantResponse(
                 user_id=str(p.user_id),
                 role=p.role,
-                last_read_seq=p.last_read_seq,
-                last_delivered_seq=p.last_delivered_seq,
+                last_read_seq=marker(p, "last_read_seq"),
+                last_delivered_seq=marker(p, "last_delivered_seq"),
                 online=bool(
                     (presence.get(str(p.user_id)) or {}).get("online", False)
                 ),
@@ -650,6 +659,7 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
     from .attachments import get_attachment_types
     from .moderation import moderation_installed
     from .notify import direct_message_push_enabled
+    from .presence import viewing_lease_s
     from .subjects import subject_type_names
 
     return ChatCapabilitiesResponse(
@@ -681,6 +691,7 @@ def capabilities_to_dto() -> ChatCapabilitiesResponse:
             if moderation_installed() else ""
         ),
         direct_message_push=direct_message_push_enabled(),
+        viewing_lease_s=viewing_lease_s(),
     )
 
 

@@ -4,7 +4,7 @@ General chatter in groups, rooms and support stays quiet: a message notifies
 only the people it names (``mention_ids``), the author of the message it
 replies to, and — for a topic a manager opens — the audience the host's scope
 provider names. With ``DIRECT_MESSAGE_PUSH`` on, every message in a DIRECT
-thread also notifies the other person, unless they have that thread open. Every
+thread also notifies the other person, unless they have it on screen. Every
 recipient is filtered through the conversation's readers at send time (room
 access policy included), the sender never notifies themselves, and a message
 that is hidden by the time the commit lands notifies nobody.
@@ -73,9 +73,11 @@ def _link_variables(kind: str, conversation, message=None) -> dict:
         "object_id": str(conversation.pk),
     }
     try:
-        url = chat_settings.PUSH_URL_BUILDER(
+        builder = chat_settings.PUSH_URL_BUILDER
+        # No builder is the opt-out: the type's own ``link`` applies.
+        url = builder(
             kind=kind, conversation=conversation, message=message
-        )
+        ) if builder else ""
     except Exception:  # noqa: BLE001 — a link is never worth the notification
         logger.warning("stapel_chat: PUSH_URL_BUILDER failed", exc_info=True)
         url = ""
@@ -84,17 +86,52 @@ def _link_variables(kind: str, conversation, message=None) -> dict:
     return variables
 
 
-def _is_viewing(conv, msg, user_id: str) -> bool:
-    """A subscribed conversation socket, or a read marker already past the
-    message. Per user, not per device: no request can name a device."""
-    from .models import ConversationParticipant
-    from .presence import is_watching
+def _has_seen(conv, msg, user_id: str) -> bool:
+    """The recipient has the thread on screen (``presence.is_viewing``), or
+    their read marker covers this very message. Per user, not per device: no
+    request can name a device. Any failure is a no, so the push goes out."""
+    from django.db.models import F
 
-    if ConversationParticipant.objects.filter(
-        conversation=conv, user_id=user_id, last_read_seq__gte=msg.seq
-    ).exists():
-        return True
-    return is_watching(user_id, conv.pk)
+    from .models import ConversationParticipant
+    from .presence import is_viewing
+
+    try:
+        # A stored marker past the thread's end covers nothing in particular.
+        return ConversationParticipant.objects.filter(
+            conversation=conv, user_id=user_id,
+            last_read_seq__gte=msg.seq,
+            last_read_seq__lte=F("conversation__last_seq"),
+        ).exists() or is_viewing(user_id, conv.pk)
+    except Exception:  # noqa: BLE001 — in doubt, deliver
+        logger.warning(
+            "stapel_chat: viewing check for %s failed; pushing", conv.pk, exc_info=True
+        )
+        return False
+
+
+def _sender_name(user) -> str:
+    """The sender as a template may print them: full name, else username.
+    Never an address (a username that is one gives "")."""
+    getter = getattr(user, "get_full_name", None)
+    name = str((getter() if callable(getter) else "") or "").strip()
+    if not name and user is not None:
+        name = str(user.get_username() or "")
+    return "" if "@" in name else name
+
+
+def _message_variables(msg) -> dict:
+    """What a mention, reply or direct-message template is given to say."""
+    from .services import last_line_attachments
+
+    types, count = last_line_attachments(attachments=msg.attachments, deleted=False)
+    return {
+        "message_id": str(msg.pk),
+        "sender_id": str(msg.sender_id),
+        "sender_name": _sender_name(msg.sender),
+        "preview": (msg.body or "")[:PREVIEW_CHARS],
+        "attachment_type": types[0] if types else "",
+        "attachment_count": count,
+    }
 
 
 def _user_ids(values) -> set:
@@ -183,7 +220,7 @@ def message_recipients(msg, conv, mention_ids=()) -> dict:
     return {
         u: k for u, k in wanted.items()
         if u in readers
-        and not (k == KIND_DIRECT_MESSAGE and _is_viewing(conv, msg, u))
+        and not (k == KIND_DIRECT_MESSAGE and _has_seen(conv, msg, u))
     }
 
 
@@ -197,16 +234,15 @@ def schedule_message_notifications(msg, conv, mention_ids=()) -> None:
         return
 
     def _go():
-        msg.refresh_from_db(fields=["hidden_at", "deleted_at"])
+        # What the message is now, not what it was when it was scheduled.
+        msg.refresh_from_db(fields=["hidden_at", "deleted_at", "body", "attachments"])
         if msg.hidden_at is not None or msg.deleted_at is not None:
             return
         for user_id, kind in message_recipients(msg, conv, mention_ids).items():
             _send(kind, user_id, dedup=str(msg.pk), variables={
                 **_link_variables(kind, conv, msg),
-                "message_id": str(msg.pk),
-                "sender_id": str(msg.sender_id),
+                **_message_variables(msg),
                 "title": conv.title,
-                "preview": (msg.body or "")[:PREVIEW_CHARS],
             })
 
     transaction.on_commit(_guarded(_go, msg.pk))
