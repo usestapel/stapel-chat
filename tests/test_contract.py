@@ -186,6 +186,7 @@ def test_capabilities_axes():
         "WORKSPACE_BOUNDARY",
         "WORKSPACE_TIMEOUT_S",
         "SUPPORT_WORKSPACE_ID",
+        "EVENTS_CARRY_CONTENT",
         "DISABLED_KINDS_READABLE",
     }
     assert axes["CHAT_KINDS"]["kind"] == "list"
