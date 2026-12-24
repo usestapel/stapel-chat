@@ -21,7 +21,9 @@ active member of no workspace (it could reach nobody through them), one with no
 single earliest participant, and one that shows it had an owner (a stored id that
 is gone, a remembered workspace, a confirmed cut-off), where the earliest left
 may be an outsider. A group whose owner was erased while the boundary was off
-shows nothing and is treated as an old one. ``-v 2`` prints every group.
+shows nothing and is treated as an old one. A deactivated account that still has
+its participant row is seated as well, while workspaces calls it active: name
+somebody else with ``--owner``. ``-v 2`` prints every group.
 """
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError

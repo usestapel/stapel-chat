@@ -81,11 +81,46 @@ columns) and 0015 (an index).
 - **The conversation socket asks `SCOPE_PROVIDER.filter`**, with the handshake
   as the request, on connect and before every write. A provider that reads its
   scope from a header browsers cannot send there must implement
-  `is_scope_member`, or its sockets are refused. The inbox of a direct thread or
-  a group is asked about the same way, per recipient: whoever left the scope gets
-  no more inbox frames and no push. That covers a thread opened without a
-  `scope_key` under a provider that has scopes: it belongs to none of them, so
-  pass `scope_key` to `create_direct` and `create_group`.
+  `is_scope_member`. The inbox frames and pushes of a direct thread or a group are
+  asked about the same way, per recipient, without a header: whoever left the
+  conversation's scope gets no more of them.
+- **A header-scoped provider WITHOUT `is_scope_member` loses all three for
+  everybody**, whatever `WORKSPACE_BOUNDARY` is: the conversation sockets are
+  refused, and no inbox frame and no push of a direct thread or a group reaches
+  anybody, members of the scope included. 0.19.1 delivered them. Implement the
+  method before the upgrade; `manage.py check` warns (`stapel_chat.W019`).
+- **Conversations with an empty `scope_key` under a provider that has scopes.**
+  Where the provider refuses a request without its header, or `filter` answers
+  nothing, their sockets, inbox frames and pushes are closed to everybody. Where
+  `resolve` answers `""` then and `filter` lets that through, all three stay open,
+  as in 0.19.1, also to somebody who has left the scope. Either way, give them
+  their scope with `chat_set_scope_key` (command lines below), and pass
+  `scope_key` to `create_direct` and `create_group`.
+- **Command lines.** Both are dry runs until `--apply`, and can be repeated:
+
+  ```
+  python manage.py chat_audit_workspace_boundary --verbose
+
+  # One scope for every conversation without one. KEY is what your
+  # SCOPE_PROVIDER.resolve returns.
+  python manage.py chat_set_scope_key --to KEY --all
+  python manage.py chat_set_scope_key --to KEY --all --apply
+  # With several scopes, name the conversations of each:
+  python manage.py chat_set_scope_key --to KEY --conversation ID ID --apply
+
+  # An owner for every group made before this version (step 5 above).
+  python manage.py chat_transfer_group_ownership --all-unowned --earliest
+  python manage.py chat_transfer_group_ownership --all-unowned --earliest --apply
+  ```
+
+  `chat_set_scope_key` lists and skips a direct thread whose two people already
+  have one in that scope, and a room about a subject the scope already has one
+  about. It merges nothing.
+- **Rolling back: the code first, then the schema.** The old code runs on the new
+  columns; the new code does not run without them. When no new process is left,
+  `manage.py migrate chat 0013` drops the columns, and with them the owners and
+  the cut-offs. Leaving them in place is safe too. The old code has no workspace
+  boundary: whoever was cut off reads everything again.
 - **Push links.** The default stays `/chat/<conversation>?message=<id>`. Where
   the project declares `SUBJECT_TYPES`, set `PUSH_URL_BUILDER` to open the
   subject's own screen (`stapel_chat.W017`).
@@ -100,10 +135,12 @@ columns) and 0015 (an index).
   `workspace_boundary`.
 - A mention or reply in a room notifies only people who share a workspace with
   the author; presence is told only to them.
-- System checks `E027`–`E029` and `W014`–`W018`.
+- System checks `E027`–`E029` and `W014`–`W019`.
 - `chat_audit_workspace_boundary`, read-only: threads the rule separates, groups
-  without an owner or with a derived one, rooms of unregistered types and
-  threads of disabled kinds.
+  without an owner or with a derived one, rooms of unregistered types, threads of
+  disabled kinds and conversations with an empty `scope_key`.
+- `chat_set_scope_key` (a dry run without `--apply`) sets the scope of
+  conversations that exist, and the key a direct thread or a room is found by.
 - `services.transfer_group_ownership` and `chat_transfer_group_ownership` (a dry
   run without `--apply`): make another participant a group's owner.
   `services.readmit_participant` and the command's `--readmit` lift a confirmed
@@ -134,6 +171,10 @@ columns) and 0015 (an index).
   of their data are unaffected.
 - Typing and receipts reuse a membership answer for 5 seconds. Whoever comes
   back inside may wait as long to see it.
+- **Whoever loses the host's scope while a conversation is open keeps receiving
+  its messages, text included, for up to `STAPEL_REALTIME['AUTHORIZE_CACHE_S']`
+  (30 s by default)**, until the socket is asked again. What they send is refused
+  at once.
 - An unknown user id answers with the workspace-boundary code.
 - A host whose scope travels in a header closes a kind on the socket with
   `CHAT_KINDS`, not with its `filter`.

@@ -124,6 +124,38 @@ def check_scope_provider(app_configs, **kwargs):
 
 
 @checks.register(checks.Tags.compatibility)
+def check_scope_membership(app_configs, **kwargs):
+    """W019 — a provider with a ``filter`` of its own that never says who is a
+    member of a scope: nothing decides where a request cannot name one."""
+    from .conf import chat_settings
+    from .scope import DefaultScopeProvider, ScopeProvider
+
+    try:
+        provider = chat_settings.SCOPE_PROVIDER
+    except Exception:  # noqa: BLE001 — E001's
+        return []
+    target = provider if isinstance(provider, type) else type(provider)
+    if (
+        not issubclass(target, ScopeProvider)
+        or target.filter is DefaultScopeProvider.filter
+        or target.is_scope_member is not ScopeProvider.is_scope_member
+    ):
+        return []
+    return [
+        checks.Warning(
+            f"{target.__name__} (STAPEL_CHAT['SCOPE_PROVIDER']) has a filter of its "
+            "own and no is_scope_member. If its scope travels in a header, nobody "
+            "can open a conversation's socket, and nobody gets an inbox frame or a "
+            "push for a direct thread or a group: none of them carries the header. "
+            "Rooms are closed to everybody either way.",
+            hint="Implement is_scope_member(user, scope_key), or silence "
+                 "stapel_chat.W019 if filter needs no header and there are no rooms.",
+            id="stapel_chat.W019",
+        )
+    ]
+
+
+@checks.register(checks.Tags.compatibility)
 def check_chat_kinds(app_configs, **kwargs):
     from .conf import chat_settings
 

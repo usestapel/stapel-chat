@@ -189,3 +189,22 @@ def test_concurrent_resends_with_one_key_are_one_message_and_one_push(
         assert len({m.pk for m, _ in results}) == 1
         assert Message.objects.filter(conversation=conv, client_msg_id=f"k-{n}").count() == 1
         assert len(sent) == 1
+
+
+def test_setting_a_scope_races_the_same_people_opening_a_thread_there(actors):
+    """Whoever is first has the pair's thread in the scope; the other yields."""
+    from django.core.management import call_command
+
+    pair = {"owner": actors["author"], "other_user_id": actors["member"].pk}
+    for _ in range(ROUNDS):
+        old = services.create_direct(**pair)
+        (_, set_err), (opened, open_err) = _race(
+            lambda: call_command("chat_set_scope_key", "--to", SCOPE, "--all", "--apply"),
+            lambda: services.create_direct(**pair, scope_key=SCOPE),
+        )
+        assert (set_err, open_err) == (None, None)
+        old.refresh_from_db()
+        there = Conversation.objects.get(kind="direct", scope_key=SCOPE)
+        assert opened.pk == there.pk
+        assert old.scope_key == (SCOPE if there.pk == old.pk else "")
+        Conversation.objects.all().delete()

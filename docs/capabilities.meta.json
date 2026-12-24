@@ -27,7 +27,7 @@
     {
       "name": "SCOPE_PROVIDER",
       "kind": "dotted_path",
-      "summary": "Swap how the opaque scope_key (workspace/org/tenant) is resolved from the request and enforced on querysets — the default is a single global scope; a host may return the active workspace_id so conversations are partitioned per tenant."
+      "summary": "How the opaque scope_key (say, the workspace_id) is resolved from the request and enforced on querysets. Default: one global scope. Implement is_scope_member too. `manage.py chat_set_scope_key` scopes existing conversations."
     },
     {
       "name": "PUSH_URL_BUILDER",

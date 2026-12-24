@@ -8,11 +8,14 @@ a participant who shares none with the owner, support threads with an operator
 who is not an active member of ``SUPPORT_WORKSPACE_ID``; groups nobody can be
 the owner of, or whose owner is in no workspace (read-only under the rule); groups whose owner the library derived
 instead of storing at creation; rooms whose subject type is not registered
-(closed to every reader); threads of a kind missing from ``CHAT_KINDS``.
+(closed to every reader); threads of a kind missing from ``CHAT_KINDS``;
+conversations with an empty ``scope_key``, all of them where the project has one
+global scope (``chat_set_scope_key`` sets one).
 
 ``--verbose`` prints the conversation ids, for a derived owner the user id, and
 for a group nobody can be the owner of its earliest participant, usually who made
-it. Name an owner with ``chat_transfer_group_ownership``.
+it. Name an owner with ``chat_transfer_group_ownership``. Conversations without a
+scope are listed where ``SCOPE_PROVIDER`` has a ``filter`` of its own.
 """
 from django.core.management.base import BaseCommand, CommandError
 
@@ -35,6 +38,7 @@ class Command(BaseCommand):
 
         self._print(self._disabled_kinds(), options["verbose"])
         self._print(self._unregistered_rooms(), options["verbose"])
+        self._print(self._unscoped(), options["verbose"] and self._has_scopes())
         try:
             self._print(self._owners(), options["verbose"])
             reason = boundary.unaskable_reason()
@@ -89,6 +93,27 @@ class Command(BaseCommand):
             "rooms of a subject type that is not registered, closed to every reader": (
                 [f"{pk} {name}" for pk, name in closed.values_list("pk", "subject_type")],
                 Conversation.objects.filter(membership=Membership.SCOPE).count(),
+            )
+        }
+
+    def _has_scopes(self) -> bool:
+        from ...conf import chat_settings
+        from ...scope import DefaultScopeProvider
+
+        provider = chat_settings.SCOPE_PROVIDER
+        return getattr(provider, "filter", None) is not DefaultScopeProvider.filter
+
+    def _unscoped(self) -> dict:
+        from ...models import Conversation, Membership
+
+        rows = Conversation.objects.filter(scope_key="").order_by("created_at")
+        return {
+            "conversations with an empty scope_key": (
+                [
+                    f"{pk} {'room' if membership == Membership.SCOPE else kind}"
+                    for pk, kind, membership in rows.values_list("pk", "kind", "membership")
+                ],
+                Conversation.objects.count(),
             )
         }
 

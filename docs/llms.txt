@@ -227,7 +227,7 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - PUSH_URL_BUILDER [dotted_path]
   The route a chat notification opens (data.url). Default /chat/<conversation id>[?message=<id>]; empty = the type's own link.
 - SCOPE_PROVIDER [dotted_path]
-  Swap how the opaque scope_key (workspace/org/tenant) is resolved from the request and enforced on querysets — the default is a single global scope; a host may return the active workspace_id so conversations are partitioned per tenant.
+  How the opaque scope_key (say, the workspace_id) is resolved from the request and enforced on querysets. Default: one global scope. Implement is_scope_member too. `manage.py chat_set_scope_key` scopes existing conversations.
 - chat.message [comm_event]
   Emitted (transactionally, via the outbox) whenever a message is appended. Realtime delivery, search indexing and notifications subscribe without any coupling in the engine.
 - chat.message.deleted [comm_event]

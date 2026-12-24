@@ -179,6 +179,21 @@ scope travels in a header must therefore implement `is_scope_member`, and closes
 a kind with `CHAT_KINDS`: its `filter` cannot be heard without the header. A 5xx
 from the provider closes the socket retryable (1011).
 
+The inbox frames and pushes of a direct thread or a group are decided the same
+way, per recipient, without a header. **So where the scope travels in a header
+and `is_scope_member` is missing, everybody in the scope loses three things: the
+conversation socket, the inbox frames and the pushes** (`stapel_chat.W019`).
+
+**A conversation with an empty `scope_key`** is in no scope anybody can leave.
+Where a request without a header makes `resolve` answer `""` and `filter` let
+that through, its participants keep the socket, the frames and the pushes, also
+after leaving the scope they came from. Where the provider refuses such a request
+or `filter` answers nothing, they get none of them. Give old conversations their
+scope with `manage.py chat_set_scope_key --to KEY --all [--apply]`, or by
+`--conversation ID [ID ...]` where there are several scopes; new ones by passing
+`scope_key` to `create_direct` and `create_group`. A direct thread or a room the
+scope already has is listed and left alone, never merged.
+
 Two room questions (0.13.0), both closed (`False`) on the base class so a
 provider written before rooms admits nobody: `is_scope_member(user,
 scope_key)` — takes a user, not a request, because the socket asks it too —
@@ -888,7 +903,7 @@ with another one, or the boundary on with `allow_any`). Capabilities `workspace_
 | Door | Outside |
 |---|---|
 | open a direct thread, create a group | 403, nothing is created |
-| write, edit in a direct thread | 403; the history stays readable; no typing, receipts, presence or inbox frame |
+| write, edit in a direct thread | 403; the history stays readable; no typing, receipts or presence, and no inbox frame for a new line. A change to a line they already have still reaches both: deleting your own message or `retract_system_message` sends a tombstone without text, `unhide_message` the whole body. Both read that history over REST anyway |
 | a group's participant | cut off, below |
 | a mention or reply in a room | the message is sent, that person is not notified |
 | online and last seen, in every kind of conversation: direct, group, support, room | offline, no last-seen. A stream has one frame for all, so with anybody outside on it none is sent; REST answers per reader |
@@ -936,7 +951,8 @@ included. Nobody else's message asks about them.
   column**): read-only until an operator names an owner. The audit counts these.
   `chat_transfer_group_ownership --all-unowned --earliest [--apply]` seats the
   earliest participant of every such old group in one step, before the rule goes
-  on; it skips and lists those it cannot or should not guess about.
+  on; it skips and lists those it cannot or should not guess about. A deactivated
+  account with a participant row is seated too, while workspaces calls it active.
 - A line stored in a group with no owner, or beside one in no workspace, is not
   sent, and everybody in it is marked provisionally before it: each sees it once
   an owner answers for them.
@@ -979,7 +995,8 @@ not see them online, nor the operator them.
 
 `python manage.py chat_audit_workspace_boundary [--verbose]` counts the threads
 the rule separates and those of disabled kinds, groups with no owner or a derived
-one, and rooms of unregistered types (§10). Read-only; run it with
+one, rooms of unregistered types (§10) and conversations with an empty
+`scope_key` (§3). Read-only; run it with
 `WORKSPACE_BOUNDARY=off` before the rule goes on.
 
 Known limits: no HTTP route transfers a group or removes a participant. Whoever is
@@ -987,7 +1004,9 @@ cut off cannot delete their own messages there; export and erasure of their data
 are unaffected. **In a read-only group (owner in no workspace, or none) nobody
 deletes their own message and no moderator hides one**: 403 until an owner
 answers. A verdict of the moderation queue still hides. Typing and receipts may reach somebody for 5 s after they fell
-outside. An unknown user id answers with the boundary code. A host whose scope
+outside. Whoever loses the host's scope with a conversation open keeps receiving its
+messages for up to `AUTHORIZE_CACHE_S` (30 s by default); what they send is refused at
+once. An unknown user id answers with the boundary code. A host whose scope
 travels in a header cannot close a kind on the socket through `filter`: use
 `CHAT_KINDS`. Rooms belong
 to the scope provider, and the shipped one admits every account
