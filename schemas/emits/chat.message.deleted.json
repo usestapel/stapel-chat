@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "chat.message.deleted",
-  "description": "A message's content is gone, by id: drop every copy. Emitted once per message when it becomes a TOMBSTONE (deleted by its author, a system line retracted, erased with its author's account: sender_id is null then) and when a message that was not one leaves the table with its conversation (the last erasure of a direct thread, an account merge, an operator's delete). A tombstone keeps its id, its seq and its place in the order, loses its body and attachments, and goes out again under a fresh rev_seq, so every client cache learns which id to purge.",
+  "description": "A message's content is gone, by id: drop every copy. Emitted at least once per message, so handle it idempotently by message_id: when it becomes a TOMBSTONE (deleted by its author, a system line retracted, erased with its author's account: sender_id is null then) and when a message that was not one leaves the table with its conversation (the last erasure of a direct thread, an account merge, an operator's delete). An operator deleting a conversation while an author deletes a message in it announces that message twice. A tombstone keeps its id, its seq and its place in the order, loses its body and attachments, and goes out again under a fresh rev_seq, so every client cache learns which id to purge.",
   "type": "object",
   "required": [
     "message_id",

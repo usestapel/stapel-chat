@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "chat.message_for_user",
-  "description": "One message as one user may see it now, for a subscriber that acts for a recipient with the ids of a chat.message event (a push handler). Response: {\"status\": \"ok\" | \"deleted\" | \"hidden\" | \"cleared\" | \"not_participant\" | \"not_found\" | \"unavailable\", \"message\": {...} | null}. `message` is null unless status is ok; then it is the socket's message shape (body, reply_preview, attachments in the reference form without signed URLs) plus conversation_kind, scope_key and conversation_title. An unusable id is an answer, not an error; only `unavailable` is worth asking again.",
+  "description": "One message as one user may see it now, for a subscriber that acts for a recipient with the ids of a chat.message event (a push handler). Response: {\"status\": \"ok\" | \"deleted\" | \"hidden\" | \"cleared\" | \"not_participant\" | \"not_found\" | \"unavailable\", \"message\": {...} | null}. `message` is null unless status is ok; then it is the socket's message shape (body, reply_preview, attachments in the reference form without signed URLs) plus conversation_kind, scope_key and conversation_title. An unusable id is an answer, not an error; only `unavailable` is worth asking again. Creates no row; where a cut-off of this user no longer holds, it is removed from their participant row, as on any read.",
   "type": "object",
   "required": [
     "message_id",

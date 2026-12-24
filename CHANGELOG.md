@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.21.0] - 2026-12-24
 
 Bus events name a message and no longer repeat it. No migration. REST and the
 sockets are unchanged.
@@ -17,7 +17,8 @@ sockets are unchanged.
   state and its times (`edited`, `deleted`, `hidden`, each with its `_at`,
   `created_at`), and two new keys: **`has_attachments`** (bool) and
   **`attachment_count`** (int). `chat.message.hidden`: `reason_code`, a verdict's
-  code, `""` when a moderator hid the message by hand.
+  code, `""` when a moderator hid the message by hand. **A verdict's code that does
+  not match `[a-z0-9][a-z0-9_.-]{0,63}` (`SPAM`, say) goes out as `""` too.**
 - **Read the message by id, for the person you act for.** The new Function
   `chat.message_for_user` takes `{message_id, user_id}` and answers
   `{status, message}`. `status` is `ok`, `deleted`, `hidden`, `cleared`,
@@ -52,9 +53,10 @@ sockets are unchanged.
 - **System lines too:** the marker (`chat.support.resolved`,
   `video.call.ended:188`) was the `body`. Read it by id.
 - **An erased account and a removed conversation now emit events.** Subscribers
-  get `chat.message.deleted` for every message an erasure or a cascade takes: one
+  get `chat.message.deleted` for every message an erasure or a cascade takes: an
   event per message, so erasing an account that wrote many sends as many. There is
-  a new Action, `chat.conversation.deleted`. Drop copies by `message_id`.
+  a new Action, `chat.conversation.deleted`. Drop copies by `message_id`, and be
+  idempotent by it: a deletion is announced **at least once** (Known limits).
 
 ### Added
 
@@ -74,6 +76,12 @@ sockets are unchanged.
 - An erasure interrupted between removing the person from their direct threads and
   deleting those threads left them behind, with the other person's messages, and
   no later delivery found them. Both now commit together.
+
+### Compatibility
+
+- `docs/errors.json` gains two codes of stapel-core 0.108.0:
+  `error.400.expected_account_invalid` and `error.409.account_mismatch`. The
+  package's range for stapel-core is unchanged.
 
 ### Known limits
 
@@ -100,6 +108,16 @@ sockets are unchanged.
 - The id events ask a subscriber to drop its copies; nothing makes it. Neither
   stapel-webhooks nor stapel-analytics acts on them today.
 - A delete that bypasses the ORM's signals (raw SQL, `_raw_delete`) emits nothing.
+- **A deletion may be announced twice**: an operator deleting a conversation while
+  an author deletes a message in it sends `chat.message.deleted` for that message
+  from both.
+- **Attachment keys still travel on stapel-core's bus topic
+  `stapel.cdn.ref-sync`**, which tells the CDN what a message holds. Keys only: no
+  names, URLs or text. Unchanged from 0.20.0.
+- **Direct threads an interrupted erasure left behind on 0.20.0 or earlier are not
+  repaired by the upgrade.** They are among the direct threads with fewer than two
+  participants: `Conversation.objects.filter(kind="direct").annotate(
+  n=Count("participants")).filter(n__lt=2)`.
 
 ## [0.20.0] - 2026-12-24
 

@@ -72,7 +72,7 @@
     {
       "name": "chat.message.deleted",
       "kind": "comm_event",
-      "summary": "Emitted once when a message's content goes: deleted, erased with its author, or removed with its conversation. Drop copies by its id."
+      "summary": "Emitted at least once when a message's content goes: deleted, erased with its author, or removed with its conversation. Drop copies by its id, idempotently."
     },
     {
       "name": "chat.conversation.deleted",

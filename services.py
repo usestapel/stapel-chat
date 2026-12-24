@@ -3051,9 +3051,10 @@ def message_for_user(message_id, user_id) -> dict:
       the workspaces) did not answer. The only one worth asking again.
 
     Nothing here raises for what the ids name, so a handler cannot be sent into
-    a retry loop by a message that is gone. Nothing is written about the reader:
-    no participant row, no read marker. A block does not hide what was sent
-    before it, as in the history.
+    a retry loop by a message that is gone. No participant row is created and no
+    read marker moves; a cut-off that no longer holds is removed from the user's
+    row (:func:`cutoff.lift`), as on any read. A block does not hide what was
+    sent before it, as in the history.
     """
     from django.contrib.auth import get_user_model
 

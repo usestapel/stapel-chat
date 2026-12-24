@@ -1341,8 +1341,8 @@ scope_key, sender_id?, seq, rev_seq`.
 |---|---|---|---|
 | Emit | `chat.message` | `{…message position, kind, reply_to?, has_attachments, attachment_count, edited, edited_at?, deleted, deleted_at?, hidden, hidden_at?, moved_from?, moved_to?, created_at}` | `schemas/emits/chat.message.json` |
 | Emit | `chat.message.edited` | the same shape, `edited_at` non-null, fresh `rev_seq` | `schemas/emits/chat.message.edited.json` |
-| Emit | `chat.message.deleted` | `{…message position, deleted_at}` — once per message, when its content goes (below) | `schemas/emits/chat.message.deleted.json` |
-| Emit | `chat.message.hidden` | `{…message position, hidden_at, actor_id?, source, reason_code}` — `reason_code` is a verdict's code, `""` for a moderator; their note is stored for moderators and not emitted | `schemas/emits/chat.message.hidden.json` |
+| Emit | `chat.message.deleted` | `{…message position, deleted_at}` — at least once per message, when its content goes (below) | `schemas/emits/chat.message.deleted.json` |
+| Emit | `chat.message.hidden` | `{…message position, hidden_at, actor_id?, source, reason_code}` — `reason_code` is a verdict's code, `""` for a moderator and for a code that does not match `[a-z0-9][a-z0-9_.-]{0,63}`; their note is stored for moderators and not emitted | `schemas/emits/chat.message.hidden.json` |
 | Emit | `chat.message.unhidden` | `{…message position, actor_id?, source}` | `schemas/emits/chat.message.unhidden.json` |
 | Emit | `chat.message.moved` | `{…message position, moved_to, target_conversation_id, actor_id?, moved_at}` — the original's; the copy is a `chat.message` with `moved_from`. No `chat.message.deleted` beside it: a copy kept under `message_id` goes here | `schemas/emits/chat.message.moved.json` |
 | Emit | `chat.conversation.deleted` | `{conversation_id, kind, scope_key, subject_type, subject_key, merged_into?, deleted_at}` — the row is gone; drop message copies by `chat.message.deleted`, not by this one | `schemas/emits/chat.conversation.deleted.json` |
@@ -1398,16 +1398,20 @@ in the reference form) plus `conversation_kind`, `scope_key` and
 
 No answer raises for what the ids name, so a message that is gone cannot hold a
 handler in a retry loop. A stranger gets `not_participant` whether the message is
-live, deleted or hidden. Asking writes nothing about the reader. A block does not
-hide what was sent before it, as in the history. The scope is asked without a
+live, deleted or hidden. Asking creates no participant row and moves no read
+marker. Where a cut-off of the user no longer holds (§9b), asking removes it from
+their row, as any read does. A block does not hide what was sent before it, as in
+the history. The scope is asked without a
 request header, as for a push: a provider whose `filter` needs one answers
 `not_participant` for everybody until it has `is_scope_member`
 (`stapel_chat.W019`). Like the rest of this family the Function trusts its
 caller about who `user_id` is.
 
-**What takes content away, and what says so.** One `chat.message.deleted` per
-message, in the transaction that does it; a repeated delivery of the cause emits
-nothing more.
+**What takes content away, and what says so.** At least one
+`chat.message.deleted` per message, in the transaction that does it. A repeated
+delivery of the cause emits nothing more, but an operator deleting a conversation
+while an author deletes a message in it announces that message twice: a consumer
+must be idempotent by `message_id`.
 
 | Cause | Emits |
 |---|---|

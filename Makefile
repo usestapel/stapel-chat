@@ -144,10 +144,10 @@ PYTHON ?= python3
 # notification type, and where its link comes from. And by 300 more for the
 # direct-message authorizer and the viewing lease, which had used it up: a
 # ceiling with room for the next axis, not one met to the token.
-# Raised after 0.20.0, from 9700, by 300: the line an agent needs is that a bus
+# Raised in 0.21.0, from 9700, by 500: the line an agent needs is that a bus
 # event names a message and does not repeat it, so a push reads it by id for its
 # recipient (`message_for_user`) instead of putting the body back in the event.
-LLMS_BUDGET ?= 10000
+LLMS_BUDGET ?= 10200
 
 .PHONY: contract contract-check
 
