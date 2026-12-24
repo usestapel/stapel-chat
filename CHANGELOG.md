@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.20.0] - 2026-12-24
 
 Where a project has workspaces, people meet in a chat only when they share one,
 and both transports ask the same questions. Migrations 0014 (five nullable
@@ -91,7 +91,8 @@ columns) and 0015 (an index).
   method before the upgrade; `manage.py check` warns (`stapel_chat.W019`).
 - **Conversations with an empty `scope_key` under a provider that has scopes.**
   Where the provider refuses a request without its header, or `filter` answers
-  nothing, their sockets, inbox frames and pushes are closed to everybody. Where
+  nothing, their sockets, inbox frames and pushes are closed to everybody, unless
+  `is_scope_member` admits somebody to the empty scope. Where
   `resolve` answers `""` then and `filter` lets that through, all three stay open,
   as in 0.19.1, also to somebody who has left the scope. Either way, give them
   their scope with `chat_set_scope_key` (command lines below), and pass
@@ -115,7 +116,11 @@ columns) and 0015 (an index).
 
   `chat_set_scope_key` lists and skips a direct thread whose two people already
   have one in that scope, and a room about a subject the scope already has one
-  about. It merges nothing.
+  about. It merges nothing. **`--all` puts EVERY conversation without a scope,
+  support threads and rooms included, into that one scope.** A room is read by the
+  members of the scope it is in, so moving it changes who reads it. No event is
+  emitted; open sockets are asked again within `AUTHORIZE_CACHE_S` (30 s by
+  default).
 - **Rolling back: the code first, then the schema.** The old code runs on the new
   columns; the new code does not run without them. When no new process is left,
   `manage.py migrate chat 0013` drops the columns, and with them the owners and
