@@ -331,6 +331,7 @@ def _fold_conversation(*, loser, winner) -> None:
         part.conversation_id = winner.pk
         part.save(update_fields=["conversation", "updated_at"])
         winner_user_ids.add(part.user_id)
+    loser.merged_into = winner.pk  # for chat.conversation.deleted (signals.py)
     loser.delete()
 
 

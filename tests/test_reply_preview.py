@@ -3,7 +3,7 @@
 A reply quotes its original by id; ``reply_preview`` is what the quote draws,
 read from the original at every read. The tests below cover every kind of
 original, every state it can reach after the reply was written, the equality
-of REST, the socket and the ``chat.message`` Action, who sees what, the query
+of REST, the socket and ``chat.message_for_user``, who sees what, the query
 budget of a history page, ``GET …/messages/{id}`` under the history's own
 access rules, and ``anchor=<seq>&direction=center`` around a message.
 """
@@ -274,7 +274,7 @@ def test_a_message_without_reply_has_a_null_preview(actors):
     assert realtime.message_payload(msg, room)["reply_preview"] is None
 
 
-# ── REST = socket = Action ──────────────────────────────────────────────
+# ── REST = socket = the read by id ──────────────────────────────────────────────
 
 
 @pytest.fixture
@@ -289,7 +289,7 @@ def chat_events():
 
 
 @pytest.mark.django_db
-def test_rest_socket_and_action_carry_the_same_preview(actors, chat_events):
+def test_rest_socket_and_the_read_by_id_carry_the_same_preview(actors, access_scope):
     room = _room(actors)
     original = _say(room, actors["author"], "the papers", [FILE, _image()])
     reply = _say(room, actors["member"], "got them", reply_to=original)
@@ -301,22 +301,23 @@ def test_rest_socket_and_action_carry_the_same_preview(actors, chat_events):
     frame = realtime.message_payload(reply, room)["reply_preview"]
     replayed = consumers._replay(room.pk, 0, 50, user_id=actors["member"].pk)
     replay = next(r.payload for r in replayed if r.payload["message_id"] == str(reply.pk))
-    sent = [e.payload for e in chat_events if e.payload["message_id"] == str(reply.pk)]
-    assert [e.event_type for e in chat_events if e.payload["message_id"] == str(reply.pk)] == [
-        "chat.message", "chat.message.edited",
-    ]
+    read = services.message_for_user(reply.pk, actors["member"].pk)["message"]
     assert rest["thumbnail"] is not None
-    for other in (by_id, frame, replay["reply_preview"], *(p["reply_preview"] for p in sent)):
+    for other in (by_id, frame, replay["reply_preview"], read["reply_preview"]):
         assert other == rest
 
 
 @pytest.mark.django_db
-def test_the_action_payload_validates_against_its_schema(actors, chat_events):
+@pytest.mark.parametrize("earlier_shape", [False, True])
+def test_the_action_payload_validates_against_its_schema(
+    actors, chat_events, settings, earlier_shape
+):
     import json
     from pathlib import Path
 
     from jsonschema import Draft202012Validator
 
+    settings.STAPEL_CHAT = {**settings.STAPEL_CHAT, "EVENTS_CARRY_CONTENT": earlier_shape}
     room = _room(actors)
     original = _say(room, actors["author"], "x", [_image()])
     _say(room, actors["member"], "y", reply_to=original)
@@ -326,7 +327,7 @@ def test_the_action_payload_validates_against_its_schema(actors, chat_events):
     )
     validator = Draft202012Validator(schema)
     quoted = [e.payload for e in chat_events if e.payload.get("reply_preview")]
-    assert quoted
+    assert bool(quoted) is earlier_shape
     for event in chat_events:
         assert not list(validator.iter_errors(event.payload))
 

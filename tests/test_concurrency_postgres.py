@@ -208,3 +208,41 @@ def test_setting_a_scope_races_the_same_people_opening_a_thread_there(actors):
         assert opened.pk == there.pk
         assert old.scope_key == (SCOPE if there.pk == old.pk else "")
         Conversation.objects.all().delete()
+
+
+def test_both_people_of_a_thread_erased_at_once_announce_each_message_once(settings):
+    from stapel_core.comm import action_registry, subscribe_action
+
+    from stapel_chat.conftest import _make_user
+    from stapel_chat.gdpr import ChatGDPRProvider
+
+    settings.STAPEL_CHAT = {}
+    seen = []
+
+    def note(event):
+        seen.append((event.event_type, event.payload.get("message_id")))
+
+    names = ("chat.message.deleted", "chat.conversation.deleted")
+    for name in names:
+        subscribe_action(name, note)
+    try:
+        for i in range(ROUNDS):
+            a, b = (_make_user(f"{n}{i}", f"{n}{i}@example.com") for n in "ab")
+            conv = services.create_direct(owner=a, other_user_id=b.pk)
+            ids = [
+                str(services.post_message(conversation=conv, sender=who, body="x").pk)
+                for who in (a, b, a, b)
+            ]
+            seen.clear()
+            results = _race(
+                lambda: ChatGDPRProvider().delete(a.pk),
+                lambda: ChatGDPRProvider().delete(b.pk),
+            )
+            assert [e for _r, e in results] == [None, None]
+            assert not Conversation.objects.filter(pk=conv.pk).exists()
+            gone = [mid for name, mid in seen if name == "chat.message.deleted"]
+            assert sorted(gone) == sorted(ids)
+            assert [n for n, _ in seen].count("chat.conversation.deleted") == 1
+    finally:
+        for name in names:
+            action_registry._subscribers[name].remove(note)

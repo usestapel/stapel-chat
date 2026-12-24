@@ -8,9 +8,16 @@ symmetry with the rest of the shelf and as the single place documenting the
 surface.
 
 Emits (see schemas/emits/):
-- ``chat.message`` — a message was appended to a conversation (written into the
-  outbox in the same transaction as the row). Realtime consumers and any
-  downstream (search indexer, notifier) subscribe.
+Events carry ids and metadata, never what a message says
+(``STAPEL_CHAT["EVENTS_CARRY_CONTENT"]`` restores the earlier shape);
+``chat.message_for_user`` reads the content for one recipient.
+
+- ``chat.message`` / ``chat.message.edited`` — a message was appended to a
+  conversation or changed by its author (written into the outbox in the same
+  transaction as the row). A search indexer or a notifier subscribes.
+- ``chat.message.deleted`` — a message's content is gone: deleted, erased with
+  its author's account, or removed with its conversation.
+- ``chat.conversation.deleted`` — a conversation's row is gone.
 - ``chat.support.assigned`` — a support conversation was assigned to an
   operator. Routing/notification layers subscribe.
 - ``chat.conversation.created`` — a thread was opened. Emitted only on a real
@@ -22,6 +29,8 @@ Functions (see schemas/functions/):
   module's screening and moderator card. Identifiers travel on the bus;
   content is fetched at the moment it is looked at. Named as the
   ``content_function`` of the ``chat_message`` target type (moderation.py).
+- ``chat.message_for_user`` — one message as one user may see it now, or why
+  not. What a push handler calls with the ids of a ``chat.message`` event.
 - ``chat.conversation_participants`` — who is a party to these conversations,
   batched, answering for every id asked. The read a consumer had to avoid by
   keeping its own copy of the parties on its own row.
@@ -118,6 +127,22 @@ def moderation_content(payload):
     from . import services
 
     return services.moderation_content(payload["message_id"])
+
+
+@function("chat.message_for_user", schema=_schema("chat.message_for_user"))
+def message_for_user(payload):
+    """Return one message as one user may see it now.
+
+    Input: ``{"message_id": str, "user_id": str}``.
+    Output: ``{"status": str, "message": {...} | null}``; ``message`` is null
+    unless ``status`` is ``ok``. The other answers are ``deleted``, ``hidden``,
+    ``cleared``, ``not_participant``, ``not_found`` and ``unavailable``
+    (:func:`stapel_chat.services.message_for_user`). Only ``unavailable`` is
+    worth a retry.
+    """
+    from . import services
+
+    return services.message_for_user(payload["message_id"], payload["user_id"])
 
 
 @function("chat.can_report_message", schema=_schema("chat.can_report_message"))

@@ -8,6 +8,7 @@ module subscribes to ``user.deleted`` and erases/anonymizes that data.
 - The user's authored messages become **anonymous tombstones**: body gone,
   attachments gone, sender detached, ``deleted_at`` stamped, and a fresh
   ``rev_seq`` so the erasure travels to every client cache on the next replay.
+  Each emits ``chat.message.deleted``, for the copies kept outside chat.
   Hard-deleting the rows — what this provider did before 0.3.0 — destroyed the
   content on the server and left every copy on every other participant's
   device, because nothing told those devices which ids had ceased to exist. It
@@ -16,7 +17,8 @@ module subscribes to ``user.deleted`` and erases/anonymizes that data.
 - The user's participations are removed (membership is their PII).
 - A ``direct`` conversation that is left with fewer than two participants after
   the erasure carries no further purpose and is deleted (cascading its
-  remaining messages). Group/support threads are retained for the other
+  remaining messages; each, and the conversation, is announced by id —
+  :mod:`stapel_chat.signals`). Group/support threads are retained for the other
   members; the departed user simply no longer appears.
 """
 from stapel_core.gdpr import GDPRProvider
@@ -44,6 +46,8 @@ class ChatGDPRProvider(GDPRProvider):
         }
 
     def delete(self, user_id) -> None:
+        from django.db import transaction
+
         from . import cutoff, services
         from .models import Conversation, ConversationKind, ConversationParticipant
 
@@ -64,19 +68,27 @@ class ChatGDPRProvider(GDPRProvider):
             services.realtime.revoke_participant(
                 conv_id, user_id, reason=services.realtime.KICK_ACCOUNT_DELETED
             )
-        ConversationParticipant.objects.filter(user_id=user_id).delete()
-        # Normally none is left: a group they came to own meanwhile.
-        Conversation.objects.filter(owner_id=user_id).update(owner=None)
+        # One transaction: the rows deleted first are what a repeated delivery
+        # finds the dead threads by.
+        with transaction.atomic():
+            # The conversations are locked before their participants, as in every
+            # write; of two erasures at once the later finds the thread gone.
+            direct = list(
+                Conversation.objects.select_for_update()
+                .filter(id__in=conv_ids, kind=ConversationKind.DIRECT)
+                .order_by("pk")
+            )
+            ConversationParticipant.objects.filter(user_id=user_id).delete()
+            # Normally none is left: a group they came to own meanwhile.
+            Conversation.objects.filter(owner_id=user_id).update(owner=None)
 
-        # A direct thread with fewer than two remaining participants is dead.
-        for conv in Conversation.objects.filter(
-            id__in=conv_ids, kind=ConversationKind.DIRECT
-        ):
-            if conv.participants.count() < 2:
-                # The cascade takes messages nobody erased — the
-                # counterparty's — and releases their CDN claims on commit
-                # (`Message.attachments` claims by construction).
-                conv.delete()
+            # A direct thread with fewer than two remaining participants is dead.
+            for conv in direct:
+                if conv.participants.count() < 2:
+                    # The cascade takes messages nobody erased — the
+                    # counterparty's — and releases their CDN claims on commit
+                    # (`Message.attachments` claims by construction).
+                    conv.delete()
 
     def anonymize(self, user_id) -> None:
         # Chat content is deleted, not retained-and-anonymized.

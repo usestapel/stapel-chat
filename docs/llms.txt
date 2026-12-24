@@ -2,7 +2,7 @@
 
 Conversations and messaging over WebSocket: direct (1:1, idempotent by participant pair), group and support threads on one model; realtime send/edit/delete with a monotonic per-conversation seq for order and a separate revision sequence for resume, so an edit or a deletion made while a client was offline reaches it on reconnect; deletion is a tombstone the id keeps arriving under, so client caches and offline databases learn what to purge; attachments carry the render metadata a bubble needs on first paint (aspect, byte size, a 16px base64 thumbnail, voice duration and waveform, document mime and extension) behind an OPEN type registry; typing and activity states, read and delivery receipts as ephemeral signals; a live inbox stream so the conversation list does not poll either; anchor-paginated history and lists; leaving a thread, which hides it for the person who left and takes nothing away from anybody else (their messages, the other party's copy and their own history by id all stay), un-hides on the next message written there, and is undoable (the left threads are listed by ?left=true and put back by POST /conversations/{id}/rejoin, which clears the departure and nothing else); and a support layer (queue, first-come assignment, open/pending/resolved with reopen).
 
-Contract: axes 24 · surface 62 · extension points 11 · operations 23 · error codes 84.
+Contract: axes 25 · surface 63 · extension points 12 · operations 23 · error codes 86.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -31,6 +31,8 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
   Whether read-only threads of a kind missing from CHAT_KINDS are still listed and read.
 - EDIT_WINDOW_S [enum, default 0] — How long a message stays editable
   Seconds after posting during which the author may still correct their own message. Zero — the default — means there is no deadline. Deleting is unaffected: a message can always be taken back, and taking it back leaves a tombstone rather than a hole.
+- EVENTS_CARRY_CONTENT [bool, default false] — Whether bus events repeat message text
+  Off: events carry ids, and a subscriber reads the message by id. On: the shape before 0.21.0, for the time subscribers need to move.
 - LOCATION_ATTACHMENTS [bool, default false] — Allow sharing a location
   When on, a message may carry a map point: type "location" with lat and lon in degrees, and optionally how accurate the device said it was (accuracy_radius_m, metres) and a short title such as a place name. It is not a file, so nothing is uploaded and no download link exists. Off by default.
 - MAX_ATTACHMENTS [enum, default 10] — Attachments per message
@@ -93,6 +95,9 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 - mark_read — stapel_chat.services.mark_read
   instead of: stapel_chat.models.ConversationParticipant.objects.update
   Advance a read marker to upto_seq (a lower number is ignored), and fan out the receipt when it moves. Assigning last_read_seq yourself lets an out-of-order client rewind the marker, resurrect read messages as unread, and tells nobody's screen anything.
+- message_for_user — stapel_chat.services.message_for_user
+  instead of: stapel_chat.models.Message.objects.get
+  One message as ONE user may see it now, by id: {status, message}. What a push handler calls with a chat.message event's ids. message is null unless status is ok; a gone, hidden or foreign message is an answer, never an exception.
 - moderation_content — stapel_chat.services.moderation_content
   instead of: stapel_chat.models.Message.objects.get
   Read one message's live content for an external moderation module — body, attachment KEYS, author, conversation. Fetched when it is looked at, so a card shows the message as it is now; a deleted or erased message raises MessageNotFound instead of answering with the empty body a tombstone leaves, because a blank card looks exactly like a message that said nothing.
@@ -228,12 +233,14 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   The route a chat notification opens (data.url). Default /chat/<conversation id>[?message=<id>]; empty = the type's own link.
 - SCOPE_PROVIDER [dotted_path]
   How the opaque scope_key (say, the workspace_id) is resolved from the request and enforced on querysets. Default: one global scope. Implement is_scope_member too. `manage.py chat_set_scope_key` scopes existing conversations.
+- chat.conversation.deleted [comm_event]
+  Emitted when a conversation's row goes. Each live message that went with it has its own chat.message.deleted; merged_into names where a merged account's messages moved.
 - chat.message [comm_event]
-  Emitted (transactionally, via the outbox) whenever a message is appended. Realtime delivery, search indexing and notifications subscribe without any coupling in the engine.
+  Emitted (transactionally, via the outbox) whenever a message is appended. Ids and metadata, no text: a subscriber reads the message through chat.message_for_user.
 - chat.message.deleted [comm_event]
-  Emitted when a message becomes a tombstone. The row is not removed — the id keeps being delivered, stripped, so every client cache learns which one to purge.
+  Emitted once when a message's content goes: deleted, erased with its author, or removed with its conversation. Drop copies by its id.
 - chat.message.edited [comm_event]
-  Emitted when an author replaces a message body. Carries a fresh revision sequence, which is what makes the edit reachable by a client that was offline when it happened.
+  Emitted when an author replaces a message body, with a fresh revision sequence. No text, as chat.message.
 - chat.support.assigned [comm_event]
   Emitted when a support conversation is claimed by an operator — routing and operator-notification layers subscribe.
 - serializer_seams [class_override]
@@ -273,7 +280,7 @@ Paths are relative to `/chat/api/v1/`.
 - POST /support/conversations/{conversation_id}/resolve — chat_api_v1_support_conversations_resolve_create
 - GET /support/queue — chat_api_v1_support_queue_list
 
-## Error codes (84) — the StapelError envelope
+## Error codes (86) — the StapelError envelope
 Render `t(code, params)`; branch UX on the remediation. Localized text lives in docs/errors.<lang>.md, not here.
 - error.400.bad_request [400] fix_input
 - error.400.captcha_invalid [400] retry
@@ -298,6 +305,7 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.400.chat_unknown_activity_state [400] fix_input
 - error.400.chat_unknown_attachment_type [400] fix_input
 - error.400.chat_unknown_subject_type [400] fix_input
+- error.400.expected_account_invalid [400] bug
 - error.400.expected_list [400] fix_input
 - error.400.field.blank [400] fix_input {field}
 - error.400.field.does_not_exist [400] fix_input {field}
@@ -343,6 +351,7 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.405.method_not_allowed [405] retry
 - error.406.not_acceptable [406] retry
 - error.408.request_timeout [408] retry
+- error.409.account_mismatch [409] reauthenticate
 - error.409.chat_already_assigned [409] fix_input
 - error.409.conflict [409] fix_input
 - error.410.gone [410] retry

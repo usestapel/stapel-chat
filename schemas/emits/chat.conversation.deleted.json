@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "chat.conversation.deleted",
+  "description": "A conversation's row is gone: the last erasure of a direct thread, an account merge, an operator's delete. Written into the outbox in the same transaction. Every message that went with it and was not a tombstone already has its own chat.message.deleted; drop message copies by those, not by this event: with `merged_into` set the messages were moved into that conversation and live on. Leaving a conversation and clearing its history delete nothing and emit nothing here.",
+  "type": "object",
+  "required": [
+    "conversation_id",
+    "kind",
+    "scope_key",
+    "merged_into",
+    "deleted_at"
+  ],
+  "properties": {
+    "conversation_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "direct",
+        "group",
+        "support"
+      ]
+    },
+    "scope_key": {
+      "type": "string"
+    },
+    "subject_type": {
+      "type": "string"
+    },
+    "subject_key": {
+      "type": "string"
+    },
+    "merged_into": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The conversation its messages were moved into (user.merged), else null."
+    },
+    "deleted_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "additionalProperties": false
+}

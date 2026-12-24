@@ -46,6 +46,7 @@ SERVER_ONLY = {
     "BLOCK_TIMEOUT_S": "how long the server waits for the block store",
     "DIRECT_MESSAGE_AUTHORIZER": "a server-side dotted path; a refusal is the same 403",
     "WORKSPACE_TIMEOUT_S": "how long the server waits for a membership answer",
+    "EVENTS_CARRY_CONTENT": "what subscribers on the bus get; no client reads it",
     "SUPPORT_WORKSPACE_ID": "whose members operate support; an id, not for customers",
 }
 

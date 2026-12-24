@@ -348,8 +348,8 @@ MESSAGE = Payload(
             "reply_preview", "object",
             "What the reply quotes, read from the original at delivery time; "
             "null when reply_to is null, on a tombstone and on a hidden "
-            "message. REST's MessageResponse.reply_preview and the "
-            "chat.message Action carry the same object.",
+            "message. REST's MessageResponse.reply_preview "
+            "carries the same object.",
             nullable=True, ref="reply_preview",
         ),
         Field("attachments", "array", "Render descriptors; empty on a tombstone.", items=ATTACHMENT_ITEM),

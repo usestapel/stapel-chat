@@ -44,6 +44,7 @@ deployment that shipped "updates every few seconds" never chose it either.
 | BLOCK_FUNCTION | env | the comm Function asked: `{"pairs": [[a, b], ...]}` → `{"blocked": [[a, b], ...]}`. Any other answer is an outage. At most 500 pairs a call. | no | profiles.relationships |
 | BLOCK_TIMEOUT_S | env | seconds one block question may take, all its calls together. Running out is an outage. | no | 2.0 |
 | PUSH_URL_BUILDER | env | dotted path `f(*, kind, conversation, message) -> str`: the route a chat notification opens (`push_url` → `data.url`); "" or None sends no `push_url`, so the notification type's own `link` applies. Never read from an env var. | no | stapel_chat.notify.default_push_url |
+| EVENTS_CARRY_CONTENT | env | axis: whether `chat.message` / `chat.message.edited` repeat the text, the reply's quote and the attachments, and `chat.message.hidden` the moderator's own words, as before 0.21.0. For the time subscribers need to move to the `chat.message_for_user` function: events outlive the message in the outbox, the broker and every subscriber's store (`stapel_chat.W020` while it is on). | no | False |
 | SCOPE_PROVIDER | env | dotted path to a ScopeProvider (resolve/filter the opaque scope_key). | no | stapel_chat.scope.DefaultScopeProvider |
 | PRESENCE_TTL_S | env | tuning: seconds a live socket's evidence of life stands without renewal. Keep it above PRESENCE_WRITE_THROTTLE_S. | no | 90 |
 | PRESENCE_WRITE_THROTTLE_S | env | tuning: least seconds between two presence writes for one user; 0 writes on every touch. | no | 30 |

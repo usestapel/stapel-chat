@@ -43,6 +43,7 @@ def main(argv=None):
     #                                 shared active workspace
     #   WORKSPACE_TIMEOUT_S   (int)  — how long that question may take
     #   SUPPORT_WORKSPACE_ID  (str)  — whose active members operate support
+    #   EVENTS_CARRY_CONTENT  (bool) — whether bus events repeat message text
     #
     # There is deliberately NO realtime axis: the socket is the path, and a
     # deployment that cannot serve one fails manage.py check rather than
@@ -73,6 +74,7 @@ def main(argv=None):
         "WORKSPACE_BOUNDARY",
         "WORKSPACE_TIMEOUT_S",
         "SUPPORT_WORKSPACE_ID",
+        "EVENTS_CARRY_CONTENT",
     }
     return run_capabilities_cli(
         argv,
@@ -107,6 +109,7 @@ def main(argv=None):
                 "WORKSPACE_BOUNDARY": "chat.direct",
                 "WORKSPACE_TIMEOUT_S": "chat.direct",
                 "SUPPORT_WORKSPACE_ID": "chat.support",
+                "EVENTS_CARRY_CONTENT": "chat.events",
             }
         ),
         prog="stapel-chat-capabilities",

@@ -73,6 +73,9 @@ CTO-facing config axes (capability-config.md §16):
   about. The first names the user-model fields a display name is made of (the
   default is what ``stapel_core``'s user profile presenter renders); the
   second bounds how many subject cards one search may resolve.
+- ``EVENTS_CARRY_CONTENT`` — whether the bus events repeat what a message says.
+  Off by default; on for the time a subscriber needs to move to
+  ``chat.message_for_user``.
 - ``SYSTEM_LINE_LABELS`` — the words a system marker draws as on a
   conversation-list row (``last_message.body_preview``), and therefore also
   the words that find it. Empty by default: the marker is the host's to
@@ -299,6 +302,13 @@ DEFAULTS = {
     # Seconds to wait for the block answer. Timing out is an outage, and an
     # outage is a 503 — never a delivered message.
     "BLOCK_TIMEOUT_S": 2.0,
+    # Whether chat.message / chat.message.edited carry the text, the reply's
+    # quote and the attachments, and chat.message.hidden the moderator's own
+    # words (a "bool" axis). False = ids and metadata; a subscriber reads the
+    # content through chat.message_for_user. An event outlives the message in
+    # the outbox, the broker and every subscriber's store, so True keeps deleted
+    # and hidden text there; stapel_chat.W020 warns while it is on.
+    "EVENTS_CARRY_CONTENT": False,
     # Dotted path to a ScopeProvider — resolves the opaque scope_key from a
     # request and filters querysets by it. The default is a no-op (single
     # global scope); a host may return e.g. the active workspace_id.

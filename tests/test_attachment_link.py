@@ -72,34 +72,28 @@ class TestRedirect:
         assert cdn.calls == []
 
 
-class TestBusCarriesNoSignedUrl:
-    def test_the_message_action_holds_refs_and_links_only(
-        self, cdn, user, other_user, captured_events
-    ):
-        conv = services.create_direct(owner=user, other_user_id=other_user.id)
+class TestTheReadByIdCarriesNoSignedUrl:
+    """``chat.message_for_user``: its caller uses the answer at an unknown time."""
+
+    def test_it_holds_refs_and_links_only(self, cdn, user, other_user):
+        conv = services.create_direct(owner=user, other_user_id=other_user.pk)
         msg = _send(conv, user, VOICE)
-        [event] = [e for e in captured_events if e.event_type == "chat.message"]
-        [attachment] = event.payload["attachments"]
+        services.edit_message(
+            message=Message.objects.get(pk=msg.pk), editor=user, body="edited"
+        )
+        got = services.message_for_user(msg.pk, other_user.pk)
+        [attachment] = got["message"]["attachments"]
         assert attachment["key"] == VOICE
         assert attachment["href"] == _link(conv, msg)
         assert "variants" not in attachment and "poster_url" not in attachment
+        assert "/signed/" not in repr(got)
+
+    def test_nor_do_the_events_of_the_earlier_shape(
+        self, cdn, settings, user, other_user, captured_events
+    ):
+        settings.STAPEL_CHAT = {**settings.STAPEL_CHAT, "EVENTS_CARRY_CONTENT": True}
+        conv = services.create_direct(owner=user, other_user_id=other_user.pk)
+        _send(conv, user, VOICE)
+        [event] = [e for e in captured_events if e.event_type == "chat.message"]
+        assert event.payload["attachments"][0]["key"] == VOICE
         assert "/signed/" not in repr(event.payload)
-
-    def test_an_edit_action_too(self, cdn, user, other_user):
-        from stapel_core.comm import action_registry, subscribe_action
-
-        seen = []
-
-        def handler(event):
-            seen.append(event)
-
-        subscribe_action("chat.message.edited", handler)
-        try:
-            conv = services.create_direct(owner=user, other_user_id=other_user.id)
-            msg = _send(conv, user, VOICE)
-            services.edit_message(
-                message=Message.objects.get(pk=msg.pk), editor=user, body="edited"
-            )
-        finally:
-            action_registry._subscribers.get("chat.message.edited", []).remove(handler)
-        assert seen and "/signed/" not in repr(seen[-1].payload)

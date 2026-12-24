@@ -144,8 +144,9 @@ False`. A knob would reproduce the defect, because the deployment that shipped
 ### 1. Message hook — `chat.message` (comm emit)
 
 Every appended message emits `chat.message` (transactionally, via the outbox).
-Realtime delivery, a search indexer, a notifier — all subscribe without any
-coupling in the engine. Schema: `schemas/emits/chat.message.json`.
+A search indexer or a notifier subscribes without any coupling in the engine.
+The event names the message and does not repeat it; the subscriber reads it by
+id (*Events*, below). Schema: `schemas/emits/chat.message.json`.
 
 ### 2. Support-assignment hook — `chat.support.assigned` (comm emit)
 
@@ -255,6 +256,7 @@ environment variable -> default. Read lazily at call time.
 | `WORKSPACE_TIMEOUT_S` | `2.0` | Seconds one membership question may take, all its calls together | **axis** (float) |
 | `SUPPORT_WORKSPACE_ID` | `""` | The workspace whose active members operate support (§9b) | **axis** (uuid) |
 | `PUSH_URL_BUILDER` | `stapel_chat.notify.default_push_url` | The route a chat notification opens (§13); `""` / `None` = no link | replace (dotted path) |
+| `EVENTS_CARRY_CONTENT` | `False` | Whether bus events repeat what a message says (*Events*) | **axis** (bool) |
 | `SCOPE_PROVIDER` | `stapel_chat.scope.DefaultScopeProvider` | Scope resolution/filtering | replace (dotted path) |
 
 **There is no realtime key.** See *Why there is no realtime switch*.
@@ -276,8 +278,8 @@ absent or the axis is off), `direct_message_push` and `viewing_lease_s` (0
 where the `viewing` frame changes nothing), `workspace_boundary` (whether the
 shared-workspace rule is in effect, resolved) and `disabled_kinds_readable`.
 Server-only axes — `SUBJECT_CARD_TIMEOUT_S`, `BLOCK_FUNCTION`,
-`BLOCK_TIMEOUT_S`, `WORKSPACE_TIMEOUT_S`, `SUPPORT_WORKSPACE_ID` and
-`DIRECT_MESSAGE_AUTHORIZER` (a dotted path) — are not served; `tests/test_capabilities_endpoint.py`
+`BLOCK_TIMEOUT_S`, `WORKSPACE_TIMEOUT_S`, `SUPPORT_WORKSPACE_ID`,
+`EVENTS_CARRY_CONTENT` and `DIRECT_MESSAGE_AUTHORIZER` (a dotted path) — are not served; `tests/test_capabilities_endpoint.py`
 fails when a new axis is neither served nor named server-only. Core has no
 shared capabilities view yet; this one is local (a core extraction
 candidate).
@@ -321,7 +323,7 @@ own (a sticker's `pack_id`) reaches REST readers without them.
 **`location` — a map point, not a file.** `LOCATION_ATTACHMENTS = True` adds
 the builtin `location` (`attachments.LOCATION_SPEC`) to the registry; it is
 off by default and `ATTACHMENT_TYPES = {"location": None}` still removes it.
-On the wire (REST `AttachmentResponse`, socket frame, `chat.message` Action —
+On the wire (REST `AttachmentResponse`, socket frame, `chat.message_for_user` —
 the same keys everywhere):
 
 | Field | Type | |
@@ -451,9 +453,9 @@ longer than a page view — a download button, an e-mail, a push notification, a
 webhook — uses `href`, never a `variants[].url`. Chat owns this route rather
 than linking to the app's message screen because it does not know the host's
 front-end routes, and a redirect behind the participation check is the one
-link it can promise works later. The `chat.message` / `chat.message.edited`
-Actions carry the reference form plus `href`: a bus event is consumed after an
-unknown delay, so it holds no signed URL.
+link it can promise works later. `chat.message_for_user` answers with the
+reference form plus `href`: its caller may use the answer after an unknown
+delay, so it holds no signed URL.
 
 **Who gets a resolved URL is decided here.** stapel-cdn's describe signs a
 link for whoever calls it with a ref, so every path that resolves one runs
@@ -1169,7 +1171,8 @@ hidden one does there:
 | `GET …/attachments/{i}` | 404 unless author or moderator |
 | socket `live` / `replay` frames, inbox `chat.inbox` signal | always redacted, `hidden: true` — a frame goes to every reader |
 | inbox `last_message`, `?search=`, `unread_count` / `?unread=` | drawn as `preview_reason: "hidden"`, never matched, never counted — for every viewer |
-| events `chat.message*` | `chat.message.hidden/unhidden/moved` carry no body; a hidden message cannot be edited (decided under the row lock, so a racing edit cannot land after the hide), so no `chat.message.edited` carries it. A consumer that indexed the body from the original `chat.message` drops it on `chat.message.hidden` |
+| events `chat.message*` | none carries a body, whatever the message's state (*Events*). A consumer that keeps a copy drops it on `chat.message.hidden` and reads it again on `chat.message.unhidden` |
+| `chat.message_for_user` | `{status: "hidden", message: null}` for everybody, its author and moderators included |
 | `chat.moderation_content` | whole, with `hidden: true` — the moderation module's reader is who must see it |
 | GDPR export | whole — the author's own data |
 | notifications (§13) | never for a hidden message |
@@ -1278,8 +1281,8 @@ A reply stores only `reply_to`. **`reply_preview`** (`replies.reply_preview`)
 is what the quote draws, read from the ORIGINAL'S row at every read and never
 stored — so a quote of a message deleted, hidden or moved since says so, with
 nothing to rewrite when the original changes. ONE builder feeds REST
-(`MessageResponse.reply_preview`), the socket's message payload and the
-`chat.message` / `chat.message.edited` Actions, so the three are equal:
+(`MessageResponse.reply_preview`), the socket's message payload and
+`chat.message_for_user`, so the three are equal:
 
 | Field | |
 |---|---|
@@ -1326,16 +1329,32 @@ and from the by-id read for a link, and one pagination vocabulary stays one.
 
 ### Events (comm surface)
 
+**An Action says which message, never what it says.** It is stored by the
+outbox, the broker and every subscriber (a webhook delivery, an analytics row)
+for longer than the message may live. So no Action carries message text, a
+reply's quote, attachment names or keys, or a moderator's own words, and
+`tests/test_event_content.py` fails on a key that is not in this table.
+`…message position` below is `message_id, conversation_id, conversation_kind,
+scope_key, sender_id?, seq, rev_seq`.
+
 | Kind | Name | Payload | Schema |
 |---|---|---|---|
-| Emit | `chat.message` | `{message_id, conversation_id, conversation_kind, scope_key, sender_id?, seq, rev_seq, kind, body, reply_to?, reply_preview?, attachments[], client_msg_id?, edited, deleted, created_at}` — `reply_preview` as built when the event was (§14) | `schemas/emits/chat.message.json` |
+| Emit | `chat.message` | `{…message position, kind, reply_to?, has_attachments, attachment_count, edited, edited_at?, deleted, deleted_at?, hidden, hidden_at?, moved_from?, moved_to?, created_at}` | `schemas/emits/chat.message.json` |
 | Emit | `chat.message.edited` | the same shape, `edited_at` non-null, fresh `rev_seq` | `schemas/emits/chat.message.edited.json` |
-| Emit | `chat.message.deleted` | `{message_id, conversation_id, seq, rev_seq, deleted_at, …}` | `schemas/emits/chat.message.deleted.json` |
+| Emit | `chat.message.deleted` | `{…message position, deleted_at}` — once per message, when its content goes (below) | `schemas/emits/chat.message.deleted.json` |
+| Emit | `chat.message.hidden` | `{…message position, hidden_at, actor_id?, source, reason_code}` — `reason_code` is a verdict's code, `""` for a moderator; their note is stored for moderators and not emitted | `schemas/emits/chat.message.hidden.json` |
+| Emit | `chat.message.unhidden` | `{…message position, actor_id?, source}` | `schemas/emits/chat.message.unhidden.json` |
+| Emit | `chat.message.moved` | `{…message position, moved_to, target_conversation_id, actor_id?, moved_at}` — the original's; the copy is a `chat.message` with `moved_from`. No `chat.message.deleted` beside it: a copy kept under `message_id` goes here | `schemas/emits/chat.message.moved.json` |
+| Emit | `chat.conversation.deleted` | `{conversation_id, kind, scope_key, subject_type, subject_key, merged_into?, deleted_at}` — the row is gone; drop message copies by `chat.message.deleted`, not by this one | `schemas/emits/chat.conversation.deleted.json` |
+| Emit | `chat.conversation.updated` | `{conversation_id, scope_key, subject_type, subject_key, actor_id?, changed, room, updated_at}` — a ROOM's card, its title and description included, before and after | `schemas/emits/chat.conversation.updated.json` |
 | Emit | `chat.support.assigned` | `{conversation_id, operator_id, scope_key}` | `schemas/emits/chat.support.assigned.json` |
 | Emit | `chat.conversation.created` | `{conversation_id, kind, scope_key, subject_type, subject_key, creator_id?, participant_ids[], created_at}` — **only on a real create**; an idempotent `create_direct` that returned an existing thread is not one | `schemas/emits/chat.conversation.created.json` |
 | Consume | `user.deleted` | `{user_id, ...}` | `schemas/consumes/user.deleted.json` |
 | Consume | `user.merged` | `{from_user_id, into_user_id, reason}` | `schemas/consumes/user.merged.json` — an anonymous guest absorbed into an existing account; messages, participations and operator assignments move to the survivor, read marks fold by `max()`, and a direct thread's stale `direct_key` is recomputed (a collision folds the guest's thread into the survivor's, appending messages after its high-water `seq`). A guest with no chat is a quiet no-op; a guest with chat while the survivor has no local user row raises `MergeTargetNotReady` so the outbox redelivers rather than losing the transfer |
 | Function | `chat.moderation_content` | in `{message_id}` → out `{text, title, language, media[], author_id, url, kind, conversation_id, conversation_kind, scope_key, seq, edited, created_at}` | `schemas/functions/chat.moderation_content.json` |
+| Function | `chat.message_for_user` | in `{message_id, user_id}` → out `{status, message?}` — one message as that user may see it now (below) | `schemas/functions/chat.message_for_user.json` |
+| Function | `chat.can_report_message` | in `{reporter_id, target_type, target_key}` → out `{allowed}` (§7) | `schemas/functions/chat.can_report_message.json` |
+| Function | `chat.refresh_room_access` | in `{scope_key, subject_type, subject_key}` → out `{conversation_id?, revoked[]}` (§10) | `schemas/functions/chat.refresh_room_access.json` |
 | Function | `chat.conversation_participants` | in `{conversation_ids[]}` → out `{conversations: {id: {exists, kind, scope_key, subject_type, subject_key, participants[{user_id, role}]}}}` — every id asked about is answered, `exists: false` included | `schemas/functions/chat.conversation_participants.json` |
 | Function | `chat.post_system_message` | in `{conversation_id, body, client_msg_id?}` → out `{message_id, seq, conversation_id}` — appends ONE system line (`sender=null`, `kind=system`) on behalf of no user. The only WRITE on this surface, and narrow on purpose: there is no way for a caller to name an author, because a bus-reachable "post as this person" is a forgery tool in a product where the thread is the record of a deal. `body` is a marker key the reader renders (`video.call.ended:188`), never a rendered sentence. An unknown conversation raises `ConversationNotFound` (a `LookupError`) rather than answering a quiet success | `schemas/functions/chat.post_system_message.json` |
 | Function | `chat.open_subject_room` | in `{scope_key, subject_type, subject_key, title?, creator_id?}` → out `{conversation_id, created}` — get-or-create THE room about a subject in a scope. The caller answers "may this person open that discussion"; chat answers scope membership on every later read and write | `schemas/functions/chat.open_subject_room.json` |
@@ -1347,6 +1366,65 @@ and from the by-id read for a link, and one pagination vocabulary stays one.
 | Signal | `chat.inbox` | `{conversation_id, conversation_kind, last_seq, message{…}}` | ephemeral, on `chat:user:<id>` |
 | Signal | `chat.conversation.cleared` | `{conversation_id, user_id, cleared_at}` | ephemeral, on `chat:user:<id>` — the clearer's OWN tabs, never the counterpart's |
 | Signal | `chat.presence.changed` | `{conversation_id, user_id, online, last_seen_at, online_until}` | ephemeral, on `chat:conv:<id>` |
+
+**Reading the message: `chat.message_for_user`** (`services.message_for_user`).
+A handler that acts for one recipient, a push above all, calls it with the ids
+from the event:
+
+```python
+@on_action("chat.message")
+def push(event):
+    for user_id in recipients(event.payload):
+        got = call("chat.message_for_user", {
+            "message_id": event.payload["message_id"], "user_id": user_id,
+        })
+        if got["status"] == "ok":
+            send(user_id, got["message"]["body"])
+```
+
+`message` is the socket's message shape (`body`, `reply_preview`, `attachments`
+in the reference form) plus `conversation_kind`, `scope_key` and
+`conversation_title`. It is `null` in every other answer:
+
+| `status` | |
+|---|---|
+| `ok` | the message as it is now, edits included |
+| `deleted` | a tombstone: deleted, erased with its author, or moved |
+| `hidden` | hidden by moderation, for everybody (its author and moderators read it over REST) |
+| `cleared` | the user cleared their history after it |
+| `not_participant` | the user does not read the conversation, or not this far: a stranger, somebody who left the thread, is outside its scope, is refused by the room's policy, was cut off before the message; also an inactive or unknown account |
+| `not_found` | no such message: an unusable id, or it went with its conversation |
+| `unavailable` | the scope provider, the room's policy or the workspaces did not answer. The only one worth asking again |
+
+No answer raises for what the ids name, so a message that is gone cannot hold a
+handler in a retry loop. A stranger gets `not_participant` whether the message is
+live, deleted or hidden. Asking writes nothing about the reader. A block does not
+hide what was sent before it, as in the history. The scope is asked without a
+request header, as for a push: a provider whose `filter` needs one answers
+`not_participant` for everybody until it has `is_scope_member`
+(`stapel_chat.W019`). Like the rest of this family the Function trusts its
+caller about who `user_id` is.
+
+**What takes content away, and what says so.** One `chat.message.deleted` per
+message, in the transaction that does it; a repeated delivery of the cause emits
+nothing more.
+
+| Cause | Emits |
+|---|---|
+| the author deletes a message, `retract_system_message` | `chat.message.deleted` |
+| `user.deleted` | `chat.message.deleted` for every message they wrote that was not a tombstone, `sender_id` null |
+| … and a direct thread left with one person (or `user.merged` making its two people one) | `chat.message.deleted` for the other person's messages, then `chat.conversation.deleted` |
+| `user.merged` folding two direct threads into one | `chat.conversation.deleted` with `merged_into`; the messages live on there under their ids |
+| an operator or host code deletes the rows (`Conversation` or `Message`, the admin included) | the same two, from `stapel_chat.signals`. A delete that bypasses the ORM's signals emits nothing |
+| moderation hides, unhides, moves | `chat.message.hidden` / `unhidden` / `moved` |
+| closing or hiding a room | `chat.conversation.updated`: the messages stay |
+| leaving a thread, clearing one's own history | nothing: no message is gone |
+
+**`EVENTS_CARRY_CONTENT = True`** puts back what the events carried before
+0.21.0: `body`, `reply_preview`, `attachments`, `client_msg_id`, `hidden_by` and
+`hide_reason` on `chat.message` and `chat.message.edited`, `reason` on
+`chat.message.hidden`. The keys of the table stay beside them, so a subscriber
+can be moved while it is on. `stapel_chat.W020` warns.
 
 `services.retract_system_message(message)` takes such a line back for everyone:
 a tombstone under a fresh `rev_seq`, `chat.message.deleted` with `sender_id`

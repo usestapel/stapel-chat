@@ -1,14 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "chat.message.edited",
-  "description": "A message's body was replaced by its author. The row carries a FRESH rev_seq, which is what makes the edit reachable by a client that was offline when it happened: anchored on seq it would sit behind a cursor the client had already acknowledged. `edited_at` is non-null on every instance of this event.",
+  "description": "A message's body was replaced by its author. The row carries a FRESH rev_seq, which is what makes the edit reachable by a client that was offline when it happened: anchored on seq it would sit behind a cursor the client had already acknowledged. `edited_at` is non-null on every instance of this event. Carries ids and metadata, never the text or the attachments: read them through the chat.message_for_user function.",
   "type": "object",
   "required": [
     "message_id",
     "conversation_id",
     "seq",
     "rev_seq",
-    "edited_at"
+    "edited_at",
+    "has_attachments",
+    "attachment_count"
   ],
   "properties": {
     "message_id": {
@@ -51,14 +53,70 @@
         "system"
       ]
     },
-    "body": {
-      "type": "string"
-    },
     "reply_to": {
       "type": [
         "string",
         "null"
       ]
+    },
+    "has_attachments": {
+      "type": "boolean"
+    },
+    "attachment_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "edited": {
+      "type": "boolean"
+    },
+    "edited_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "deleted": {
+      "type": "boolean"
+    },
+    "deleted_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "hidden": {
+      "type": "boolean"
+    },
+    "hidden_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "moved_from": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The message this one is a copy of, after a move between rooms."
+    },
+    "moved_to": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "body": {
+      "type": "string",
+      "deprecated": true,
+      "description": "Only while STAPEL_CHAT['EVENTS_CARRY_CONTENT'] is on."
     },
     "reply_preview": {
       "anyOf": [
@@ -198,37 +256,12 @@
           "type": "null"
         }
       ],
-      "description": "What the reply quotes, read from the original when the event was built (the same object as REST's MessageResponse.reply_preview and the socket's); null when reply_to is null and on a tombstone or a hidden message. It is a snapshot: a quote of a message deleted, hidden or moved later says so only on a later read."
-    },
-    "client_msg_id": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "edited": {
-      "type": "boolean"
-    },
-    "edited_at": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "format": "date-time"
-    },
-    "deleted": {
-      "type": "boolean"
-    },
-    "deleted_at": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "format": "date-time"
+      "description": "Only while STAPEL_CHAT['EVENTS_CARRY_CONTENT'] is on. What the reply quotes, read from the original when the event was built (the same object as REST's MessageResponse.reply_preview and the socket's); null when reply_to is null and on a tombstone or a hidden message. It is a snapshot: a quote of a message deleted, hidden or moved later says so only on a later read.",
+      "deprecated": true
     },
     "attachments": {
       "type": "array",
-      "description": "Render descriptors. `type` is an OPEN registry sharing one vocabulary with stapel-cdn's media kinds, not a closed enum.",
+      "description": "Only while STAPEL_CHAT['EVENTS_CARRY_CONTENT'] is on. Render descriptors. `type` is an OPEN registry sharing one vocabulary with stapel-cdn's media kinds, not a closed enum.",
       "items": {
         "type": "object",
         "required": [
@@ -390,11 +423,16 @@
         },
         "additionalProperties": true,
         "description": "Render descriptors from stapel-cdn's `cdn.describe_many`, denormalized once at send time. Field names are the CDN's."
-      }
+      },
+      "deprecated": true
     },
-    "created_at": {
-      "type": "string",
-      "format": "date-time"
+    "client_msg_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "deprecated": true,
+      "description": "Only while STAPEL_CHAT['EVENTS_CARRY_CONTENT'] is on."
     }
   },
   "additionalProperties": true

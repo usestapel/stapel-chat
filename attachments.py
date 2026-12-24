@@ -802,7 +802,7 @@ def stored_attachments(message) -> list[dict]:
     """A message's attachments in reference form, each with its ``href``.
 
     For readers that keep what they are given past a signed link's lifetime
-    (the ``chat.message`` Action on the bus). No CDN call is made.
+    (``chat.message_for_user``). No CDN call is made.
     """
     if getattr(message, "deleted_at", None) is not None:
         return []

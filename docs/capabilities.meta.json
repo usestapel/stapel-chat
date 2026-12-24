@@ -42,7 +42,7 @@
     {
       "name": "chat.message",
       "kind": "comm_event",
-      "summary": "Emitted (transactionally, via the outbox) whenever a message is appended. Realtime delivery, search indexing and notifications subscribe without any coupling in the engine."
+      "summary": "Emitted (transactionally, via the outbox) whenever a message is appended. Ids and metadata, no text: a subscriber reads the message through chat.message_for_user."
     },
     {
       "name": "chat.support.assigned",
@@ -67,12 +67,17 @@
     {
       "name": "chat.message.edited",
       "kind": "comm_event",
-      "summary": "Emitted when an author replaces a message body. Carries a fresh revision sequence, which is what makes the edit reachable by a client that was offline when it happened."
+      "summary": "Emitted when an author replaces a message body, with a fresh revision sequence. No text, as chat.message."
     },
     {
       "name": "chat.message.deleted",
       "kind": "comm_event",
-      "summary": "Emitted when a message becomes a tombstone. The row is not removed — the id keeps being delivered, stripped, so every client cache learns which one to purge."
+      "summary": "Emitted once when a message's content goes: deleted, erased with its author, or removed with its conversation. Drop copies by its id."
+    },
+    {
+      "name": "chat.conversation.deleted",
+      "kind": "comm_event",
+      "summary": "Emitted when a conversation's row goes. Each live message that went with it has its own chat.message.deleted; merged_into names where a merged account's messages moved."
     },
     {
       "name": "MODERATION_TARGET_TYPE",
@@ -302,6 +307,13 @@
     "moderation_content": {
       "kind": "gate_function",
       "intent": "Read one message's live content for an external moderation module — body, attachment KEYS, author, conversation. Fetched when it is looked at, so a card shows the message as it is now; a deleted or erased message raises MessageNotFound instead of answering with the empty body a tombstone leaves, because a blank card looks exactly like a message that said nothing.",
+      "instead_of": [
+        "stapel_chat.models.Message.objects.get"
+      ]
+    },
+    "message_for_user": {
+      "kind": "gate_function",
+      "intent": "One message as ONE user may see it now, by id: {status, message}. What a push handler calls with a chat.message event's ids. message is null unless status is ok; a gone, hidden or foreign message is an answer, never an exception.",
       "instead_of": [
         "stapel_chat.models.Message.objects.get"
       ]
@@ -543,6 +555,11 @@
       "business_label": "Whether threads of a disabled kind stay readable",
       "summary": "Whether read-only threads of a kind missing from CHAT_KINDS are still listed and read.",
       "behavior": "Off: not listed, 404, and the socket is refused."
+    },
+    "EVENTS_CARRY_CONTENT": {
+      "business_label": "Whether bus events repeat message text",
+      "summary": "Off: events carry ids, and a subscriber reads the message by id. On: the shape before 0.21.0, for the time subscribers need to move.",
+      "behavior": "While on, deleted and hidden text stays in the outbox, the broker and subscribers' stores; a check warns."
     }
   }
 }

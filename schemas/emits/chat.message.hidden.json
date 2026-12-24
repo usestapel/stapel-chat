@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "chat.message.hidden",
-  "description": "A message was hidden by moderation (services.hide_message): its content is kept for its author and the scope's moderators, and every shared surface now carries it as a tombstone. Carries no body. `source` is moderator or verdict; `reason` is the moderator's note or the verdict's reason code.",
+  "description": "A message was hidden by moderation (services.hide_message): its content is kept for its author and the scope's moderators, and every shared surface now carries it as a tombstone. Carries no body and no words of the moderator. `source` is moderator or verdict; `reason_code` is the verdict's reason code, empty for a moderator.",
   "type": "object",
   "required": [
     "message_id",
@@ -10,7 +10,8 @@
     "seq",
     "rev_seq",
     "hidden_at",
-    "source"
+    "source",
+    "reason_code"
   ],
   "properties": {
     "message_id": {
@@ -56,8 +57,14 @@
         "verdict"
       ]
     },
+    "reason_code": {
+      "type": "string",
+      "maxLength": 64
+    },
     "reason": {
-      "type": "string"
+      "type": "string",
+      "deprecated": true,
+      "description": "Only while STAPEL_CHAT['EVENTS_CARRY_CONTENT'] is on. The moderator's note, or the verdict's reason code."
     }
   },
   "additionalProperties": true

@@ -827,7 +827,7 @@
               "type": "null"
             }
           ],
-          "description": "What the reply quotes, read from the original at delivery time; null when reply_to is null, on a tombstone and on a hidden message. REST's MessageResponse.reply_preview and the chat.message Action carry the same object."
+          "description": "What the reply quotes, read from the original at delivery time; null when reply_to is null, on a tombstone and on a hidden message. REST's MessageResponse.reply_preview carries the same object."
         },
         "attachments": {
           "type": "array",

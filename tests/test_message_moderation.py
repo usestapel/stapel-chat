@@ -137,7 +137,7 @@ def test_events_carry_no_body(actors):
     assert [e.event_type for e in seen] == ["chat.message.hidden", "chat.message.unhidden"]
     for e in seen:
         assert SECRET not in str(e.payload)
-    assert seen[0].payload["reason"] == "rude"
+    assert "rude" not in str(seen[0].payload), "the note is for the moderators"
     assert seen[0].payload["source"] == "moderator"
 
 

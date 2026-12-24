@@ -4,7 +4,7 @@
 It has no ``key`` and no ``href``; the point is ``lat`` / ``lon`` (stapel-geo's
 names) with an optional ``accuracy_radius_m`` and ``title``. It exists only
 when ``LOCATION_ATTACHMENTS`` is on, and every surface (REST, the socket, the
-``chat.message`` Action, the inbox row) carries the same keys.
+``chat.message_for_user``, the inbox row) carries the same keys.
 """
 import json
 import math
@@ -246,18 +246,24 @@ class TestSurfaces:
         assert item["key"] == "file/abc"
         assert all(item[k] is None for k in POINT_KEYS)
 
-    def test_the_action_carries_the_point_and_validates(self, on, user, other_user, captured_events):
+    def test_the_read_by_id_carries_the_point_and_the_action_does_not(
+        self, on, user, other_user, captured_events
+    ):
         conv = services.create_direct(owner=user, other_user_id=other_user.id)
         services.post_message(conversation=conv, sender=user, body="", attachments=[POINT])
         events = [e for e in captured_events if e.event_type == "chat.message"]
         assert events, "chat.message was not emitted"
-        item = events[-1].payload["attachments"][0]
+        payload = events[-1].payload
+        assert payload["attachment_count"] == 1
+        assert not {"lat", "lon", "attachments"} & set(payload)
+        read = services.message_for_user(payload["message_id"], other_user.id)
+        item = read["message"]["attachments"][0]
         assert item["key"] is None and item["href"] is None
         assert {k: item[k] for k in POINT_KEYS} == {k: POINT[k] for k in POINT_KEYS}
         schema = json.loads(
             (REPO / "schemas" / "emits" / "chat.message.json").read_text(encoding="utf-8")
         )
-        Draft202012Validator(schema).validate(events[-1].payload)
+        Draft202012Validator(schema).validate(payload)
 
     def test_the_point_is_not_a_moderation_media_ref(self, on, user, other_user):
         from stapel_chat.services import moderation_content

@@ -1,5 +1,106 @@
 # Changelog
 
+## [Unreleased]
+
+Bus events name a message and no longer repeat it. No migration. REST and the
+sockets are unchanged.
+
+### Upgrade
+
+- **`chat.message` and `chat.message.edited` no longer carry `body`,
+  `reply_preview`, `attachments`, `client_msg_id`, `hidden_by` or `hide_reason`,
+  and `chat.message.hidden` no longer carries `reason`.** A subscriber that reads
+  one of them must be changed before the upgrade, or run with the setting below.
+- **What they carry instead.** `chat.message` and `chat.message.edited`: the ids
+  (`message_id`, `conversation_id`, `sender_id`, `reply_to`, `moved_from`,
+  `moved_to`), `conversation_kind`, `scope_key`, `kind`, `seq`, `rev_seq`, the
+  state and its times (`edited`, `deleted`, `hidden`, each with its `_at`,
+  `created_at`), and two new keys: **`has_attachments`** (bool) and
+  **`attachment_count`** (int). `chat.message.hidden`: `reason_code`, a verdict's
+  code, `""` when a moderator hid the message by hand.
+- **Read the message by id, for the person you act for.** The new Function
+  `chat.message_for_user` takes `{message_id, user_id}` and answers
+  `{status, message}`. `status` is `ok`, `deleted`, `hidden`, `cleared`,
+  `not_participant`, `not_found` or `unavailable`; `message` is null unless it is
+  `ok`, and then holds the keys the event used to have (`body`, `attachments`, …)
+  and `conversation_title`. Only `unavailable` is worth a retry:
+
+  ```python
+  @on_action("chat.message")
+  def push(event):
+      for user_id in recipients(event.payload):
+          got = call("chat.message_for_user", {
+              "message_id": event.payload["message_id"], "user_id": user_id,
+          })
+          if got["status"] == "ok":
+              send(user_id, got["message"]["body"])
+  ```
+
+  Where chat runs in another process, its Functions must be routed there.
+- **More time: `STAPEL_CHAT["EVENTS_CARRY_CONTENT"] = True`** (or the environment
+  variable) puts the removed keys back beside the new ones. Off by default. While
+  it is on, `manage.py check` warns (`stapel_chat.W020`): deleted, hidden and
+  erased text then stays wherever the events are stored.
+- **stapel-webhooks: subscriptions to `chat.message`, `chat.message.edited` and
+  `chat.message.hidden` deliver the new shape.** Rewrite a `payload_filter` that
+  names a removed key: a comparison with it no longer matches, a negated one
+  (`$not`, `$ne`, `$exists: false`) now matches every event. The receiver outside
+  gets ids; what may be read with them is REST's to decide.
+- **stapel-analytics: a `COMM_BRIDGE` entry gets the new shape** as well. One with
+  neither `props` nor a `mapper` stores every scalar key of the event: the
+  message text (`body`) until now, ids and counts from now on.
+- **System lines too:** the marker (`chat.support.resolved`,
+  `video.call.ended:188`) was the `body`. Read it by id.
+- **An erased account and a removed conversation now emit events.** Subscribers
+  get `chat.message.deleted` for every message an erasure or a cascade takes: one
+  event per message, so erasing an account that wrote many sends as many. There is
+  a new Action, `chat.conversation.deleted`. Drop copies by `message_id`.
+
+### Added
+
+- The comm Function `chat.message_for_user` (`services.message_for_user`).
+- `chat.message.deleted` where nothing was emitted before: every message of an
+  erased account, the other person's messages when the last erasure removes a
+  direct thread, and messages or conversations deleted in the admin or by host
+  code. Emitted in the transaction of the delete; a repeated erasure emits none.
+- `chat.conversation.deleted`. After `user.merged` folds two threads,
+  `merged_into` names the one the messages moved to.
+- `EVENTS_CARRY_CONTENT` and the check `stapel_chat.W020`.
+- `services.hide_message(reason_code=…)`: a code that goes out with the event.
+  `reason` is stored for the moderators and stays here.
+
+### Fixed
+
+- An erasure interrupted between removing the person from their direct threads and
+  deleting those threads left them behind, with the other person's messages, and
+  no later delivery found them. Both now commit together.
+
+### Known limits
+
+- **Events emitted before the upgrade keep the text.** Chat cannot reach them:
+  they are in stapel-core's outbox table, in the broker and in the stores of
+  subscribers. stapel-webhooks removes deliveries by its retention
+  (`SUCCEEDED_RETENTION_DAYS`, `DEAD_RETENTION_DAYS`) where its purge is
+  scheduled, and the broker by its own. **The outbox has no retention of its own**
+  (stapel-core 0.108.0): a dispatched row stays until an operator deletes it. Rows
+  of one message are found by text, without an index: `topic` starting with
+  `chat.message` and `event_json` containing the message id. Rows that are not
+  dispatched yet are delivered in the old shape.
+- Messages erased with an account before this version sent no event. In chat they
+  are tombstones without a sender: `Message.objects.filter(kind="text",
+  sender=None, deleted_at__isnull=False)`. Direct threads an earlier erasure
+  removed left no row at all. A store that kept copies has to be checked against
+  chat once: by whether the message id is still there and not a tombstone.
+- **Notifications still carry a preview.** Where `NOTIFICATION_TYPES` names a type,
+  the request chat sends to stapel-notifications holds the first characters of
+  the message, the sender's name and the title, and is stored there. All types are
+  off by default.
+- `chat.conversation.updated` still carries a room's title and description, before
+  and after.
+- The id events ask a subscriber to drop its copies; nothing makes it. Neither
+  stapel-webhooks nor stapel-analytics acts on them today.
+- A delete that bypasses the ORM's signals (raw SQL, `_raw_delete`) emits nothing.
+
 ## [0.20.0] - 2026-12-24
 
 Where a project has workspaces, people meet in a chat only when they share one,

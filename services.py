@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import re
 import uuid
 
 from django.core.exceptions import ValidationError
@@ -1360,12 +1361,75 @@ def _schedule_fanout(msg: Message, conv: Conversation, readers: cutoff.Readers) 
 
 
 def _message_payload(msg: Message, conv: Conversation) -> dict:
-    """The ``chat.message`` Action payload: the wire shape plus the two fields
-    only a server-side subscriber needs (thread kind, scope)."""
-    payload = realtime.message_payload(msg, conv)
+    """The ``chat.message`` / ``chat.message.edited`` Action payload: ids,
+    positions, times and whether there are attachments. An event outlives the
+    message in the outbox, the broker and every subscriber's store, so what was
+    said is read by id (:func:`message_for_user`).
+
+    ``EVENTS_CARRY_CONTENT`` adds the socket's whole message shape back."""
+    attachments = msg.attachments or []
+    payload = _event_content(msg, conv) if _events_carry_content() else {}
+    payload.update(
+        message_id=str(msg.id),
+        conversation_id=str(conv.id),
+        conversation_kind=conv.kind,
+        scope_key=conv.scope_key,
+        sender_id=str(msg.sender_id) if msg.sender_id else None,
+        seq=msg.seq,
+        rev_seq=msg.rev_seq,
+        kind=msg.kind,
+        reply_to=str(msg.reply_to_id) if msg.reply_to_id else None,
+        has_attachments=bool(attachments),
+        attachment_count=len(attachments),
+        edited=msg.edited_at is not None,
+        edited_at=_iso(msg.edited_at),
+        deleted=msg.deleted_at is not None,
+        deleted_at=_iso(msg.deleted_at),
+        hidden=msg.hidden_at is not None,
+        hidden_at=_iso(msg.hidden_at),
+        moved_from=str(msg.moved_from_id) if msg.moved_from_id else None,
+        moved_to=str(msg.moved_to_id) if msg.moved_to_id else None,
+        created_at=msg.created_at.isoformat(),
+    )
+    return payload
+
+
+def _iso(value):
+    return value.isoformat() if value is not None else None
+
+
+def _events_carry_content() -> bool:
+    """``EVENTS_CARRY_CONTENT``: message text and attachments in the Actions."""
+    from .conf import chat_settings
+
+    return bool(chat_settings.EVENTS_CARRY_CONTENT)
+
+
+def _event_content(msg: Message, conv: Conversation, **bounds) -> dict:
+    """The socket's message shape plus the thread's kind and scope."""
+    payload = realtime.message_payload(msg, conv, **bounds)
     payload["conversation_kind"] = conv.kind
     payload["scope_key"] = conv.scope_key
     return payload
+
+
+def _emit_message_deleted(emit, message: Message, conv: Conversation, deleted_at) -> None:
+    """Write ``chat.message.deleted``: the id every downstream copy is dropped
+    by. Called inside the transaction that takes the content away."""
+    emit(  # emit-check: ok — `emit` is the caller's mutate_and_emit() handle
+        "chat.message.deleted",
+        {
+            "message_id": str(message.id),
+            "conversation_id": str(conv.id),
+            "conversation_kind": conv.kind,
+            "scope_key": conv.scope_key,
+            "sender_id": str(message.sender_id) if message.sender_id else None,
+            "seq": message.seq,
+            "rev_seq": message.rev_seq,
+            "deleted_at": deleted_at.isoformat(),
+        },
+        key=str(conv.pk),
+    )
 
 
 # ── Leaving a conversation ──────────────────────────────────────────────
@@ -1942,20 +2006,7 @@ def _tombstone(message: Message, readers: cutoff.Readers) -> Message:
             message.client_msg_id = ""
             fields.append("client_msg_id")
         message.save(update_fields=fields)
-        emit(
-            "chat.message.deleted",
-            {
-                "message_id": str(message.id),
-                "conversation_id": str(conv.id),
-                "conversation_kind": conv.kind,
-                "scope_key": conv.scope_key,
-                "sender_id": str(message.sender_id) if message.sender_id else None,
-                "seq": message.seq,
-                "rev_seq": message.rev_seq,
-                "deleted_at": message.deleted_at.isoformat(),
-            },
-            key=str(conv.pk),
-        )
+        _emit_message_deleted(emit, message, conv, message.deleted_at)
         _schedule_fanout(message, conv, readers)
     return message
 
@@ -1983,6 +2034,10 @@ def erase_user_messages(user_id) -> int:
     Sequences are reserved as one contiguous block per conversation — one lock
     per thread rather than one per message, and distinct positions so the
     socket's per-seq deduplication does not swallow all but the first frame.
+
+    Each message emits ``chat.message.deleted``, with ``sender_id`` null: the
+    copies kept outside chat go by its id. A message that is a tombstone already
+    is left alone, so a repeated erasure emits nothing.
     """
     touched = 0
     conv_ids = list(
@@ -1992,9 +2047,16 @@ def erase_user_messages(user_id) -> int:
     )
     now = timezone.now()
     for conv_id in conv_ids:
-        readers = cutoff.ask(Conversation.objects.get(pk=conv_id), leaving=user_id)
-        with transaction.atomic():
-            conv = Conversation.objects.select_for_update().get(pk=conv_id)
+        # The other person's erasure may take a direct thread, and these
+        # messages with it, at any point before the lock.
+        conv = Conversation.objects.filter(pk=conv_id).first()
+        if conv is None:
+            continue
+        readers = cutoff.ask(conv, leaving=user_id)
+        with mutate_and_emit() as emit:
+            conv = Conversation.objects.select_for_update().filter(pk=conv_id).first()
+            if conv is None:
+                continue
             rows = list(
                 Message.objects.filter(
                     conversation_id=conv_id, sender_id=user_id, deleted_at__isnull=True
@@ -2018,6 +2080,7 @@ def erase_user_messages(user_id) -> int:
                 msg.save(update_fields=[
                     "body", "attachments", "sender", "deleted_at", "rev_seq",
                 ])
+                _emit_message_deleted(emit, msg, conv, now)
             recipients = readable_recipients(
                 conv,
                 [u for u in _participant_ids(conv) if u not in readers.outside],
@@ -2941,7 +3004,10 @@ def apply_verdict(
                 decided = None
             if decided is None or decided <= message.hide_lifted_at:
                 return "noop"
-        hide_message(message=message, reason=reason_code, source=HIDE_SOURCE_VERDICT)
+        hide_message(
+            message=message, reason=reason_code, reason_code=reason_code,
+            source=HIDE_SOURCE_VERDICT,
+        )
         return "hidden"
     if decision in ("approved", "dismissed"):
         if message.hidden_at is None or message.hide_source != HIDE_SOURCE_VERDICT:
@@ -2952,6 +3018,108 @@ def apply_verdict(
 
 
 # ── Reads other modules need (comm) ─────────────────────────────────────
+
+#: What :func:`message_for_user` answers.
+READ_OK = "ok"
+READ_DELETED = "deleted"
+READ_HIDDEN = "hidden"
+READ_CLEARED = "cleared"
+READ_NOT_PARTICIPANT = "not_participant"
+READ_NOT_FOUND = "not_found"
+READ_UNAVAILABLE = "unavailable"
+
+
+def message_for_user(message_id, user_id) -> dict:
+    """What ``user_id`` may see of one message now: ``{"status", "message"}``.
+
+    For a subscriber that holds the ids of a ``chat.message`` event and acts for
+    one recipient, a push above all. ``message`` is the shape the socket's
+    history replay carries (attachments in the reference form, no signed URL)
+    plus ``conversation_kind``, ``scope_key`` and ``conversation_title``, and it
+    is ``None`` in every answer but ``ok``:
+
+    - ``deleted`` — a tombstone: deleted, erased with its author, or moved;
+    - ``hidden`` — hidden by moderation. For everybody: its author and the
+      moderators read it over REST;
+    - ``cleared`` — the user cleared their history after it;
+    - ``not_participant`` — the user does not read this conversation, or not
+      this far: not in it, left it, out of its scope, refused by the room's
+      policy, cut off before the message, an inactive or unknown account;
+    - ``not_found`` — no such message: an unusable id, or it went with its
+      conversation;
+    - ``unavailable`` — whoever knows (the scope provider, the room's policy,
+      the workspaces) did not answer. The only one worth asking again.
+
+    Nothing here raises for what the ids name, so a handler cannot be sent into
+    a retry loop by a message that is gone. Nothing is written about the reader:
+    no participant row, no read marker. A block does not hide what was sent
+    before it, as in the history.
+    """
+    from django.contrib.auth import get_user_model
+
+    def answer(status, message=None):
+        return {"status": status, "message": message}
+
+    try:
+        msg = (
+            Message.objects.select_related("conversation", "reply_to")
+            .filter(pk=message_id).first()
+        )
+    except (ValueError, TypeError, ValidationError):
+        msg = None
+    if msg is None:
+        return answer(READ_NOT_FOUND)
+    try:
+        user = get_user_model().objects.filter(pk=user_id).first()
+    except (ValueError, TypeError, ValidationError):
+        user = None
+    if user is None or not user.is_active:
+        return answer(READ_NOT_PARTICIPANT)
+    conv = msg.conversation
+    try:
+        bounds = _bounds_for(conv, user)
+        if bounds is None:
+            return answer(READ_NOT_PARTICIPANT)
+        cut_seq = bounds["cut_seq"]
+        if cut_seq is not None and msg.rev_seq > cut_seq:
+            # Ask before refusing; the mark may no longer hold.
+            cutoff.lift(user.pk, conv.pk)
+            bounds = _bounds_for(conv, user)
+            cut_seq = bounds["cut_seq"] if bounds else 0
+            if cut_seq is not None and msg.rev_seq > cut_seq:
+                return answer(READ_NOT_PARTICIPANT)
+    except Exception:  # noqa: BLE001 — an answer, so no handler retries blindly
+        logger.warning(
+            "stapel_chat: could not decide whether %s reads message %s",
+            user.pk, msg.pk, exc_info=True,
+        )
+        return answer(READ_UNAVAILABLE)
+    if bounds["cleared_at"] is not None and msg.created_at <= bounds["cleared_at"]:
+        return answer(READ_CLEARED)
+    if msg.deleted_at is not None:
+        return answer(READ_DELETED)
+    if msg.hidden_at is not None:
+        return answer(READ_HIDDEN)
+    return answer(READ_OK, {
+        **_event_content(msg, conv, **bounds), "conversation_title": conv.title,
+    })
+
+
+def _bounds_for(conv: Conversation, user) -> dict | None:
+    """:func:`history_bounds` of ``user`` where they read ``conv`` now, else
+    ``None``: the socket's questions (:mod:`stapel_chat.gate`) without writing a
+    room's row, and nobody who has left a thread. Raises for "could not find out"."""
+    from .access import AccessChecker, access_of
+
+    row = ConversationParticipant.objects.filter(conversation=conv, user=user).first()
+    if is_room(conv):
+        if not AccessChecker().can_read(user, conv, access_of(conv)):
+            return None
+    elif row is None or row.left_at is not None:
+        return None
+    if not gate.in_scope(conv, gate.handshake_request(None, user)):
+        return None
+    return history_bounds(row, conv)
 
 
 def conversation_participants(conversation_ids) -> dict:
@@ -3189,6 +3357,9 @@ def subject_cards_for(conversations, resolved=None, viewer=None) -> dict:
 HIDE_SOURCE_MODERATOR = "moderator"
 HIDE_SOURCE_VERDICT = "verdict"
 
+#: What a reason code looks like (stapel-moderation keeps 64 characters).
+_REASON_CODE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
+
 
 def can_moderate(user, scope_key: str) -> bool:
     """Does ``user`` moderate messages in ``scope_key``? (scope provider)."""
@@ -3239,7 +3410,7 @@ def _rejournal(
 @cutoff.asks_again
 def hide_message(
     *, message: Message, actor=None, reason: str = "",
-    source: str = HIDE_SOURCE_MODERATOR,
+    source: str = HIDE_SOURCE_MODERATOR, reason_code: str = "",
 ) -> Message:
     """Hide a message, keeping its content.
 
@@ -3252,7 +3423,13 @@ def hide_message(
     still read it whole. Idempotent: hiding a hidden message changes nothing.
     Authority is the caller's (the view asks :func:`can_moderate`; a
     verdict is its own authority). Emits ``chat.message.hidden``.
+
+    ``reason`` is stored and never emitted: it is a moderator's own words.
+    ``reason_code`` is a code from a closed list and goes out with the event;
+    a value that is not shaped like one goes out as ``""``.
     """
+    if not _REASON_CODE.fullmatch(reason_code or ""):
+        reason_code = ""
     readers = cutoff.ask(message.conversation, actor)
     cutoff.refuse_writer(message.conversation, readers, actor)
     with mutate_and_emit() as emit:
@@ -3266,17 +3443,20 @@ def hide_message(
         message.hidden_by = actor if source == HIDE_SOURCE_MODERATOR else None
         message.hide_reason = (reason or "").strip()[:500]
         message.hide_source = source
+        extra = {
+            "hidden_at": message.hidden_at.isoformat(),
+            "actor_id": str(actor.pk) if actor is not None else None,
+            "source": source,
+            "reason_code": reason_code,
+        }
+        if _events_carry_content():
+            extra["reason"] = message.hide_reason
         _rejournal(
             message,
             ["hidden_at", "hidden_by", "hide_reason", "hide_source"],
             emit,
             "chat.message.hidden",
-            {
-                "hidden_at": message.hidden_at.isoformat(),
-                "actor_id": str(actor.pk) if actor is not None else None,
-                "source": source,
-                "reason": message.hide_reason,
-            },
+            extra,
             readers,
         )
     return message

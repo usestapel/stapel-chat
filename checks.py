@@ -1189,3 +1189,25 @@ def check_push_link_for_subject_rooms(app_configs, **kwargs):
             id="stapel_chat.W017",
         )
     ]
+
+
+@checks.register(checks.Tags.security)
+def check_events_carry_content(app_configs, **kwargs):
+    """W020 — bus events repeat what messages say."""
+    from .conf import chat_settings
+
+    if not chat_settings.EVENTS_CARRY_CONTENT:
+        return []
+    return [
+        checks.Warning(
+            "STAPEL_CHAT['EVENTS_CARRY_CONTENT'] is on: chat.message and "
+            "chat.message.edited carry the message text (body), the text it quotes "
+            "(reply_preview) and its attachments with their names (attachments), "
+            "and chat.message.hidden carries the moderator's own words (reason). "
+            "The outbox, the broker and every subscriber keep them after the "
+            "message is deleted, hidden or erased.",
+            hint="Move the subscribers to the chat.message_for_user function and "
+                 "remove the setting.",
+            id="stapel_chat.W020",
+        )
+    ]

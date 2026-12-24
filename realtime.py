@@ -133,8 +133,8 @@ def user_stream(user_id) -> str:
 def message_payload(
     msg, conv=None, attachments=None, *, cleared_at=None, cut_seq=None
 ) -> dict:
-    """The one message shape, used by the journal frame, the ``chat.message``
-    Action and the REST serializer alike.
+    """The one message shape, used by the journal frame, the replay and
+    ``chat.message_for_user``.
 
     ``attachments`` is the list this reader gets: the frame and the replay
     pass the URLs resolved for this delivery
