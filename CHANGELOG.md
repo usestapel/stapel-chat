@@ -1,8 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [0.21.1] - 2026-12-25
 
-For 0.21.1. No migration.
+Inbox search and the last line of a conversation. No migration.
 
 ### Upgrade
 
@@ -13,6 +13,8 @@ For 0.21.1. No migration.
   `last_message` is the newest message that is not one, or `null` when there is
   none. A client that special-cased `preview_reason: "deleted"` on system rows
   keeps working.
+- **The realtime `inbox` signal still carries the changed message.** A client
+  that patches list rows from it should refetch the row after a retraction.
 
 ### Fixed
 
