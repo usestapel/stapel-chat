@@ -1,5 +1,28 @@
 # Changelog
 
+## [Unreleased]
+
+For 0.21.1. No migration.
+
+### Upgrade
+
+- **`?search=` on the conversation list also matches the conversation's title.**
+  A query can return rows it did not return before. Which conversations the
+  caller may list is unchanged.
+- **A deleted system line is no longer the last message of a conversation.**
+  `last_message` is the newest message that is not one, or `null` when there is
+  none. A client that special-cased `preview_reason: "deleted"` on system rows
+  keeps working.
+
+### Fixed
+
+- A conversation, a room with no subject included, is found by its own title.
+- The inbox row, `?search=` on the last line and the single-conversation read
+  skip deleted system lines. A deleted message somebody wrote is still the last
+  line and reads as deleted. For a reader cut off from a group, whose
+  `updated_at` and list position come from the last message they still have,
+  both now come from the message before the deleted line.
+
 ## [0.21.0] - 2026-12-24
 
 Bus events name a message and no longer repeat it. No migration. REST and the

@@ -2485,8 +2485,16 @@ def _last_line_q(*, needle: str) -> Q:
     return matches
 
 
+def _without_retracted_lines(messages):
+    """``messages`` less the deleted system lines, which are never the last
+    line of a thread: there is nothing of them to show. A deleted message
+    somebody wrote stays, and reads as deleted."""
+    return messages.exclude(kind=MessageKind.SYSTEM, deleted_at__isnull=False)
+
+
 def _last_message_rows():
-    """The one message an inbox row draws: the thread's NEWEST message.
+    """The one message an inbox row draws: the thread's NEWEST message, deleted
+    system lines aside (:func:`_without_retracted_lines`).
 
     Newest by ``seq``, and deliberately not ``seq == conversation.last_seq``:
     that counter is shared with the revision journal (:func:`_allocate_seq`
@@ -2495,7 +2503,9 @@ def _last_message_rows():
     matched on it would go blank — and silently un-searchable by its own last
     line — for exactly the threads people have been using most.
     """
-    return Message.objects.filter(conversation=OuterRef("pk")).order_by("-seq")
+    return _without_retracted_lines(
+        Message.objects.filter(conversation=OuterRef("pk"))
+    ).order_by("-seq")
 
 
 def with_last_message(qs, *, viewer=None):
@@ -2569,7 +2579,9 @@ def last_message_of(conversation: Conversation, *, cleared_at=None, cut_seq=None
         return None
     return (
         visible_messages(
-            Message.objects.filter(conversation=conversation),
+            _without_retracted_lines(
+                Message.objects.filter(conversation=conversation)
+            ),
             cleared_at=cleared_at, cut_seq=cut_seq,
         )
         .order_by("-seq")
@@ -2615,7 +2627,7 @@ def _subject_title_matches(qs, *, needle: str, viewer=None):
         rows = rows[:limit]
         logger.warning(
             "stapel_chat: inbox search scanned only the newest %d subject "
-            "threads; older ones were matched by name and last line only "
+            "threads; older ones were matched by title, name and last line only "
             "(raise STAPEL_CHAT['SEARCH_SUBJECT_SCAN'] if that is too few)",
             limit,
         )
@@ -2640,12 +2652,12 @@ def _search_inbox(qs, *, viewer, needle: str):
     """Narrow a conversation queryset to the rows a person could recognise by
     ``needle`` — ``(queryset, {(type, key): resolution})``.
 
-    Three fields, and they are exactly the three an inbox row DRAWS: WHO the
-    thread is with (the counterpart's display name, over the user-model fields
-    ``SEARCH_NAME_FIELDS`` names), WHAT it is about (the subject card's title),
-    and the last line. A row cannot be found by a word that is nowhere on it,
-    which is why ids, kinds and timestamps are not searched, and why the last
-    line is matched only when the row would actually show it: a tombstone
+    Four fields, and they are exactly the four an inbox row DRAWS: the
+    conversation's own TITLE, WHO the thread is with (the counterpart's display
+    name, over the user-model fields ``SEARCH_NAME_FIELDS`` names), WHAT it is
+    about (the subject card's title), and the last line. A row cannot be found
+    by a word that is nowhere on it, which is why ids, kinds and timestamps are
+    not searched, and why the last line is matched only when the row would actually show it: a tombstone
     renders as "deleted" and a system line as machine vocabulary
     (``video.call.ended:188``), so neither is searchable text. "Would actually
     show it" is not a second opinion here: it is :func:`drawn_last_line`, the
@@ -2667,7 +2679,9 @@ def _search_inbox(qs, *, viewer, needle: str):
     for path in chat_settings.SEARCH_NAME_FIELDS or ():
         name_q |= Q(**{f"user__{str(path).strip()}__icontains": needle})
 
-    matched = Q()
+    # The title narrows `qs` like every other term: what the caller may list
+    # was decided before this function was handed the queryset.
+    matched = Q(title__icontains=needle)
     if name_q:
         matched |= Q(
             Exists(

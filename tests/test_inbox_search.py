@@ -470,3 +470,86 @@ class TestConfiguration:
         # …and the truncation is announced rather than looking like an empty
         # catalogue.
         assert any("scanned only the newest" in r.message for r in caplog.records)
+
+
+# ── The conversation's own title ─────────────────────────────────────────
+
+
+class TestSearchByTitle:
+    @pytest.fixture(autouse=True)
+    def _rooms(self, settings, user, other_user):
+        from stapel_chat.tests.test_rooms import RoomScope
+
+        settings.STAPEL_CHAT = {"SCOPE_PROVIDER": "stapel_chat.tests.test_rooms.RoomScope"}
+        RoomScope.members = {str(user.pk), str(other_user.pk)}
+        RoomScope.managers = {str(user.pk)}
+
+    @staticmethod
+    def _room(title, *, creator, scope_key="ws-1"):
+        return services.create_room(scope_key=scope_key, title=title, creator=creator)
+
+    def test_a_room_with_no_subject_is_found_by_its_title(self, auth_client, user):
+        roads = self._room("Roads", creator=user)
+        self._room("Gardens", creator=user)
+
+        for needle in ("Roads", "rOAd", "  roads  "):
+            assert _ids(auth_client.get(LIST, {"search": needle})) == [str(roads.id)]
+        row = auth_client.get(LIST, {"search": "roads"}).json()["items"][0]
+        assert row["title"] == "Roads"
+
+    def test_a_title_outside_the_callers_scope_is_not_found(self, auth_client, user):
+        stranger = _user("stranger")
+        elsewhere = self._room("Roads", creator=user, scope_key="ws-2")
+        theirs = services.create_direct(
+            owner=stranger, other_user_id=_user("another").id, scope_key="ws-1"
+        )
+        Conversation.objects.filter(pk=theirs.pk).update(title="Roads")
+
+        assert _ids(auth_client.get(LIST)) == []
+        assert _ids(auth_client.get(LIST, {"search": "roads"})) == []
+        assert elsewhere.participants.filter(user=user).exists()
+
+    def test_a_title_is_not_found_by_someone_who_is_not_a_member(self, user):
+        from rest_framework.test import APIClient
+
+        self._room("Roads", creator=user)
+        outsider = APIClient()
+        outsider.force_authenticate(user=_user("outsider"))
+
+        assert _ids(outsider.get(LIST, {"search": "roads"})) == []
+
+    def test_a_title_match_stays_on_the_list_the_thread_is_on(
+        self, auth_client, user, other_user
+    ):
+        hidden = self._room("Roads hidden", creator=user)
+        services.update_room(conversation=hidden, actor=user, changes={"hidden": True})
+        gone = services.create_direct(
+            owner=user, other_user_id=other_user.id, scope_key="ws-1"
+        )
+        Conversation.objects.filter(pk=gone.pk).update(title="Roads left")
+        assert _ids(auth_client.get(LIST, {"search": "roads left"})) == [str(gone.id)]
+        services.leave_conversation(conversation=gone, user=user)
+
+        assert _ids(auth_client.get(LIST, {"search": "roads"})) == []
+        assert _ids(auth_client.get(LIST, {"search": "roads", "hidden": "true"})) == [
+            str(hidden.id)
+        ]
+        assert _ids(auth_client.get(LIST, {"search": "roads", "left": "true"})) == [
+            str(gone.id)
+        ]
+
+    def test_title_beside_the_other_terms_and_the_unread_chip(
+        self, auth_client, user, other_user
+    ):
+        titled = self._room("Roads", creator=user)
+        spoken = self._room("Gardens", creator=user)
+        services.post_message(
+            conversation=spoken, sender=other_user, body="roadside flowers"
+        )
+
+        assert set(_ids(auth_client.get(LIST, {"search": "road"}))) == {
+            str(titled.id), str(spoken.id),
+        }
+        assert _ids(auth_client.get(LIST, {"search": "road", "unread": "true"})) == [
+            str(spoken.id)
+        ]

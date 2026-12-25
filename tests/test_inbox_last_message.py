@@ -212,11 +212,9 @@ class TestSystemLines:
         from stapel_chat.models import Message
 
         claims.update(Message.objects.filter(pk=line.pk), deleted_at=timezone.now())
-        last = _row(auth_client, conv)["last_message"]
-        assert last["body_preview"] is None
-        # Deletion wins over a label: a withdrawn system line reads as
-        # "deleted", not as "system" — the labelled word is what was withdrawn.
-        assert last["preview_reason"] == "deleted"
+        # Deleted, it is not a line at all: neither the label nor "deleted".
+        assert _row(auth_client, conv)["last_message"] is None
+        assert _ids(auth_client.get(LIST, {"search": "ticket resolved"})) == []
 
 
 class TestPreviewReason:
@@ -571,3 +569,69 @@ class TestPreviewAndSearchAgree:
         assert (
             services.drawn_last_line(kind="system", body="x.y", deleted=False) is None
         )
+
+
+# ── A deleted system line is not the last line ───────────────────────────
+
+
+class TestDeletedSystemLine:
+    @pytest.fixture
+    def room(self, settings, user, other_user):
+        from stapel_chat.tests.test_rooms import RoomScope
+
+        settings.STAPEL_CHAT = {"SCOPE_PROVIDER": "stapel_chat.tests.test_rooms.RoomScope"}
+        RoomScope.members = {str(user.pk), str(other_user.pk)}
+        return services.create_room(scope_key="ws-1", title="Roads", creator=user)
+
+    @staticmethod
+    def _retracted(room):
+        line = services.post_system_message(str(room.pk), "video.call.ended:188")
+        services.retract_system_message(line)
+
+    def test_the_row_shows_the_message_before_it(
+        self, auth_client, room, other_user
+    ):
+        said = services.post_message(
+            conversation=room, sender=other_user, body="see you there"
+        )
+        self._retracted(room)
+        self._retracted(room)
+
+        last = _row(auth_client, room)["last_message"]
+        assert (last["seq"], last["kind"], last["sender_id"]) == (
+            said.seq, "text", str(other_user.id),
+        )
+        assert last["body_preview"] == "see you there"
+        assert last["preview_reason"] is None
+        assert auth_client.get(f"{LIST}/{room.pk}").json()["last_message"] == last
+        assert _ids(auth_client.get(LIST, {"search": "see you"})) == [str(room.pk)]
+
+        from stapel_chat.views import last_message_to_dto
+
+        plain = Conversation.objects.get(pk=room.pk)
+        assert last_message_to_dto(plain).seq == said.seq
+
+    def test_only_deleted_system_lines_draw_an_empty_row(self, auth_client, room):
+        self._retracted(room)
+        self._retracted(room)
+
+        assert _row(auth_client, room)["last_message"] is None
+        assert auth_client.get(f"{LIST}/{room.pk}").json()["last_message"] is None
+
+        from stapel_chat.views import last_message_to_dto
+
+        assert last_message_to_dto(Conversation.objects.get(pk=room.pk)) is None
+
+    def test_a_deleted_user_message_is_still_the_last_line(
+        self, auth_client, room, other_user
+    ):
+        services.post_message(conversation=room, sender=other_user, body="older")
+        doomed = services.post_message(
+            conversation=room, sender=other_user, body="withdrawn"
+        )
+        services.delete_message(message=doomed, actor=other_user)
+        self._retracted(room)
+
+        last = _row(auth_client, room)["last_message"]
+        assert (last["seq"], last["sender_id"]) == (doomed.seq, str(other_user.id))
+        assert (last["body_preview"], last["preview_reason"]) == (None, "deleted")

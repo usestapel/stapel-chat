@@ -302,7 +302,8 @@ class LastMessageResponse:
             reader is worse than printing nothing, so a deployment labels it
             in ``STAPEL_CHAT['SYSTEM_LINE_LABELS']`` or a client renders its
             own phrase. ``last_message`` itself is null only for a thread
-            with no messages.
+            with no messages or with none but deleted system lines, which are
+            never the last line.
         preview_reason: Why ``body_preview`` is ``null``: ``deleted`` (a tombstone), ``hidden`` (hidden by moderation, for every reader of the list including its author), ``attachment`` (a body-less message with attachments) or ``system`` (a system marker with no label); ``null`` when ``body_preview`` has words.
             A closed set: a new value is a contract change announced in the
             changelog. Decided once, in ``services.last_line_reason``, over
@@ -355,7 +356,7 @@ class ConversationResponse:
         subject: What the thread is about, with its rendered card inlined, or ``null`` for a thread about nothing in particular (every thread a generic chat opens).
             Resolved in ONE batched call per subject type for a whole page,
             never one per conversation.
-        last_message: The line this row draws under the title (see :class:`LastMessageResponse`), or ``null`` for a thread nobody has written in yet.
+        last_message: The line this row draws under the title (see :class:`LastMessageResponse`), or ``null`` for a thread with no line to draw.
             Annotated for a whole page inside the list's own query — a row is
             never worth a request of its own.
         participants: The conversation's participants.

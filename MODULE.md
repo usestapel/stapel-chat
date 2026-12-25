@@ -1799,11 +1799,12 @@ conversation, so a client that missed the signal learns on its next read.
 GET /chat/api/v1/conversations?search=bicycle&unread=true&limit=20
 ```
 
-`search` is a case-insensitive substring over **the three things an inbox row
+`search` is a case-insensitive substring over **the four things an inbox row
 draws**, and nothing else:
 
 | Field | Where it comes from |
 |---|---|
+| the conversation's **title** | `Conversation.title` (a room's topic); blank on a thread that has none. Like every term, it narrows the list the caller already has and never adds a row to it. |
 | the counterpart's **display name** | the user-model paths `STAPEL_CHAT["SEARCH_NAME_FIELDS"]` names (`username`, `first_name`, `last_name` out of the box — swap them where a host's display name comes from somewhere else). Your own name is not one of them: the row says who it is *with*. |
 | the **subject card's title** | the card the subject type's `card_function` resolves, read at the fields that type's `search_fields` policy names (`title` by default). This is the one place anything reads inside a card, and the host says where. |
 | the **last message's body** | the thread's newest message — and specifically the text that row *draws* for it, which since 0.8.3 is the same `last_message.body_preview` the row ships (`services.drawn_last_line`, one rule for both). A tombstone is never matched (it draws as deleted), and neither is a system marker unless this deployment gave it words in `SYSTEM_LINE_LABELS` — then the row draws the label and those words find it. An *older* message is not matched either: it is not on the row. |
@@ -1823,7 +1824,7 @@ whoever owns the subject rather than in this database, matching it resolves
 cards for at most `STAPEL_CHAT["SEARCH_SUBJECT_SCAN"]` of the caller's newest
 subject threads (500; `0` turns it off) — one batched call per subject type,
 reused by the page that is about to render, never one call per row. Past that
-bound a thread is still found by name and by its last line, and the truncation
+bound a thread is still found by title, name and last line, and the truncation
 is logged rather than looking like an empty catalogue.
 
 #### The line a row draws — `last_message` (0.8.3)
@@ -1842,8 +1843,9 @@ paints under its title:
 ```
 
 A projection, not a message: no id, no attachment *descriptors*, no `rev_seq`.
-A client that wants those opens the thread. `null` means nobody has written in
-the thread yet.
+A client that wants those opens the thread. `null` means there is no line to
+draw: nobody has written in the thread yet, or all it holds are deleted system
+lines.
 
 **`body_preview` is what the row DRAWS** — plain, one line, at most 140
 characters — and it is `null` in exactly the three cases the search excludes,
@@ -1875,7 +1877,11 @@ for the rest. A **tombstone draws neither**: the arrays are empty and the count
 is `0`, so a withdrawn message never announces "and it had three photos" on the
 one surface its sender was taking it off.
 
-The last line is the thread's **newest message by `seq`** — never the row at
+A **deleted system line is never the last line**: the row shows the newest
+message before it, with that message's author. A deleted message somebody wrote
+stays the last line and reads as deleted.
+
+The last line is otherwise the thread's **newest message by `seq`** — never the row at
 `Conversation.last_seq`, which is the trap: that counter is shared with the
 revision journal, so it runs ahead of every `seq` the moment anything in the
 thread is edited or deleted. (0.8.2's search had exactly that bug: a thread

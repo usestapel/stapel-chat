@@ -787,8 +787,9 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
                 type=str,
                 location=OpenApiParameter.QUERY,
                 description=(
-                    "Case-insensitive substring over the three things an inbox "
-                    "row draws: the COUNTERPART'S DISPLAY NAME (the user-model "
+                    "Case-insensitive substring over the four things an inbox "
+                    "row draws: the conversation's TITLE, the COUNTERPART'S "
+                    "DISPLAY NAME (the user-model "
                     "fields STAPEL_CHAT['SEARCH_NAME_FIELDS'] names — username, "
                     "first name and last name out of the box), the SUBJECT "
                     "CARD'S TITLE where the thread carries a subject (the "
@@ -802,10 +803,10 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
                     "the label and those words find it. Filters BEFORE paging: anchor, "
                     "direction and limit walk the filtered list and mean "
                     "exactly what they mean without a search. Blank or "
-                    "whitespace-only is no search at all. Title matching covers "
+                    "whitespace-only is no search at all. Subject-card matching covers "
                     "the newest STAPEL_CHAT['SEARCH_SUBJECT_SCAN'] subject "
                     "threads (500 by default); older ones are still matched by "
-                    "name and last line."
+                    "title, name and last line."
                 ),
             ),
             OpenApiParameter(
