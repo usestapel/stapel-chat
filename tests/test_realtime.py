@@ -104,10 +104,14 @@ async def _subscribed(sock):
 
     A resumable socket sends no journal frame before its ``welcome``, so a
     test that waits for ``live`` subscribes first, as every client does.
+    Every ``ping`` on the way is answered: ``StreamClient.receive`` skips it,
+    and the server closes a socket whose ``pong`` does not come.
     """
     await sock.send(wire.HELLO, {"last_seq": 0})
-    while (await sock.receive(timeout=3)).type != wire.REPLAY_DONE:
-        pass  # welcome, replay, and signals such as presence
+    while (frame := await sock.receive_raw(timeout=3)).type != wire.REPLAY_DONE:
+        if frame.type == wire.PING:
+            await sock.send(wire.PONG)
+        # otherwise welcome, replay, and signals such as presence
     return sock
 
 
