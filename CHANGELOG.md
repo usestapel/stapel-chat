@@ -34,6 +34,11 @@ work with stapel-cdn 0.37.** No migration, no new setting.
      `"owner"`) equal files have one uploader, the first one, and uploading again does not
      change that: anybody else gets this 403, for images now too. Set `"owner"` before
      installing 0.21.2.
+     Their earlier voice messages and documents have a link again once that person has
+     uploaded the same file again.
+   - The same 403 applies to attachment types a host registers with `"media": True`.
+     Files meant for everybody, a sticker pack for example, are uploaded without an
+     uploader and need stapel-cdn 0.37; before it only the uploader can send them.
    - `503 error.503.chat_attachment_unavailable` (socket `unavailable`) when the CDN does
      not answer. Nothing was stored; the same send can be repeated.
 4. **A client has to handle an attachment without a link:** `variants` empty, `href`

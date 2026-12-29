@@ -312,6 +312,10 @@ STAPEL_CHAT = {"ATTACHMENT_TYPES": {
 …paired with the same literal in `STAPEL_CDN["MEDIA_KINDS"]`, so the two
 registries stay one vocabulary.
 
+With `"media": True` the sender has to be the uploader. The files of a pack that
+everybody may send are therefore uploaded public and without an uploader, which
+stapel-cdn reports as shared from 0.37; on an earlier one such a send is a 403.
+
 An **unregistered** type is refused (400 / `error.400.chat_unknown_attachment_type`).
 An open registry is not a free-for-all: the point of registering a type is that
 every subscriber knows what it may be asked to render. **Unknown *fields*, by
