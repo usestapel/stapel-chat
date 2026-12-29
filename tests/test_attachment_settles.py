@@ -118,17 +118,17 @@ def held_worker(monkeypatch):
 
 @pytest.fixture
 def describe_calls(monkeypatch):
-    """Refs the CDN's describe body was asked about, per call."""
-    from stapel_cdn import services as cdn_services
+    """Refs the CDN's describe was asked about, per call."""
+    from stapel_core.comm import function_registry
 
     calls: list[list[str]] = []
-    real = cdn_services.describe_refs
+    real = function_registry._providers["cdn.describe_many"]
 
-    def spy(refs, viewer=None):
-        calls.append(list(refs))
-        return real(refs, viewer=viewer)
+    def spy(payload):
+        calls.append(list(payload["refs"]))
+        return real(payload)
 
-    monkeypatch.setattr(cdn_services, "describe_refs", spy)
+    monkeypatch.setitem(function_registry._providers, "cdn.describe_many", spy)
     return calls
 
 

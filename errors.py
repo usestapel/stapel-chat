@@ -46,10 +46,12 @@ ERR_403_WORKSPACE_BOUNDARY = "error.403.chat_workspace_boundary"
 # Workspace membership could not be asked: 503, retryable, never a yes.
 ERR_503_WORKSPACES_UNAVAILABLE = "error.503.chat_workspaces_unavailable"
 ERR_404_ATTACHMENT_NOT_FOUND = "error.404.chat_attachment_not_found"
-# An attached private object is not the sender's to share (or does not exist —
-# the same key, so the answer never says whether somebody else's file does).
+# An attached file is not the sender's to share (or does not exist: the same
+# key, so the answer never says whether somebody else's file does).
 # params: {"index": <position of the attachment in the message as sent>}.
 ERR_403_ATTACHMENT_NOT_OWNED = "error.403.chat_attachment_not_owned"
+# The CDN did not answer: about the file behind a link, or on a send about whose
+# files the attachments are. Retryable; nothing was stored.
 ERR_503_ATTACHMENT_UNAVAILABLE = "error.503.chat_attachment_unavailable"
 # The caller reads this room but its write_capability is not theirs.
 ERR_403_WRITE_FORBIDDEN = "error.403.chat_write_forbidden"

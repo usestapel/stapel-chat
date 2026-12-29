@@ -984,6 +984,7 @@
             "description": "Service Unavailable",
             "x-stapel-errors": [
               "error.503.chat_access_unavailable",
+              "error.503.chat_attachment_unavailable",
               "error.503.chat_blocks_unavailable",
               "error.503.chat_workspaces_unavailable",
               "error.503.mandate_unavailable"
@@ -2473,7 +2474,7 @@
           "meta_reason": {
             "type": "string",
             "nullable": true,
-            "description": "Why the status is not ``ok`` (``ffmpeg_missing``, ``not_generated``, ``preview_over_budget``, ``unknown_ref``, …), or null when it is; a degraded attachment stays renderable"
+            "description": "Why the status is not ``ok`` (``ffmpeg_missing``, ``not_generated``, ``preview_over_budget``, ``unknown_ref``, ``not_authorized``, ``cdn_unavailable``, …), or null when it is; a degraded attachment stays renderable"
           },
           "variants": {
             "type": "array",
@@ -2486,7 +2487,7 @@
           "href": {
             "type": "string",
             "nullable": true,
-            "description": "This module's stable link to the attachment (``…/messages/<id>/attachments/<index>``), which does not expire: every request re-checks the caller's access and redirects to a freshly resolved URL; ``null`` for a non-media type or when no CDN metadata is configured"
+            "description": "This module's stable link to the attachment (``…/messages/<id>/attachments/<index>``), which does not expire: every request re-checks the caller's access and redirects to a freshly resolved URL; ``null`` for a non-media type, when no CDN metadata is configured, or for a file served without a link (``meta_reason: \"not_authorized\"``)"
           },
           "lat": {
             "type": "number",

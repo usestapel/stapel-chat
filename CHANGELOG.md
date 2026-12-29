@@ -1,5 +1,61 @@
 # Changelog
 
+## [0.21.2] - 2026-12-29
+
+Patch. **Attachments: a sender attaches their own files, and links of private files
+work with stapel-cdn 0.37.** No migration, no new setting.
+
+### Upgrade
+
+1. **Install 0.21.2 before stapel-cdn 0.37.** It works with stapel-cdn 0.33.0 to 0.36.2
+   and with 0.37. Earlier versions of chat get no links for voice messages and
+   documents from 0.37.
+2. **Chat has to reach `cdn.ownership`** (stapel-cdn 0.31.0 or later) unless
+   `ATTACHMENT_METADATA` is `"client"`. In one process it is there. Over http it needs a
+   route like the one of `cdn.describe_many`. `manage.py check` names a missing one
+   (`stapel_chat.W006`, still a Warning). Without it a message with an image, video,
+   voice note or document is refused, and stored ones are shown without links. A host
+   that has no stapel-cdn sets `ATTACHMENT_METADATA = "client"`.
+3. **A client has to handle two answers to a send with attachments:**
+   - `403 error.403.chat_attachment_not_owned` (socket `attachment_not_owned`) now also
+     for images, GIFs and videos: the file has to be uploaded by the sender, or be shared
+     in this conversation by the person who uploaded it. To forward a file from another
+     conversation, upload it again.
+   - `503 error.503.chat_attachment_unavailable` (socket `unavailable`) when the CDN does
+     not answer. Nothing was stored; the same send can be repeated.
+4. **A client has to handle an attachment without a link:** `variants` empty, `href`
+   `null`, `meta_reason: "not_authorized"`. The message and the stored facts of the
+   attachment (type, name, duration) are there.
+5. Code that calls `services.post_message` with a sender and attachments can now get
+   `attachments.AttachmentCheckUnavailable`. A file that the host itself puts into a
+   conversation goes on a system line (`sender=None, kind="system"`).
+
+### Changed
+
+- A ref that is already in the conversation may be attached again when its uploader posted
+  it there and the sender can read that message: it is not deleted, not hidden, and not
+  before the sender's own cleared mark.
+- A public file without an uploader may be attached when the CDN says that it is shared
+  (`shared` in `cdn.ownership`, stapel-cdn 0.37). Earlier versions do not say so, and
+  the file is refused.
+- A read hands out the link of a private file when the author of the message uploaded it,
+  when its uploader posted it in the same conversation, or when it is on a system line.
+  This holds for stored messages too. A quote of a private file loses its link when the
+  uploader's own message is deleted.
+- Reading a page with attachments asks `cdn.ownership` once more than before, and further
+  times only for private files whose uploader is not the author. The answers are kept for
+  `ATTACHMENT_URL_CACHE_S`.
+- `attachments.ownership_unverified_total()` counts the sends that were refused because
+  the CDN did not answer.
+
+### Known limits
+
+- With `ATTACHMENT_METADATA = "client"` nothing is asked, as before.
+- Attachment types that a host registers with `"media": False` are not CDN files and are
+  not asked about.
+- A private file that a service uploaded without an uploader has a link on a system line
+  only.
+
 ## [0.21.1] - 2026-12-25
 
 Inbox search and the last line of a conversation. No migration.

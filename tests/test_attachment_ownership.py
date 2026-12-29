@@ -1,9 +1,8 @@
-"""A sender may attach only private objects they own — asked of the CDN.
+"""A sender may attach only files that are theirs to share, asked of the CDN.
 
-Every read resolves an attachment's URLs for the thread's readers, so
+Every read resolves an attachment's URLs for the conversation's readers, so
 attaching a ref shares its bytes. ``cdn.ownership`` (stapel-cdn 0.31.0+)
-answers whether the sender holds each private ref; a CDN without it leaves
-sends working, counted and logged as unverified (``stapel_chat.W006``).
+answers whose a ref is; without a complete answer nothing is sent.
 """
 from __future__ import annotations
 
@@ -15,7 +14,7 @@ from rest_framework.test import APIClient
 from stapel_core.comm import function, function_registry
 
 from stapel_chat import attachments, services
-from stapel_chat.consumers import ERROR_ATTACHMENT_NOT_OWNED, _do_send
+from stapel_chat.consumers import ERROR_ATTACHMENT_NOT_OWNED, ERROR_UNAVAILABLE, _do_send
 from stapel_chat.models import Message
 
 pytestmark = pytest.mark.django_db
@@ -29,12 +28,15 @@ NOT_OWNED = "error.403.chat_attachment_not_owned"
 
 
 class FakeOwnership:
-    """``cdn.ownership`` over a fixed table ``{ref: (owner_id, visibility)}``."""
+    """``cdn.ownership`` over a table ``{ref: (owner ids, visibility)}``: one
+    id or several, the oldest upload first. ``shared`` lists the refs a CDN that
+    knows the word calls everybody's; ``None`` is a CDN that does not."""
 
-    def __init__(self, table, fail=False, drop=()):
+    def __init__(self, table, fail=False, drop=(), shared=None):
         self.table = table
         self.fail = fail
         self.drop = set(drop)
+        self.shared = shared
         self.calls: list[dict] = []
 
     def install(self):
@@ -54,9 +56,17 @@ class FakeOwnership:
                     items.append({"ref": ref, "exists": False, "owner_id": None,
                                   "owned": False, "visibility": None})
                     continue
-                owner, visibility = self.table[ref]
-                items.append({"ref": ref, "exists": True, "owner_id": owner,
-                              "owned": principal == owner, "visibility": visibility})
+                owners, visibility = self.table[ref]
+                owners = [owners] if isinstance(owners, (str, type(None))) else owners
+                item = {
+                    "ref": ref, "exists": True,
+                    "owner_id": principal if principal in owners else owners[0],
+                    "owned": None if principal is None else principal in owners,
+                    "visibility": visibility,
+                }
+                if self.shared is not None:
+                    item["shared"] = ref in self.shared
+                items.append(item)
             return {"items": items}
 
         return self
@@ -106,7 +116,7 @@ def _refused_at(response, index):
 class TestRefusal:
     def test_my_own_private_file_sends(self, cdn, ownership, user, thread):
         assert _post(user, thread, MINE).status_code == 201
-        assert ownership.calls == [{"refs": [MINE], "owner_id": str(user.pk)}]
+        assert ownership.calls[0] == {"refs": [MINE], "owner_id": str(user.pk)}
 
     def test_someone_elses_private_file_is_refused_by_index(self, cdn, ownership, user, thread):
         _refused_at(_post(user, thread, MINE, THEIRS), 1)
@@ -117,13 +127,48 @@ class TestRefusal:
     ):
         _refused_at(_post(user, thread, GHOST), 0)
 
-    def test_a_public_object_is_shareable_by_anyone(self, cdn, ownership, user, thread):
+    def test_a_public_file_belongs_to_its_uploader_too(self, cdn, ownership, user, thread):
+        _refused_at(_post(user, thread, PHOTO), 0)
+
+    def test_a_foreign_file_and_an_unknown_one_answer_alike(
+        self, cdn, ownership, user, thread
+    ):
+        answers = [_post(user, thread, ref) for ref in (THEIRS, PHOTO, GHOST)]
+        assert {r.status_code for r in answers} == {403}
+        assert len({r.content for r in answers}) == 1
+
+    def test_the_same_bytes_uploaded_by_both_are_each_ones_own(
+        self, cdn, user, other_user, thread
+    ):
+        FakeOwnership({MINE: ([str(other_user.pk), str(user.pk)], "private")}).install()
+        r = _post(user, thread, MINE)
+        assert r.status_code == 201
+        assert r.json()["attachments"][0]["variants"][0]["url"]
+
+    def test_a_file_the_cdn_provides_for_everybody(self, cdn, user, thread):
+        FakeOwnership({PHOTO: (None, "public")}, shared={PHOTO}).install()
         assert _post(user, thread, PHOTO).status_code == 201
 
-    def test_one_call_per_message(self, cdn, ownership, user, thread):
-        _post(user, thread, MINE, PHOTO, MINE)
-        assert len(ownership.calls) == 1
-        assert ownership.calls[0]["refs"] == [MINE, PHOTO]
+    @pytest.mark.parametrize("shared", [None, ()], ids=["not_said", "said_no"])
+    def test_an_ownerless_file_the_cdn_does_not_call_shared(
+        self, cdn, user, thread, shared
+    ):
+        FakeOwnership({PHOTO: (None, "public")}, shared=shared).install()
+        _refused_at(_post(user, thread, PHOTO), 0)
+
+    def test_one_question_per_send(self, cdn, ownership, user, thread):
+        services.post_message(
+            conversation=thread, sender=user, body="",
+            attachments=[{"key": MINE, "type": "file"}, {"key": MINE, "type": "file"}],
+        )
+        assert ownership.calls == [{"refs": [MINE], "owner_id": str(user.pk)}]
+
+    def test_more_refs_than_one_call_takes(self, cdn, user, thread, settings):
+        settings.STAPEL_CHAT = {"MAX_ATTACHMENTS": 150, "ATTACHMENT_URL_CACHE_S": 0}
+        refs = [f"file/{i:064x}" for i in range(150)]
+        ownership = FakeOwnership({r: (str(user.pk), "private") for r in refs}).install()
+        assert _post(user, thread, *refs).status_code == 201
+        assert [len(c["refs"]) for c in ownership.calls[:2]] == [100, 50]
 
     def test_the_socket_refuses_with_its_own_code(self, cdn, ownership, user, thread):
         err = _do_send(
@@ -157,6 +202,70 @@ class TestAlreadyInTheThread:
         services.delete_message(message=msg, actor=other_user)
         _refused_at(_post(user, thread, THEIRS), 0)
 
+    def test_a_quote_of_a_photo(self, cdn, ownership, user, other_user, thread):
+        assert _post(other_user, thread, PHOTO).status_code == 201
+        assert _post(user, thread, PHOTO).status_code == 201
+
+    def test_a_quote_carries_a_working_link(self, cdn, ownership, user, other_user, thread):
+        _post(other_user, thread, THEIRS)
+        sent = _post(user, thread, THEIRS).json()
+        assert sent["attachments"][0]["variants"][0]["url"]
+        r = _client(other_user).get(sent["attachments"][0]["href"])
+        assert r.status_code == 302
+
+    def test_a_retry_with_the_same_key_is_the_same_message(
+        self, cdn, ownership, user, thread
+    ):
+        body = {"attachments": [{"key": MINE, "type": "file"}], "client_msg_id": "k1"}
+        url = f"/chat/api/v1/conversations/{thread.id}/messages"
+        first = _client(user).post(url, body, format="json")
+        ownership.fail = True
+        again = _client(user).post(url, body, format="json")
+        assert (first.status_code, again.status_code) == (201, 201)
+        assert first.json()["id"] == again.json()["id"]
+
+    def test_editing_the_text_asks_nothing(self, cdn, ownership, user, thread):
+        sent = _post(user, thread, MINE).json()
+        ownership.fail = True
+        r = _client(user).patch(
+            f"/chat/api/v1/conversations/{thread.id}/messages/{sent['id']}",
+            {"body": "read this"}, format="json",
+        )
+        assert r.status_code == 200
+        assert [a["key"] for a in r.json()["attachments"]] == [MINE]
+
+    def test_a_hidden_message_shares_nothing(self, cdn, ownership, user, other_user, thread):
+        _post(other_user, thread, THEIRS)
+        services.hide_message(
+            message=Message.objects.get(conversation=thread), actor=other_user
+        )
+        _refused_at(_post(user, thread, THEIRS), 0)
+
+    def test_a_message_the_sender_cleared_shares_nothing(
+        self, cdn, ownership, user, other_user, thread
+    ):
+        _post(other_user, thread, THEIRS)
+        services.clear_conversation(conversation=thread, user=user)
+        _refused_at(_post(user, thread, THEIRS), 0)
+
+    def test_only_its_uploader_shares_it(self, cdn, user, other_user, operator_user, thread):
+        """Present on a message is not enough: that message's author has to be
+        the uploader."""
+        FakeOwnership({THEIRS: (str(operator_user.pk), "private")}).install()
+        Message.objects.create(
+            conversation=thread, sender=other_user, seq=90, rev_seq=90,
+            attachments=[{"key": THEIRS, "type": "file"}],
+        )
+        _refused_at(_post(user, thread, THEIRS), 0)
+
+    def test_a_file_on_a_server_line_may_be_quoted(self, cdn, user, thread):
+        FakeOwnership({THEIRS: (None, "private")}).install()
+        services.post_message(
+            conversation=thread, sender=None, kind="system", body="report.ready",
+            attachments=[{"key": THEIRS, "type": "file"}],
+        )
+        assert _post(user, thread, THEIRS).status_code == 201
+
     def test_another_thread_shares_nothing(self, cdn, ownership, user, other_user, thread):
         elsewhere = services.create_group(owner=other_user, participant_ids=[])
         services.post_message(
@@ -164,6 +273,39 @@ class TestAlreadyInTheThread:
             attachments=[{"key": THEIRS, "type": "file"}],
         )
         _refused_at(_post(user, thread, THEIRS), 0)
+
+
+class TestReadByVisibility:
+    """A stored file that is neither its author's nor shared here."""
+
+    @pytest.mark.parametrize("visibility, served", [
+        ("public", True), ("protected", True), ("private", False), ("sealed", False),
+    ])
+    def test_what_is_not_private_is_described_without_consent(
+        self, user, other_user, operator_user, thread, settings, visibility, served
+    ):
+        settings.STAPEL_CHAT = {"ATTACHMENT_URL_CACHE_S": 0}
+        FakeOwnership({THEIRS: (str(operator_user.pk), visibility)}).install()
+        asked = []
+        function_registry._providers.pop("cdn.describe_many", None)
+
+        def describe(payload):
+            asked.append(payload)
+            return {"items": {r: {"ref": r, "variants": [{"tier": 64, "url": "/m/x"}]}
+                              for r in payload["refs"]}, "missing": []}
+
+        function_registry.register("cdn.describe_many", describe)
+        Message.objects.create(
+            conversation=thread, sender=other_user, seq=90, rev_seq=90,
+            attachments=[{"key": THEIRS, "type": "file"}],
+        )
+        try:
+            r = _client(user).get(f"/chat/api/v1/conversations/{thread.id}/messages")
+        finally:
+            function_registry._providers.pop("cdn.describe_many", None)
+        [attachment] = r.json()["items"][0]["attachments"]
+        assert bool(attachment["variants"]) is served
+        assert asked == ([{"refs": [THEIRS], "consumer": "stapel-chat"}] if served else [])
 
 
 class TestSupport:
@@ -185,27 +327,73 @@ class TestSupport:
         _refused_at(_post(operator_user, conv, THEIRS), 0)
 
 
-class TestUnverified:
-    """A CDN that cannot answer: sends keep working, and say so."""
+class TestNoAnswer:
+    """Without a complete answer nothing is sent."""
 
-    def _sends_and_counts(self, user, thread, caplog, ref=THEIRS):
+    def _refused(self, user, thread, *refs):
         before = attachments.ownership_unverified_total()
-        with caplog.at_level(logging.WARNING, logger="stapel_chat.attachments"):
-            assert _post(user, thread, ref).status_code == 201
+        r = _post(user, thread, *refs)
+        assert r.status_code == 503, r.content
+        assert r.json()["localizable_error"] == "error.503.chat_attachment_unavailable"
+        assert not Message.objects.filter(conversation=thread, sender=user).exists()
         assert attachments.ownership_unverified_total() == before + 1
-        assert "ownership NOT verified" in caplog.text
 
-    def test_no_function_as_on_cdn_0_30(self, cdn, user, thread, caplog):
-        assert "cdn.ownership" not in function_registry.names()
-        self._sends_and_counts(user, thread, caplog)
+    def test_no_such_function(self, cdn, user, thread):
+        function_registry._providers.pop("cdn.ownership")
+        self._refused(user, thread, MINE)
 
     def test_a_failing_function(self, cdn, user, thread, caplog):
         FakeOwnership({}, fail=True).install()
-        self._sends_and_counts(user, thread, caplog)
+        with caplog.at_level(logging.WARNING, logger="stapel_chat"):
+            self._refused(user, thread, MINE)
+        assert MINE not in caplog.text
 
-    def test_an_answer_that_skips_a_ref(self, cdn, user, other_user, thread, caplog):
-        FakeOwnership({THEIRS: (str(other_user.pk), "private")}, drop={THEIRS}).install()
-        self._sends_and_counts(user, thread, caplog)
+    def test_an_answer_that_skips_a_ref(self, cdn, user, thread):
+        table = {MINE: (str(user.pk), "private"), PHOTO: (str(user.pk), "public")}
+        FakeOwnership(table, drop={PHOTO}).install()
+        self._refused(user, thread, MINE, PHOTO)
+
+    @pytest.mark.parametrize("answer", [
+        None, {}, {"items": None}, {"items": [{"ref": MINE}]},
+        {"items": [{"ref": MINE, "exists": True, "owned": True}]},
+        {"items": [{"ref": MINE, "exists": True, "owned": None, "owner_id": None,
+                    "visibility": "public"}]},
+    ])
+    def test_an_answer_that_says_too_little(self, cdn, user, thread, answer):
+        function_registry._providers.pop("cdn.ownership")
+        function_registry.register("cdn.ownership", lambda payload: answer)
+        self._refused(user, thread, MINE)
+
+    def test_no_answer_about_the_quoted_message(self, cdn, user, other_user, thread):
+        table = {THEIRS: (str(other_user.pk), "private")}
+        fake = FakeOwnership(table).install()
+        _post(other_user, thread, THEIRS)
+        answered = function_registry._providers.pop("cdn.ownership")
+
+        def only_the_sender(payload):
+            if payload.get("owner_id") != str(user.pk):
+                raise ConnectionError("cdn down")
+            return answered(payload)
+
+        function_registry.register("cdn.ownership", only_the_sender)
+        self._refused(user, thread, THEIRS)
+        assert fake.calls
+
+    def test_the_socket_says_try_again(self, cdn, user, thread):
+        FakeOwnership({}, fail=True).install()
+        err = _do_send(
+            thread.id, user.pk,
+            {"body": "", "attachments": [{"key": MINE, "type": "file"}]},
+        )
+        assert err["code"] == ERROR_UNAVAILABLE
+
+    def test_a_message_without_media_is_sent(self, cdn, user, thread):
+        FakeOwnership({}, fail=True).install()
+        r = _client(user).post(
+            f"/chat/api/v1/conversations/{thread.id}/messages", {"body": "hi"},
+            format="json",
+        )
+        assert r.status_code == 201
 
 
 class TestBootCheck:
@@ -213,12 +401,13 @@ class TestBootCheck:
         return {m.id for m in run_checks()}
 
     def test_w006_when_the_function_is_absent(self):
-        assert "cdn.ownership" not in function_registry.names()
+        function_registry._providers.pop("cdn.ownership")
         assert "stapel_chat.W006" in self._ids()
 
     def test_silent_once_the_function_is_there(self, ownership):
         assert "stapel_chat.W006" not in self._ids()
 
     def test_silent_in_client_mode(self, settings):
+        function_registry._providers.pop("cdn.ownership")
         settings.STAPEL_CHAT = {"ATTACHMENT_METADATA": "client"}
         assert "stapel_chat.W006" not in self._ids()

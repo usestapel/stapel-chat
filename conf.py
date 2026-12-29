@@ -128,7 +128,8 @@ DEFAULTS = {
     "ACTIVITY_STATES": {},
     # Where an attachment's render metadata comes from: "cdn" asks
     # `cdn.describe` by comm and merges its answer over the client's (the
-    # default — the CDN owns aspect/thumbnail/waveform); "client" trusts the
+    # default — the CDN owns aspect/thumbnail/waveform) and asks
+    # `cdn.ownership` whose the files are; "client" trusts the
     # sender and makes no call.
     "ATTACHMENT_METADATA": "cdn",
     # Most attachments one message may carry.

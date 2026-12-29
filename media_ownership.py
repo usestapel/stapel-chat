@@ -1,0 +1,399 @@
+"""Whose file an attachment names, asked of stapel-cdn over comm.
+
+Two questions, one source (``cdn.ownership``, stapel-cdn 0.31.0+):
+
+* on a send, may this sender attach this ref (:func:`refused_ref`): their own
+  upload, a public file the CDN provides for everybody, or a file whose owner
+  shared it in this conversation;
+* on a read, may a link to this ref be asked for on behalf of the message's
+  readers (:func:`read_verdicts`). The caller has checked the reader first.
+
+No answer is never a yes: a send raises :class:`OwnershipUnavailable`, a read
+gets :data:`UNKNOWN` for that ref.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import Iterable, Optional
+
+logger = logging.getLogger(__name__)
+
+#: Refs per ``cdn.ownership`` call (the CDN's limit; cross-module is comm by
+#: string name, so it is mirrored and not imported).
+OWNERSHIP_BATCH_LIMIT = 100
+
+#: Refs per lookup among a conversation's messages.
+_SCAN_LIMIT = 50
+
+#: Objects whose describe carries no signed link. Anything else, a visibility
+#: this version does not know included, is private here.
+_OPEN_VISIBILITIES = frozenset({"public", "protected"})
+
+# What a read may do with one ref of one message.
+#: Its author, or whoever shared it in the conversation, uploaded it.
+GRANTED = "granted"
+#: Not a private file: described without consent.
+OPEN = "open"
+#: A private file nobody in the conversation is known to have shared.
+WITHHELD = "withheld"
+#: The CDN has no such file.
+MISSING = "missing"
+#: The CDN gave no answer.
+UNKNOWN = "unknown"
+
+#: Verdicts worth keeping for ``ATTACHMENT_URL_CACHE_S``.
+_CACHED = frozenset({GRANTED, OPEN, WITHHELD})
+_CACHE_PREFIX = "stapel_chat:attachment-verdict:"
+
+_NO_ANSWER = {"total": 0}
+
+
+class OwnershipUnavailable(Exception):
+    """``cdn.ownership`` gave no answer, or not a complete one."""
+
+
+@dataclass(frozen=True)
+class Holding:
+    """The CDN's answer about one ref."""
+
+    exists: bool
+    owner_id: Optional[str]
+    owned: bool
+    shared: bool
+    visibility: Optional[str]
+
+
+def no_answer_total() -> int:
+    """Sends refused because the CDN did not answer, since process start."""
+    return _NO_ANSWER["total"]
+
+
+def _holding(item, *, named: bool) -> Optional[Holding]:
+    """``item`` as a :class:`Holding`; ``None`` when it does not say enough."""
+    if not isinstance(item, dict) or not isinstance(item.get("exists"), bool):
+        return None
+    if item["exists"]:
+        if not isinstance(item.get("visibility"), str) or "owner_id" not in item:
+            return None
+        if named and not isinstance(item.get("owned"), bool):
+            return None
+    owner = item.get("owner_id")
+    return Holding(
+        exists=item["exists"],
+        owner_id=None if owner is None else str(owner),
+        owned=item.get("owned") is True,
+        shared=item.get("shared") is True,
+        visibility=item.get("visibility"),
+    )
+
+
+def ask(refs: Iterable[str], owner_id=None) -> dict[str, Holding]:
+    """``{ref: Holding}``. A ref without a usable answer is left out."""
+    refs = list(dict.fromkeys(refs))
+    out: dict[str, Holding] = {}
+    if not refs:
+        return out
+    from stapel_core.comm import call
+
+    owner = None if owner_id is None else str(owner_id)
+    for start in range(0, len(refs), OWNERSHIP_BATCH_LIMIT):
+        page = refs[start:start + OWNERSHIP_BATCH_LIMIT]
+        try:
+            answer = call("cdn.ownership", {"refs": page, "owner_id": owner})
+            items = {
+                item.get("ref"): item for item in answer["items"] if isinstance(item, dict)
+            }
+        except Exception as exc:  # noqa: BLE001 - whatever failed, there is no answer
+            logger.warning(
+                "chat: cdn.ownership did not answer for %d ref(s) (%s)",
+                len(page), type(exc).__name__,
+            )
+            continue
+        for ref in page:
+            holding = _holding(items.get(ref), named=owner is not None)
+            if holding is not None:
+                out[ref] = holding
+    return out
+
+
+def _ask_all(refs: Iterable[str], owner_id) -> dict[str, Holding]:
+    refs = set(refs)
+    answers = ask(refs, owner_id)
+    if refs - answers.keys():
+        raise OwnershipUnavailable(f"no answer for {len(refs - answers.keys())} ref(s)")
+    return answers
+
+
+# ── who shared a ref in a conversation ───────────────────────────────────
+
+
+def is_server_line(sender_id, kind) -> bool:
+    """A line the server wrote on nobody's behalf. No request can make one, so
+    what it carries is the host's own decision."""
+    from .models import MessageKind
+
+    return sender_id is None and kind == MessageKind.SYSTEM
+
+
+def _sharers(rows, refs: Iterable[str]) -> dict[str, tuple[set, bool]]:
+    """``{ref: (sender ids, whether a server line carries it)}`` over the
+    messages in ``rows``. The database narrows by text; the list decides."""
+    from django.db.models import Q, TextField
+    from django.db.models.functions import Cast
+
+    refs = list(dict.fromkeys(refs))
+    found: dict[str, tuple[set, bool]] = {ref: (set(), False) for ref in refs}
+    for start in range(0, len(refs), _SCAN_LIMIT):
+        page = set(refs[start:start + _SCAN_LIMIT])
+        named = Q()
+        for ref in page:
+            named |= Q(attachments_text__contains=ref)
+        carrying = (
+            rows.annotate(attachments_text=Cast("attachments", TextField()))
+            .filter(named)
+            .order_by()
+            .values_list("sender_id", "kind", "attachments")
+        )
+        for sender_id, kind, items in carrying.iterator(chunk_size=500):
+            keys = {i.get("key") if isinstance(i, dict) else i for i in items or []
+                    if isinstance(i, (dict, str))}
+            for ref in page & keys:
+                senders, server = found[ref]
+                if sender_id is not None:
+                    senders.add(str(sender_id))
+                found[ref] = (senders, server or is_server_line(sender_id, kind))
+    return found
+
+
+# ── the send ─────────────────────────────────────────────────────────────
+
+
+def _readable_rows(conversation, sender):
+    """The live messages of ``conversation`` that ``sender`` can read now."""
+    from . import services
+    from .models import ConversationParticipant, Message
+
+    participant = ConversationParticipant.objects.filter(
+        conversation_id=conversation.pk, user_id=sender.pk
+    ).first()
+    if participant is None and not services.is_room(conversation):
+        return Message.objects.none()
+    return services.visible_messages(
+        Message.objects.filter(
+            conversation_id=conversation.pk,
+            deleted_at__isnull=True, hidden_at__isnull=True,
+        ),
+        **services.history_bounds(participant, conversation),
+    )
+
+
+def refused_ref(refs: Iterable[str], *, sender, conversation=None) -> Optional[str]:
+    """The first of ``refs`` that ``sender`` may not attach, or ``None``.
+
+    Raises :class:`OwnershipUnavailable` when any of them has no answer.
+    """
+    refs = list(dict.fromkeys(refs))
+    try:
+        answers = _ask_all(refs, sender.pk)
+        foreign = [
+            ref for ref, held in answers.items()
+            if not (held.exists and (held.owned or held.shared))
+        ]
+        # Already here, from whoever uploaded it: a quote.
+        here = [ref for ref in foreign if answers[ref].exists]
+        if here and conversation is not None:
+            sharers = _sharers(_readable_rows(conversation, sender), here)
+            quoted = {ref for ref, (_, server) in sharers.items() if server}
+            for owner, named in _by_sender(sharers, skip=quoted).items():
+                held = _ask_all(named, owner)
+                quoted |= {ref for ref in named if held[ref].owned}
+            foreign = [ref for ref in foreign if ref not in quoted]
+    except OwnershipUnavailable:
+        _NO_ANSWER["total"] += 1
+        raise
+    refused = set(foreign)
+    return next((ref for ref in refs if ref in refused), None)
+
+
+def _by_sender(sharers, *, skip) -> dict[str, set]:
+    out: dict[str, set] = defaultdict(set)
+    for ref, (senders, _server) in sharers.items():
+        if ref not in skip:
+            for sender_id in senders:
+                out[sender_id].add(ref)
+    return out
+
+
+# ── the read ─────────────────────────────────────────────────────────────
+
+
+def read_verdicts(messages, refs_of) -> dict[tuple[str, str], str]:
+    """``{(message id, ref): verdict}`` for a page of messages.
+
+    ``refs_of`` maps ``str(message.pk)`` to the refs it carries. Costs one
+    ``cdn.ownership`` call for a page whose authors attached their own uploads;
+    the others are looked for only for private refs that leaves open. Verdicts
+    are kept as long as the links are (``ATTACHMENT_URL_CACHE_S``).
+    """
+    out: dict[tuple[str, str], str] = {}
+    open_keys: dict[tuple[str, str], object] = {}
+    for message in messages:
+        for ref in dict.fromkeys(refs_of.get(str(message.pk)) or ()):
+            key = (str(message.pk), ref)
+            if is_server_line(message.sender_id, message.kind):
+                out[key] = GRANTED
+            else:
+                open_keys[key] = message
+    kept = _cached(open_keys)
+    out.update(kept)
+    open_keys = {k: m for k, m in open_keys.items() if k not in kept}
+    if not open_keys:
+        return out
+
+    answers = ask(ref for _, ref in open_keys)
+    unproven: dict[tuple[str, str], object] = {}
+    fresh: dict[tuple[str, str], str] = {}
+    for key, message in open_keys.items():
+        held = answers.get(key[1])
+        if held is None:
+            fresh[key] = UNKNOWN
+        elif not held.exists:
+            fresh[key] = MISSING
+        elif message.sender_id is not None and held.owner_id == str(message.sender_id):
+            fresh[key] = GRANTED
+        elif held.visibility in _OPEN_VISIBILITIES:
+            fresh[key] = OPEN
+        else:
+            unproven[key] = message
+
+    # Several people may have uploaded the same bytes and the answer names one
+    # of them, so the author is asked about by name.
+    by_author: dict[str, set] = defaultdict(set)
+    for (_, ref), message in unproven.items():
+        if message.sender_id is not None:
+            by_author[str(message.sender_id)].add(ref)
+    own = {author: ask(refs, author) for author, refs in by_author.items()}
+    for key, message in list(unproven.items()):
+        if message.sender_id is None:
+            continue
+        held = own[str(message.sender_id)].get(key[1])
+        if held is None or held.owned:
+            fresh[key] = UNKNOWN if held is None else GRANTED
+            del unproven[key]
+
+    if unproven:
+        fresh.update(_shared_verdicts(unproven))
+    _keep(fresh, open_keys)
+    out.update(fresh)
+    return out
+
+
+def _shared_verdicts(unproven) -> dict[tuple[str, str], str]:
+    """Whether the uploader shared each ref in the message's conversation.
+
+    A message a moderator moved counts in the room it came from and in the one
+    it is in now, for itself and for the messages that quote it.
+    """
+    from django.db.models import Q
+
+    from .models import Message
+
+    origin = dict(
+        Message.objects.filter(
+            pk__in={m.moved_from_id for m in unproven.values() if m.moved_from_id}
+        ).values_list("pk", "conversation_id")
+    )
+    refs_in: dict[object, set] = defaultdict(set)
+    places: dict[tuple[str, str], set] = {}
+    for key, message in unproven.items():
+        places[key] = {message.conversation_id} | (
+            {origin[message.moved_from_id]} if message.moved_from_id in origin else set()
+        )
+        for place in places[key]:
+            refs_in[place].add(key[1])
+
+    shared: set[tuple[object, str]] = set()
+    unanswered: set[tuple[object, str]] = set()
+    asked: dict[str, dict[str, Holding]] = {}
+    for place, refs in refs_in.items():
+        sharers = _sharers(
+            Message.objects.filter(
+                Q(conversation_id=place) | Q(moved_from__conversation_id=place),
+                deleted_at__isnull=True,
+            ),
+            refs,
+        )
+        shared |= {(place, ref) for ref, (_, server) in sharers.items() if server}
+        for owner, named in _by_sender(sharers, skip=()).items():
+            known = asked.setdefault(owner, {})
+            known.update(ask(named - known.keys(), owner))
+            for ref in named:
+                if ref not in known:
+                    unanswered.add((place, ref))
+                elif known[ref].owned:
+                    shared.add((place, ref))
+    out = {}
+    for key, where in places.items():
+        spots = {(place, key[1]) for place in where}
+        if spots & shared:
+            out[key] = GRANTED
+        else:
+            out[key] = UNKNOWN if spots & unanswered else WITHHELD
+    return out
+
+
+def _cache_key(message, ref: str) -> str:
+    said = f"{message.conversation_id}|{message.sender_id}|{message.moved_from_id}|{ref}"
+    return _CACHE_PREFIX + hashlib.sha256(said.encode("utf-8", "replace")).hexdigest()
+
+
+def _cached(keys) -> dict[tuple[str, str], str]:
+    from django.core.cache import cache
+
+    from .attachments import _cache_seconds
+
+    if not keys or not _cache_seconds():
+        return {}
+    names = {key: _cache_key(message, key[1]) for key, message in keys.items()}
+    try:
+        hits = cache.get_many(list(set(names.values())))
+    except Exception:  # noqa: BLE001 - no cache, no hits
+        return {}
+    return {key: hits[n] for key, n in names.items() if hits.get(n) in _CACHED}
+
+
+def _keep(verdicts, keys) -> None:
+    from django.core.cache import cache
+
+    from .attachments import _cache_seconds
+
+    ttl = _cache_seconds()
+    kept = {
+        _cache_key(keys[key], key[1]): verdict
+        for key, verdict in verdicts.items() if verdict in _CACHED
+    }
+    if not ttl or not kept:
+        return
+    try:
+        cache.set_many(kept, ttl)
+    except Exception:  # noqa: BLE001 - the next read asks again
+        logger.debug("chat: attachment verdict cache unavailable", exc_info=True)
+
+
+__all__ = [
+    "GRANTED",
+    "Holding",
+    "MISSING",
+    "OPEN",
+    "OWNERSHIP_BATCH_LIMIT",
+    "OwnershipUnavailable",
+    "UNKNOWN",
+    "WITHHELD",
+    "ask",
+    "no_answer_total",
+    "read_verdicts",
+    "refused_ref",
+]

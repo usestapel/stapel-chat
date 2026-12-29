@@ -353,7 +353,7 @@ own is the only design that survives a tab closed mid-word.
 
 ### 6. The CDN contract — consumed, never reimplemented
 
-stapel-cdn **0.16.0** owns every number on an attachment. Chat calls
+stapel-cdn owns every number on an attachment. Chat calls
 **`cdn.describe_many`** (`stapel_core.comm.call`, never an import) once per
 message and merges the answer over what the client sent. Nothing here
 re-derives a preview, an aspect or a duration — that is the CDN's job, and a
@@ -390,8 +390,8 @@ that limit (`attachments.DESCRIBE_BATCH_LIMIT`, mirrored rather than imported:
 cross-module is comm by string name).
 
 **Degradation is data, at three levels.** An unreachable CDN or unwired comm
-transport leaves the client's fields in place and logs — a message must never
-fail to send because a metadata provider blinked. A ref the CDN *can* answer
+transport leaves the client's fields in place and logs — a missing *description*
+never fails a send (a missing answer about ownership does, below). A ref the CDN *can* answer
 about but does not know comes back in its `missing` list and becomes
 `meta_status: "missing"`, `meta_reason: "unknown_ref"` on that one attachment,
 so a message with one dead attachment still renders the other nine. And an
@@ -457,44 +457,60 @@ link it can promise works later. `chat.message_for_user` answers with the
 reference form plus `href`: its caller may use the answer after an unknown
 delay, so it holds no signed URL.
 
-**Who gets a resolved URL is decided here.** stapel-cdn's describe signs a
-link for whoever calls it with a ref, so every path that resolves one runs
-after this module's own access decision: the history page, the send/edit
-answer and the attachment link check the caller is a participant (an operator
-only once assigned to the support thread) and honour their cleared mark; the
-live frame goes to subscribers the socket authorized as participants, and a
-replay runs after that check; `chat.moderation_content` returns refs, never
-URLs, and leaves who may look to moderation's policy. The Actions carry no
-signed URL. `tests/test_attachment_authorization.py` walks every mounted route
-with every method as a stranger and asserts no describe is reached.
-stapel-cdn's own `POST /describe/` hands a private object's URLs only to its
-owner or a service from stapel-cdn 0.31.0 (`PRIVATE_URL_AUDIENCE`), so a
-reader cannot step around this decision by asking the CDN directly; against
-0.30.0 it still signs for any signed-in caller holding a ref.
+**Who gets a resolved URL is decided here, in two steps.** *The reader*: every
+path that resolves a URL runs after this module's own access decision. The
+history page, the single message, the send/edit answer, the moderator's answers
+and the attachment link check the caller is a participant (an operator only once
+assigned to the support thread) and honour their cleared mark. *The live frame*
+is one payload for many people: the conversation stream carries only sockets
+that passed the same check when they subscribed and pass it again on the
+realtime re-authorization interval; whoever leaves, is removed or is cut off is
+disconnected, and people outside are disconnected before the frame goes out. The
+inbox frame goes to the streams of the people who can read the conversation at
+that moment (`services.readable_recipients`). A replay runs after the
+subscription check. *The file*: a private object gets its URL only when it was
+shared here (next paragraph). For those refs, and only for them, chat passes
+`allow_private_urls: true` to `cdn.describe_many`; stapel-cdn needs it from 0.37
+and earlier versions ignore it. `chat.moderation_content` returns refs, never
+URLs; the Actions, `chat.message_for_user`, the quote and the inbox line carry
+no signed URL. `tests/test_attachment_paths.py` walks these paths as a
+participant, a stranger, a removed participant and a guest;
+`tests/test_attachment_authorization.py` walks every mounted route as a stranger
+and asserts no describe is reached.
 
-**Who may attach what — the write side (stapel-cdn ≥ 0.31.0).** Attaching a
-ref shares its bytes with every reader, so a send asks **`cdn.ownership`**
-once for all of its media refs (`attachments.verify_ownership`, before the
-describe and before anything is stored):
+**Which files a message may carry (`media_ownership.py`, stapel-cdn ≥ 0.31.0).**
+Attaching a ref shares its bytes with every reader, so a send asks
+**`cdn.ownership`** for all of its media refs (`attachments.verify_ownership`,
+before the describe and before anything is stored):
 
 | The ref is | The send |
 |---|---|
-| `public` (images, video — on the public media route anyway) | allowed |
-| `private` / `protected`, and the sender holds a row for it | allowed |
-| `private` / `protected`, not the sender's, but already on a live (not deleted) message of **this** thread | allowed — a quote; how a support operator forwards the customer's file within the thread (operators are participants only once assigned, which the send already requires) |
-| `private` / `protected`, not the sender's and not in this thread | refused: `403 error.403.chat_attachment_not_owned`, `params: {"index": n}`; socket `attachment_not_owned` |
-| unknown to the CDN | refused the same way — the answer never says whether somebody else's object exists |
+| the sender's own upload, of any kind | allowed |
+| a public file the CDN calls `shared` (no uploader; stapel-cdn 0.37 says so, earlier versions do not) | allowed |
+| on a message of **this** conversation whose author uploaded it (or on a system line), and the sender can read that message: not deleted, not hidden, not before their cleared mark | allowed: a quote; how a support operator forwards the customer's file within the thread |
+| anything else, unknown to the CDN included | refused: `403 error.403.chat_attachment_not_owned`, `params: {"index": n}`; socket `attachment_not_owned` |
+| not answered about, or not completely | refused: `503 error.503.chat_attachment_unavailable`; socket `unavailable`; nothing is stored, the send can be repeated |
 
-System lines (`sender=None`) are not checked; edits cannot change
-attachments; `ATTACHMENT_METADATA = "client"` asks nothing (that mode trusts
-the sender by definition). **Against a CDN without `cdn.ownership`** (0.30.0),
-or one that fails or skips a ref, the send proceeds exactly as before, logs a
-WARNING (`attachment ownership NOT verified`) and is counted
-(`attachments.ownership_unverified_total()`); `stapel_chat.W006` (security)
-says at boot that the check is inactive wherever the transport can prove the
-Function unreachable (`inprocess`, `http` — over a bus only the runtime
-WARNING can tell). The gap closes when the deployment runs stapel-cdn ≥ 0.31.0
-and, over http, routes `cdn.ownership` like `cdn.describe_many`.
+System lines (`sender=None, kind="system"`) are the host's own and are not
+checked; a retry with the same `client_msg_id` returns the stored message
+without asking; an edit does not change attachments; `ATTACHMENT_METADATA =
+"client"` asks nothing (that mode trusts the sender by definition), and a type
+registered with `"media": False` is no CDN file.
+
+**A read asks the same about stored messages.** The link of a private file is
+handed out when the message's author uploaded it, when its uploader posted it in
+the same conversation, or when it is on a system line. A message that a
+moderator moved counts in both rooms. Otherwise the message is served with that
+attachment drawn from its stored facts: empty `variants`, `href: null`,
+`meta_reason: "not_authorized"`. No migration marks anything: the answer comes
+from the CDN at the time of the read (one `cdn.ownership` call per page, more only
+for private refs whose uploader is not the author) and is kept for
+`ATTACHMENT_URL_CACHE_S`. Public files need no consent and keep their URLs. A
+read without an answer shows the message with `meta_reason: "cdn_unavailable"`
+and no URLs. `stapel_chat.W006` (security) says at boot that `cdn.ownership` is
+unreachable wherever the transport can prove it (`inprocess`, `http`; over a bus
+only the runtime WARNING can tell). A host without stapel-cdn sets
+`ATTACHMENT_METADATA = "client"`.
 
 Rows written before 0.12.0 still hold the snapshot's URLs at rest. They read
 correctly without any migration (the read drops them); to leave no expired or
@@ -2019,8 +2035,8 @@ intake and reads it back through chat after a shortened
 `SIGNED_MEDIA_TTL_SECONDS`: the earlier link has expired, a fresh read plays,
 a stranger gets nothing — neither through chat nor through the CDN's own
 `POST /describe/` — and a stranger who attaches the uploader's voice note in a
-thread of their own is refused (against a CDN with `cdn.ownership`; against
-0.30.0 the send goes through and is counted unverified). Against a CDN that still hands out permanent URLs the
+thread of their own is refused. `tests/test_attachment_paths.py` does the same for
+every path and reader. Against a CDN that still hands out permanent URLs the
 same test asserts the permanent path.
 
 `tests/test_cdn_claims.py` proves the media claims against the real CDN

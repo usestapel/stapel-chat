@@ -102,19 +102,35 @@ def _fresh_attachment_snapshot_cache():
 
 
 @pytest.fixture(autouse=True)
-def _no_ownership_provider():
-    """Every test starts on the behaviour of a CDN without ``cdn.ownership``
-    (stapel-cdn up to 0.30.0), whichever stapel-cdn is installed, so the suite
-    means the same thing against both. Tests of the check install their own
-    provider (``tests/test_attachment_ownership.py``) or the real one
-    (``tests/test_cdn_seam.py``)."""
+def _everybody_owns_their_refs():
+    """Every test starts on a stand-in ``cdn.ownership`` for which each ref is
+    the upload of whoever is asked about, whichever stapel-cdn is installed: a
+    test that is not about ownership names refs freely. Tests of the rule
+    install a table (``tests/test_attachment_ownership.py``) or the real
+    Function (``tests/test_cdn_seam.py``, ``tests/test_attachment_paths.py``)."""
     from stapel_core.comm import function_registry
 
-    saved = function_registry._providers.pop("cdn.ownership", None)
+    name = "cdn.ownership"
+    saved = function_registry._providers.pop(name, None)
+
+    def _owned(payload):
+        owner = payload.get("owner_id")
+        return {"items": [
+            {
+                "ref": ref, "exists": True, "owner_id": owner,
+                "owned": None if owner is None else True,
+                "visibility": (
+                    "private" if ref.split("/")[0] in ("file", "audio") else "public"
+                ),
+            }
+            for ref in payload["refs"]
+        ]}
+
+    function_registry.register(name, _owned)
     yield
-    function_registry._providers.pop("cdn.ownership", None)
+    function_registry._providers.pop(name, None)
     if saved is not None:
-        function_registry._providers["cdn.ownership"] = saved
+        function_registry._providers[name] = saved
 
 
 @pytest.fixture(autouse=True)

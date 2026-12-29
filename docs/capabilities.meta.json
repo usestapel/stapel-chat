@@ -15,7 +15,7 @@
     {
       "module": "stapel-cdn",
       "optional": true,
-      "reason": "attachment render metadata — chat calls cdn.describe_many by comm to denormalize aspect, byte size, the micro-thumbnail, the video poster and the voice waveform once at send time, and shares one type vocabulary with its media-kind registry. Optional: without it a message still sends carrying whatever the client supplied."
+      "reason": "attachment render metadata — chat calls cdn.describe_many by comm to denormalize aspect, byte size, the micro-thumbnail, the video poster and the voice waveform once at send time, and shares one type vocabulary with its media-kind registry. cdn.ownership says whose a file is, on every send and read. Without a CDN set ATTACHMENT_METADATA to client."
     },
     {
       "module": "stapel-realtime",
@@ -468,7 +468,7 @@
     },
     "ATTACHMENT_METADATA": {
       "business_label": "Where attachment previews come from",
-      "summary": "\"cdn\" (the default) asks the CDN to describe a message's attachments in one call as it is sent, so thumbnails, aspect ratios, durations and waveforms are computed once by the service that owns the file. \"client\" trusts what the sender's app supplied and makes no call — faster, and only sound where the sender is trusted.",
+      "summary": "\"cdn\" (the default) asks the CDN to describe a message's attachments in one call as it is sent, so thumbnails, aspect ratios, durations and waveforms are computed once by the service that owns the file, and refuses files that are not the sender's to share. \"client\" trusts what the sender's app supplied and makes no call — faster, and only sound where the sender is trusted.",
       "behavior": "cdn: the describe answer is merged over the client's fields; an unreachable CDN leaves the client's values in place rather than failing the send. client: no call is made."
     },
     "MAX_ATTACHMENTS": {

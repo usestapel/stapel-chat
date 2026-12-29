@@ -176,8 +176,13 @@ class InvalidAttachment(Exception):
     """An attachment is malformed (no key, oversized preview, wrong shape)."""
 
 
+class AttachmentCheckUnavailable(Exception):
+    """The CDN did not say whose files these are. The same send may succeed
+    later; nothing was stored."""
+
+
 class AttachmentNotOwned(Exception):
-    """An attached private object does not belong to the sender.
+    """An attached file is not the sender's to share.
 
     ``index`` is the attachment's position in the message as sent. A ref
     that does not exist is refused the same way, so the answer never tells
@@ -431,7 +436,9 @@ def _unresolved(attachment: dict) -> dict:
     return out
 
 
-def describe_attachments(attachments: list[dict]) -> list[dict]:
+def describe_attachments(
+    attachments: list[dict], *, allow_private_urls: bool = False
+) -> list[dict]:
     """Merge the CDN's render snapshots over a whole list, in ONE comm call.
 
     ``cdn.describe_many`` resolves a page of refs with one query per model, so
@@ -445,6 +452,9 @@ def describe_attachments(attachments: list[dict]) -> list[dict]:
     the sender's own numbers. A ref the CDN *can* answer about but does not
     know is a different case, and it comes back as ``meta_status: "missing"``
     on that one attachment.
+
+    ``allow_private_urls`` says that the caller has decided about every ref
+    in the list; without it a private object may come back without URLs.
     """
     describable = [
         a for a in attachments
@@ -454,7 +464,9 @@ def describe_attachments(attachments: list[dict]) -> list[dict]:
         return attachments
 
     refs = list(dict.fromkeys(a["key"] for a in describable))
-    snapshots, missing, _unanswered = _fetch_snapshots(refs)
+    snapshots, missing, _unanswered = _fetch_snapshots(
+        refs, allow_private_urls=allow_private_urls
+    )
 
     out = []
     for attachment in attachments:
@@ -481,8 +493,9 @@ def prepare_attachments(raws, *, sender=None, conversation=None) -> list[dict]:
     that do not expire. The URLs in the snapshot are not kept (see
     :func:`resolve_messages`).
 
-    With a ``sender``, every attached private object must be the sender's
-    (:func:`verify_ownership`) before anything is described or stored.
+    With a ``sender``, every attached file must be the sender's to share
+    (:func:`verify_ownership`) before anything is described or stored. Without
+    one the message is the host's own.
     """
     from .conf import chat_settings
 
@@ -496,118 +509,55 @@ def prepare_attachments(raws, *, sender=None, conversation=None) -> list[dict]:
         return normalized
     if sender is not None:
         verify_ownership(normalized, sender=sender, conversation=conversation)
-    return [reference_form(a) for a in describe_attachments(normalized)]
+    return [
+        reference_form(a)
+        for a in describe_attachments(normalized, allow_private_urls=True)
+    ]
 
 
 # ── who may attach what ──────────────────────────────────────────────────
 #
 # Every read resolves an attachment's URLs for whoever may read the message,
-# so attaching a ref is sharing its bytes with the thread. A private object
-# (a voice note, a document) is the sender's to share only if the sender
-# uploaded it. stapel-cdn answers that with ``cdn.ownership`` (0.31.0+); a
-# CDN without it is a CDN this module cannot ask, and the send then proceeds
-# as before and is counted as unverified rather than refused, so a deployment
-# on an older CDN keeps working (``checks`` W006 says the check is inactive).
-
-#: Visibilities the sender must own. ``public`` objects (images, video) are
-#: served on the public media route to anyone holding the ref, so attaching
-#: one shares nothing that was not already shared.
-OWNED_VISIBILITIES = frozenset({"private", "protected"})
-
-_UNVERIFIED = {"total": 0}
+# so attaching a ref is sharing its bytes with the thread. A file is the
+# sender's to share when the sender uploaded it, when the CDN provides it for
+# everybody, or when its uploader shared it in this very conversation. The CDN
+# answers that (``cdn.ownership``, stapel-cdn 0.31.0+); without an answer
+# nothing is sent. The questions are in :mod:`stapel_chat.media_ownership`.
 
 
 def ownership_unverified_total() -> int:
-    """Sends whose attachments could not be checked, since process start.
-    Every increment also logs a WARNING naming the reason."""
-    return _UNVERIFIED["total"]
+    """Sends refused because the CDN did not answer, since process start.
+    Every increment also logs a WARNING."""
+    from .media_ownership import no_answer_total
 
-
-def _count_unverified(reason: str, refs) -> None:
-    _UNVERIFIED["total"] += 1
-    logger.warning(
-        "chat: attachment ownership NOT verified (%s) for %d ref(s); the send "
-        "proceeds. stapel-cdn >= 0.31.0 provides cdn.ownership.",
-        reason, len(refs),
-    )
-
-
-def _shared_in_thread(conversation, refs: set[str]) -> set[str]:
-    """The refs already on a live message of ``conversation``.
-
-    Every participant can already resolve those, so attaching one again
-    (quoting a document, an operator forwarding a customer's file within the
-    support thread) discloses nothing new. Only refs that failed the
-    ownership check reach this, so the scan runs on the refusal path only.
-    """
-    if conversation is None or not refs:
-        return set()
-    from .models import Message
-
-    found: set[str] = set()
-    rows = (
-        Message.objects.filter(conversation_id=conversation.pk, deleted_at__isnull=True)
-        .exclude(attachments=[])
-        .values_list("attachments", flat=True)
-    )
-    for attachments in rows.iterator(chunk_size=500):
-        for item in attachments or []:
-            key = item.get("key") if isinstance(item, dict) else item
-            if key in refs:
-                found.add(key)
-        if found == refs:
-            break
-    return found
+    return no_answer_total()
 
 
 def verify_ownership(attachments: list[dict], *, sender, conversation=None) -> None:
-    """Refuse a send that shares a private object the sender does not own.
+    """Refuse a send that shares a file which is not the sender's to share.
 
-    One ``cdn.ownership`` call for every media ref of the message. Raises
-    :class:`AttachmentNotOwned` naming the first offending index when a
-    private or protected ref is neither the sender's nor already shared in
-    this conversation, or does not exist at all. Public refs pass. A CDN
-    that does not answer (no such Function before stapel-cdn 0.31.0, an
-    outage, a malformed answer) leaves the send as it was and is counted
-    (:func:`ownership_unverified_total`).
+    Raises :class:`AttachmentNotOwned` naming the first offending index, for
+    any kind of media and for a ref that does not exist alike, and
+    :class:`AttachmentCheckUnavailable` when the CDN gave no answer about one
+    of them.
     """
+    from .media_ownership import OwnershipUnavailable, refused_ref
+
     indexed = [
         (i, a["key"]) for i, a in enumerate(attachments)
         if _is_media(a) and isinstance(a.get("key"), str)
     ]
-    if not indexed or sender is None or getattr(sender, "pk", None) is None:
+    if not indexed or sender is None:
         return
-    refs = list(dict.fromkeys(ref for _, ref in indexed))
     try:
-        from stapel_core.comm import call
-
-        answer = call("cdn.ownership", {"refs": refs, "owner_id": str(sender.pk)}) or {}
-        items = {
-            item.get("ref"): item
-            for item in (answer.get("items") or [])
-            if isinstance(item, dict)
-        }
-    except Exception as exc:  # noqa: BLE001 - absent or failing provider
-        _count_unverified(type(exc).__name__, refs)
-        return
-
-    refused: set[str] = set()
-    unanswered: list[str] = []
-    for ref in refs:
-        item = items.get(ref)
-        if item is None or "owned" not in item:
-            unanswered.append(ref)
-        elif not item.get("exists"):
-            refused.add(ref)
-        elif item.get("visibility") in OWNED_VISIBILITIES and item.get("owned") is not True:
-            refused.add(ref)
-    if unanswered:
-        _count_unverified("incomplete answer", unanswered)
-    if refused:
-        refused -= _shared_in_thread(conversation, refused)
-    for index, ref in indexed:
-        if ref in refused:
-            raise AttachmentNotOwned(index)
+        refused = refused_ref(
+            [ref for _, ref in indexed], sender=sender, conversation=conversation
+        )
+    except OwnershipUnavailable as exc:
+        logger.warning("chat: a send with attachments was refused: %s", exc)
+        raise AttachmentCheckUnavailable() from exc
+    if refused is not None:
+        raise AttachmentNotOwned(next(i for i, ref in indexed if ref == refused))
 
 
 # ── references at rest, URLs at read ─────────────────────────────────────
@@ -618,8 +568,10 @@ def verify_ownership(attachments: list[dict], *, sender, conversation=None) -> N
 # message row is dead minutes after the send. The row therefore keeps the ref
 # and the non-expiring metadata, and every read resolves URLs afresh, after
 # the reader's access to the message has been decided by the caller. The CDN
-# signs for whoever asks it with a ref: which reader may see an attachment is
-# this module's decision, and every caller of resolve_messages makes it first.
+# signs a private object's link only for a caller that vouches for its readers
+# (``allow_private_urls``). Chat does so for a ref whose uploader shared it in
+# the conversation, and every caller of resolve_messages checks the reader
+# first.
 
 #: Fields that hold a URL, or a structure of them, on a media attachment.
 #: ``variants`` entries carry one ``url`` each; ``href`` is this module's own
@@ -631,7 +583,17 @@ URL_FIELDS = frozenset({"url", "poster_url", "clean_url", "variants", "href"})
 #: metadata still renders; only the URLs are absent.
 REASON_CDN_UNAVAILABLE = "cdn_unavailable"
 
-_CACHE_PREFIX = "stapel_chat:attachment-snapshot:"
+#: ``meta_reason`` of a private file that nobody in the conversation is known
+#: to have shared: drawn from its stored facts, without a link (the CDN's own
+#: word for a URL it withholds).
+REASON_NOT_AUTHORIZED = "not_authorized"
+
+#: Snapshots asked for with consent, and without, are never each other's hit.
+_CACHE_PREFIX = "stapel_chat:attachment-snapshot:v2:"
+_CACHE_PREFIX_OPEN = "stapel_chat:attachment-snapshot:open:"
+
+#: How chat names itself in a describe (the CDN's log line).
+_CONSUMER = "stapel-chat"
 
 
 def _cdn_metadata() -> bool:
@@ -690,8 +652,13 @@ def _cache_seconds() -> int:
         return 0
 
 
-def _fetch_snapshots(refs: list[str]) -> tuple[dict, set, set]:
+def _fetch_snapshots(
+    refs: list[str], *, allow_private_urls: bool = False
+) -> tuple[dict, set, set]:
     """``(snapshots, missing, unanswered)`` for ``refs``.
+
+    ``allow_private_urls`` tells the CDN that chat has decided who gets the
+    links (a CDN before 0.37 ignores it).
 
     Cached snapshots are served first; the rest go to ``cdn.describe_many`` in
     pages of :data:`DESCRIBE_BATCH_LIMIT`. A page whose call fails leaves its
@@ -707,14 +674,15 @@ def _fetch_snapshots(refs: list[str]) -> tuple[dict, set, set]:
     missing: set[str] = set()
     unanswered: set[str] = set()
     ttl = _cache_seconds()
+    prefix = _CACHE_PREFIX if allow_private_urls else _CACHE_PREFIX_OPEN
     pending = list(refs)
     if ttl and pending:
         try:
-            hits = cache.get_many([_CACHE_PREFIX + r for r in pending])
+            hits = cache.get_many([prefix + r for r in pending])
         except Exception:
             hits = {}
         for ref in pending:
-            snapshot = hits.get(_CACHE_PREFIX + ref)
+            snapshot = hits.get(prefix + ref)
             if isinstance(snapshot, dict):
                 snapshots[ref] = snapshot
         pending = [r for r in pending if r not in snapshots]
@@ -726,11 +694,14 @@ def _fetch_snapshots(refs: list[str]) -> tuple[dict, set, set]:
     except Exception:  # pragma: no cover - stapel-core is a hard dependency
         return snapshots, missing, set(pending)
 
+    said: dict = {"consumer": _CONSUMER}
+    if allow_private_urls:
+        said["allow_private_urls"] = True
     fresh: dict[str, dict] = {}
     for start in range(0, len(pending), DESCRIBE_BATCH_LIMIT):
         page = pending[start:start + DESCRIBE_BATCH_LIMIT]
         try:
-            answer = call("cdn.describe_many", {"refs": page}) or {}
+            answer = call("cdn.describe_many", {"refs": page, **said}) or {}
         except Exception:
             logger.info(
                 "chat: cdn.describe_many unavailable for %d ref(s); "
@@ -753,10 +724,10 @@ def _fetch_snapshots(refs: list[str]) -> tuple[dict, set, set]:
         waiting = {r: s for r, s in fresh.items() if r not in settled}
         try:
             if settled:
-                cache.set_many({_CACHE_PREFIX + r: s for r, s in settled.items()}, ttl)
+                cache.set_many({prefix + r: s for r, s in settled.items()}, ttl)
             if waiting:
                 cache.set_many(
-                    {_CACHE_PREFIX + r: s for r, s in waiting.items()},
+                    {prefix + r: s for r, s in waiting.items()},
                     min(ttl, PENDING_CACHE_S),
                 )
         except Exception:
@@ -770,6 +741,15 @@ def _unavailable(attachment: dict) -> dict:
         out.get("meta_status") or "missing"
     )
     out["meta_reason"] = REASON_CDN_UNAVAILABLE
+    return out
+
+
+def _withheld(attachment: dict) -> dict:
+    out = dict(attachment)
+    if out.get("meta_status") in (None, "ok"):
+        out["meta_status"] = "partial"
+    out["meta_reason"] = REASON_NOT_AUTHORIZED
+    out["href"] = None
     return out
 
 
@@ -830,6 +810,12 @@ def resolve_messages(messages) -> dict[str, list[dict]]:
     stopped being stored — one that still carries a snapshot's URLs — is read
     exactly like a new one: its stored URLs are dropped, not served.
 
+    A private file gets its link when the message's author uploaded it or its
+    uploader shared it in the same conversation
+    (:func:`stapel_chat.media_ownership.read_verdicts`). Otherwise the message
+    is served with that attachment drawn from its stored facts, without a link
+    (``meta_reason: "not_authorized"``, ``href: null``).
+
     A ref the CDN reports missing is ``meta_status: "missing"`` /
     ``unknown_ref``; one it did not answer about is
     ``meta_reason: "cdn_unavailable"`` with no URLs. Neither fails the read.
@@ -860,29 +846,47 @@ def resolve_messages(messages) -> dict[str, list[dict]]:
     if not _cdn_metadata():
         return stored
 
-    refs = list(dict.fromkeys(
-        a["key"] for items in stored.values() for a in items
-        if _is_media(a) and a.get("key")
-    ))
-    if not refs:
+    refs_of = {
+        message_id: [a["key"] for a in items if _is_media(a) and _has_ref(a)]
+        for message_id, items in stored.items()
+    }
+    if not any(refs_of.values()):
         return stored
-    snapshots, missing, unanswered = _fetch_snapshots(refs)
+    from . import media_ownership
 
-    resolved: dict[str, list[dict]] = {}
-    for message_id, items in stored.items():
-        out = []
-        for item in items:
-            key = item.get("key")
-            if not _is_media(item):
-                out.append(item)
-            elif key in snapshots:
-                out.append(_with_url_defaults(_apply_snapshot(item, snapshots[key])))
-            elif key in missing:
-                out.append(_with_url_defaults(_unresolved(item)))
-            else:
-                out.append(_with_url_defaults(_unavailable(item)))
-        resolved[message_id] = out
-    return resolved
+    verdicts = media_ownership.read_verdicts(messages, refs_of)
+    answers = {
+        verdict: _fetch_snapshots(
+            list(dict.fromkeys(ref for (_, ref), v in verdicts.items() if v == verdict)),
+            allow_private_urls=verdict == media_ownership.GRANTED,
+        )
+        for verdict in (media_ownership.GRANTED, media_ownership.OPEN)
+    }
+
+    def _resolved(message_id: str, item: dict) -> dict:
+        if not _is_media(item):
+            return item
+        key = item["key"] if _has_ref(item) else None
+        verdict = verdicts.get((message_id, key), media_ownership.UNKNOWN)
+        snapshots, missing, _unanswered = answers.get(verdict, ({}, set(), set()))
+        if key in snapshots:
+            out = _apply_snapshot(item, snapshots[key])
+        elif verdict == media_ownership.MISSING or key in missing:
+            out = _unresolved(item)
+        elif verdict == media_ownership.WITHHELD:
+            out = _withheld(item)
+        else:
+            out = _unavailable(item)
+        return _with_url_defaults(out)
+
+    return {
+        message_id: [_resolved(message_id, item) for item in items]
+        for message_id, items in stored.items()
+    }
+
+
+def _has_ref(attachment: dict) -> bool:
+    return isinstance(attachment.get("key"), str) and bool(attachment["key"])
 
 
 def resolve_message(message) -> list[dict]:
@@ -898,6 +902,8 @@ def normalize_stored(raw) -> dict:
 
 
 __all__ = [
+    "AttachmentCheckUnavailable",
+    "AttachmentNotOwned",
     "BASE_FIELDS",
     "BUILTIN_ATTACHMENT_TYPES",
     "InvalidAttachment",
@@ -910,6 +916,7 @@ __all__ = [
     "PENDING_CACHE_S",
     "PENDING_REASONS",
     "REASON_CDN_UNAVAILABLE",
+    "REASON_NOT_AUTHORIZED",
     "URL_FIELDS",
     "attachment_href",
     "attachment_type_names",

@@ -30,6 +30,7 @@ from . import cutoff, gate, replies, services, subjects
 from .access import AccessUnavailable
 from .activity import UnknownActivityState
 from .attachments import (
+    AttachmentCheckUnavailable,
     REASON_CDN_UNAVAILABLE,
     AttachmentNotOwned,
     InvalidAttachment,
@@ -1392,6 +1393,8 @@ class MessageListCreateView(SerializerSeamMixin, APIView):
             return StapelErrorResponse(400, ERR_400_UNKNOWN_ATTACHMENT_TYPE)
         except InvalidAttachment:
             return StapelErrorResponse(400, ERR_400_INVALID_ATTACHMENT)
+        except AttachmentCheckUnavailable:
+            return StapelErrorResponse(503, ERR_503_ATTACHMENT_UNAVAILABLE)
         except AttachmentNotOwned as exc:
             return StapelErrorResponse(
                 403, ERR_403_ATTACHMENT_NOT_OWNED, {"index": exc.index}

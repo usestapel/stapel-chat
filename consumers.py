@@ -277,6 +277,7 @@ def _do_send(conversation_id, user_id, payload: dict) -> dict | None:
     from . import services
     from .access import AccessUnavailable
     from .attachments import (
+        AttachmentCheckUnavailable,
         AttachmentNotOwned,
         InvalidAttachment,
         UnknownAttachmentType,
@@ -345,6 +346,8 @@ def _do_send(conversation_id, user_id, payload: dict) -> dict | None:
         }
     except InvalidAttachment as exc:
         return {"code": ERROR_INVALID_ATTACHMENT, "message": str(exc)}
+    except AttachmentCheckUnavailable:
+        return {"code": ERROR_UNAVAILABLE, "message": "try again shortly"}
     except AttachmentNotOwned as exc:
         return {
             "code": ERROR_ATTACHMENT_NOT_OWNED,

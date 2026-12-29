@@ -30,9 +30,9 @@ downgrades them: a silent polling fallback is the defect, so the configuration
 that produces one must not boot. E015/E016 validate the two open registries at
 boot rather than at send time.
 
-W006 (security) says attachment ownership checks are inactive: with CDN
-metadata on, ``cdn.ownership`` (stapel-cdn 0.31.0+) is provably unreachable
-from this process. Sends keep working and log each unverified one.
+W006 (security) says attachments cannot work: with CDN metadata on,
+``cdn.ownership`` (stapel-cdn 0.31.0+) is provably unreachable from this
+process, so sends with media are refused and stored ones carry no links.
 """
 from django.core import checks
 from stapel_core.django.scope import check_shipped_scope_provider
@@ -852,14 +852,14 @@ def check_block_enforcement(app_configs, **kwargs):
 
 @checks.register(checks.Tags.security)
 def check_attachment_ownership(app_configs, **kwargs):
-    """W006 — a sender's attachments cannot be checked for ownership.
+    """W006 — chat cannot ask whose files attachments are.
 
-    With CDN metadata on, a send asks ``cdn.ownership`` (stapel-cdn 0.31.0+)
-    whether every attached private object is the sender's. Where this process
-    can prove the Function is unreachable (``inprocess`` and ``http``
-    transports), it says so here: sends keep working, unverified, and each
-    one logs a WARNING. Over a bus transport nothing at boot can see the
-    remote provider's version — the runtime WARNING is the signal there.
+    With CDN metadata on, a send and a read ask ``cdn.ownership`` (stapel-cdn
+    0.31.0+). Where this process can prove the Function is unreachable
+    (``inprocess`` and ``http`` transports), it says so here: a send with
+    media attachments then answers 503 and attachments are read without
+    links. Over a bus transport nothing at boot can see the remote provider's
+    version; the runtime WARNING is the signal there.
     """
     from stapel_core.comm import comm_setting, function_unreachable_reason
 
@@ -875,14 +875,14 @@ def check_attachment_ownership(app_configs, **kwargs):
         return []
     return [
         checks.Warning(
-            "Attachment ownership checks are inactive: cdn.ownership is not "
-            f"reachable here ({reason}). A sender can attach a private object "
-            "(a document, a voice note) they did not upload, and every reader "
-            "of the thread is then handed a link to it. Sends are not refused; "
-            "each unverified one logs a WARNING.",
+            "Attachments do not work here: cdn.ownership is not reachable "
+            f"({reason}). A message with an image, video, voice note or "
+            "document is refused with 503, and stored ones are shown without "
+            "links.",
             hint="Upgrade stapel-cdn to >= 0.31.0 (the release that provides "
                  "cdn.ownership) and, over http, route cdn.ownership like "
-                 "cdn.describe_many.",
+                 "cdn.describe_many. Without a stapel-cdn set "
+                 "STAPEL_CHAT['ATTACHMENT_METADATA'] = 'client'.",
             id="stapel_chat.W006",
         )
     ]

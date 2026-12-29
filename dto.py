@@ -77,13 +77,13 @@ class AttachmentResponse:
             the right-shaped placeholder immediately.
         poster_url: A video's full poster image, present only once the poster actually exists — never derived from the hash.
         meta_status: ``ok`` / ``partial`` / ``missing``.
-        meta_reason: Why the status is not ``ok`` (``ffmpeg_missing``, ``not_generated``, ``preview_over_budget``, ``unknown_ref``, …), or null when it is; a degraded attachment stays renderable.
+        meta_reason: Why the status is not ``ok`` (``ffmpeg_missing``, ``not_generated``, ``preview_over_budget``, ``unknown_ref``, ``not_authorized``, ``cdn_unavailable``, …), or null when it is; a degraded attachment stays renderable.
             This is what lets a client tell "still generating" from "this
             deployment has no ffmpeg" and draw the right placeholder.
         variants: Per-tier CDN geometry ``[{tier, branch, url, width, height}]`` for a responsive ``srcset``, resolved for each read and never stored.
             A private object's URL is a signed link that expires (stapel-cdn
             ``SIGNED_MEDIA_TTL_SECONDS``).
-        href: This module's stable link to the attachment (``…/messages/<id>/attachments/<index>``), which does not expire: every request re-checks the caller's access and redirects to a freshly resolved URL; ``null`` for a non-media type or when no CDN metadata is configured.
+        href: This module's stable link to the attachment (``…/messages/<id>/attachments/<index>``), which does not expire: every request re-checks the caller's access and redirects to a freshly resolved URL; ``null`` for a non-media type, when no CDN metadata is configured, or for a file served without a link (``meta_reason: "not_authorized"``).
             Use it for anything kept past a page view — a download link, an
             e-mail, a push notification.
         lat: Latitude of a ``location`` in degrees, -90..90 (stapel-geo's name); ``null`` on every other type.
