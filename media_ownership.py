@@ -9,7 +9,9 @@ Two questions, one source (``cdn.ownership``, stapel-cdn 0.31.0+):
   readers (:func:`read_verdicts`). The caller has checked the reader first.
 
 No answer is never a yes: a send raises :class:`OwnershipUnavailable`, a read
-gets :data:`UNKNOWN` for that ref.
+gets :data:`UNKNOWN` for that ref. A deployment that has no CDN at all
+(:func:`cdn_configured`) has nobody to ask and nobody to sign a link: its sends
+are not checked and its reads carry no links.
 """
 from __future__ import annotations
 
@@ -71,6 +73,30 @@ def no_answer_total() -> int:
     return _NO_ANSWER["total"]
 
 
+#: The Functions by which a CDN would be known to this process.
+_CDN_FUNCTIONS = ("cdn.ownership", "cdn.describe", "cdn.describe_many")
+
+#: Transports whose wiring is on record here: the registry and FUNCTION_ROUTES.
+_KNOWN_TRANSPORTS = frozenset({"inprocess", "http"})
+
+
+def cdn_configured() -> bool:
+    """Whether this deployment has a CDN, as far as its settings tell.
+
+    ``False`` only when that is certain: none of the CDN's Functions is
+    registered here or matched by ``FUNCTION_ROUTES``, and the transport is one
+    that needs either. A bus or a custom transport does its own addressing, so
+    there the answer is always ``True``. Nothing is called.
+    """
+    from stapel_core.comm import comm_setting, function_registry
+
+    if str(comm_setting("FUNCTION_TRANSPORT", "inprocess") or "") not in _KNOWN_TRANSPORTS:
+        return True
+    routes = tuple(comm_setting("FUNCTION_ROUTES", {}) or {})
+    registered = function_registry.names()
+    return any(name in registered or name.startswith(routes) for name in _CDN_FUNCTIONS)
+
+
 def _holding(item, *, named: bool) -> Optional[Holding]:
     """``item`` as a :class:`Holding`; ``None`` when it does not say enough."""
     if not isinstance(item, dict) or not isinstance(item.get("exists"), bool):
@@ -94,7 +120,7 @@ def ask(refs: Iterable[str], owner_id=None) -> dict[str, Holding]:
     """``{ref: Holding}``. A ref without a usable answer is left out."""
     refs = list(dict.fromkeys(refs))
     out: dict[str, Holding] = {}
-    if not refs:
+    if not refs or not cdn_configured():
         return out
     from stapel_core.comm import call
 
@@ -393,6 +419,7 @@ __all__ = [
     "UNKNOWN",
     "WITHHELD",
     "ask",
+    "cdn_configured",
     "no_answer_total",
     "read_verdicts",
     "refused_ref",

@@ -13,7 +13,7 @@ from django.core.checks import run_checks
 from rest_framework.test import APIClient
 from stapel_core.comm import function, function_registry
 
-from stapel_chat import attachments, services
+from stapel_chat import attachments, media_ownership, services
 from stapel_chat.consumers import ERROR_ATTACHMENT_NOT_OWNED, ERROR_UNAVAILABLE, _do_send
 from stapel_chat.models import Message
 
@@ -396,9 +396,138 @@ class TestNoAnswer:
         assert r.status_code == 201
 
 
+CDN_FUNCTIONS = ("cdn.ownership", "cdn.describe", "cdn.describe_many")
+
+
+@pytest.fixture
+def no_cdn(settings):
+    """A process that knows of no CDN: nothing registered, no route. Blocks are
+    off, so that no other provider answers for the transports below."""
+    settings.STAPEL_CHAT = {"ATTACHMENT_URL_CACHE_S": 0, "BLOCK_ENFORCEMENT": "off"}
+    settings.STAPEL_COMM = {
+        k: v for k, v in (getattr(settings, "STAPEL_COMM", None) or {}).items()
+        if k not in ("FUNCTION_ROUTES", "FUNCTION_TRANSPORT")
+    }
+    saved = {n: function_registry._providers.pop(n, None) for n in CDN_FUNCTIONS}
+    yield settings
+    for name, provider in saved.items():
+        function_registry._providers.pop(name, None)
+        if provider is not None:
+            function_registry._providers[name] = provider
+
+
+def _comm(settings, **keys):
+    settings.STAPEL_COMM = {**settings.STAPEL_COMM, **keys}
+
+
+def _no_answer(response):
+    assert response.status_code == 503, response.content
+    assert response.json()["localizable_error"] == "error.503.chat_attachment_unavailable"
+
+
+class TestWithoutACdn:
+    """No CDN is a deployment of its own; one that is silent is an outage."""
+
+    @pytest.mark.parametrize("transport", ["inprocess", "http"])
+    def test_sends_work_and_there_is_no_link(
+        self, no_cdn, user, other_user, thread, transport, caplog
+    ):
+        _comm(no_cdn, FUNCTION_TRANSPORT=transport,
+              FUNCTION_ROUTES={"listings.": "http://listings"})
+        before = attachments.ownership_unverified_total()
+        with caplog.at_level(logging.WARNING, logger="stapel_chat"):
+            sent = _client(user).post(
+                f"/chat/api/v1/conversations/{thread.id}/messages",
+                {"body": "", "attachments": [
+                    {"key": MINE, "type": "file", "name": "a.pdf",
+                     "variants": [{"tier": "original", "url": "https://x.example/a"}]},
+                    {"key": PHOTO, "type": "image"},
+                ]},
+                format="json",
+            )
+            assert sent.status_code == 201, sent.content
+            r = _client(other_user).get(f"/chat/api/v1/conversations/{thread.id}/messages")
+        assert r.status_code == 200
+        shown = r.json()["items"][0]["attachments"]
+        assert [a["key"] for a in shown] == [MINE, PHOTO]
+        assert shown[0]["name"] == "a.pdf"
+        for attachment in shown:
+            assert attachment["variants"] == [] and attachment["poster_url"] is None
+            assert attachment["meta_reason"] == "cdn_unavailable"
+            assert _client(other_user).get(attachment["href"]).status_code == 503
+        assert "x.example" not in r.content.decode()
+        assert attachments.ownership_unverified_total() == before
+        assert [r for r in caplog.records if r.name.startswith("stapel_chat")] == []
+
+    def test_the_socket_sends_too(self, no_cdn, user, thread):
+        assert _do_send(
+            thread.id, user.pk,
+            {"body": "", "attachments": [{"key": MINE, "type": "file"}]},
+        ) is None
+
+    def test_what_was_stored_is_checked_once_there_is_one(
+        self, no_cdn, user, other_user, thread
+    ):
+        assert _post(user, thread, THEIRS).status_code == 201
+        FakeOwnership({THEIRS: ("77", "private")}).install()
+        r = _client(other_user).get(f"/chat/api/v1/conversations/{thread.id}/messages")
+        [attachment] = r.json()["items"][0]["attachments"]
+        assert attachment["meta_reason"] == "not_authorized"
+        assert attachment["href"] is None
+
+    @pytest.mark.parametrize("name", CDN_FUNCTIONS)
+    def test_a_registered_function_that_fails(self, no_cdn, user, thread, name):
+        def down(payload):
+            raise ConnectionError("cdn down")
+
+        function_registry.register(name, down)
+        _no_answer(_post(user, thread, MINE))
+
+    def test_a_cdn_before_0_31(self, no_cdn, cdn, user, other_user, thread):
+        """It describes and has no ``cdn.ownership``."""
+        _no_answer(_post(user, thread, MINE))
+        Message.objects.create(
+            conversation=thread, sender=user, seq=90, rev_seq=90,
+            attachments=[{"key": MINE, "type": "file"}],
+        )
+        r = _client(other_user).get(f"/chat/api/v1/conversations/{thread.id}/messages")
+        [attachment] = r.json()["items"][0]["attachments"]
+        assert attachment["variants"] == []
+        assert attachment["meta_reason"] == "cdn_unavailable"
+
+    @pytest.mark.parametrize("prefix", ["cdn.", "cdn.describe", ""])
+    @pytest.mark.parametrize("transport", ["http", "inprocess"])
+    def test_a_route_is_a_cdn(self, no_cdn, user, thread, monkeypatch, transport, prefix):
+        _comm(no_cdn, FUNCTION_TRANSPORT=transport,
+              FUNCTION_ROUTES={prefix: "http://127.0.0.1:9"})
+        assert media_ownership.cdn_configured() is True
+        _no_answer(_post(user, thread, MINE))
+
+    @pytest.mark.parametrize("transport", ["nats", "tests.somewhere.transport", "typo"])
+    def test_a_transport_that_cannot_tell(self, no_cdn, user, thread, transport, monkeypatch):
+        import stapel_core.comm
+
+        def down(name, payload=None, **kwargs):
+            raise ConnectionError(name)
+
+        _comm(no_cdn, FUNCTION_TRANSPORT=transport)
+        monkeypatch.setattr(stapel_core.comm, "call", down)
+        assert media_ownership.cdn_configured() is True
+        _no_answer(_post(user, thread, MINE))
+
+
 class TestBootCheck:
     def _ids(self):
         return {m.id for m in run_checks()}
+
+    def _w006(self):
+        [message] = [m for m in run_checks() if m.id == "stapel_chat.W006"]
+        return message.msg
+
+    def test_w006_tells_no_cdn_from_one_that_cannot_be_asked(self, no_cdn):
+        assert "No stapel-cdn is configured" in self._w006()
+        function_registry.register("cdn.describe_many", lambda payload: {})
+        assert "refused with 503" in self._w006()
 
     def test_w006_when_the_function_is_absent(self):
         function_registry._providers.pop("cdn.ownership")

@@ -248,7 +248,7 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
 
 ## Fits with — fleet dependencies
 - stapel-auth (optional) — every endpoint requires an authenticated user (IsAuthenticated); stapel-auth is the shelf's session issuer — any stapel-core-compatible JWT issuer satisfies the check
-- stapel-cdn (optional) — attachment render metadata — chat calls cdn.describe_many by comm to denormalize aspect, byte size, the micro-thumbnail, the video poster and the voice waveform once at send time, and shares one type vocabulary with its media-kind registry. cdn.ownership says whose a file is, on every send and read. Without a CDN set ATTACHMENT_METADATA to client.
+- stapel-cdn (optional) — attachment render metadata — chat calls cdn.describe_many by comm to denormalize aspect, byte size, the micro-thumbnail, the video poster and the voice waveform once at send time, and shares one type vocabulary with its media-kind registry. cdn.ownership says whose a file is, on every send and read. Optional: without a CDN a message still sends as the client describes it, and has no links.
 - stapel-core (required) — comm bus (chat.message / chat.support.assigned emits via the outbox), JWT authentication (HTTP + optional Channels), AppSettings config layer, anchor pagination
 - stapel-realtime (required) — the WebSocket substrate — both consumers, the v1 wire envelope, the stream-key canon, the fail-closed authorize seam, the close-code set and the origin guard. Not optional: realtime is the canonical path, and chat previously carried its own duplicate socket implementation.
 

@@ -10,12 +10,21 @@ work with stapel-cdn 0.37.** No migration, no new setting.
 1. **Install 0.21.2 before stapel-cdn 0.37.** It works with stapel-cdn 0.33.0 to 0.36.2
    and with 0.37. Earlier versions of chat get no links for voice messages and
    documents from 0.37.
-2. **Chat has to reach `cdn.ownership`** (stapel-cdn 0.31.0 or later) unless
-   `ATTACHMENT_METADATA` is `"client"`. In one process it is there. Over http it needs a
-   route like the one of `cdn.describe_many`. `manage.py check` names a missing one
-   (`stapel_chat.W006`, still a Warning). Without it a message with an image, video,
-   voice note or document is refused, and stored ones are shown without links. A host
-   that has no stapel-cdn sets `ATTACHMENT_METADATA = "client"`.
+2. **With a stapel-cdn, chat has to reach its `cdn.ownership`** unless
+   `ATTACHMENT_METADATA` is `"client"`. stapel-cdn has it from 0.31.0. In one process it is
+   there; over http it needs a route like the one of `cdn.describe_many`. While it is
+   missing or does not answer, a message with an image, video, voice note or document is
+   refused with 503, and stored ones are shown without links. So raise a stapel-cdn
+   before 0.31.0 first.
+   - **A host without a stapel-cdn changes nothing:** sends work as before, and
+     attachments have no links, as before. Chat takes a host for one when `cdn.ownership`,
+     `cdn.describe` and `cdn.describe_many` are neither registered in the process nor
+     matched by `STAPEL_COMM["FUNCTION_ROUTES"]`.
+   - **Over a bus (`nats`) or a custom transport** chat cannot see whether there is a
+     stapel-cdn and takes it that there is one. Such a host without a stapel-cdn sets
+     `ATTACHMENT_METADATA = "client"`.
+   - `manage.py check` says which of the two cases a host is in (`stapel_chat.W006`, a
+     Warning as before; not over a bus).
 3. **A client has to handle two answers to a send with attachments:**
    - `403 error.403.chat_attachment_not_owned` (socket `attachment_not_owned`) now also
      for images, GIFs and videos: the file has to be uploaded by the sender, or be shared
@@ -46,11 +55,12 @@ work with stapel-cdn 0.37.** No migration, no new setting.
   times only for private files whose uploader is not the author. The answers are kept for
   `ATTACHMENT_URL_CACHE_S`.
 - `attachments.ownership_unverified_total()` counts the sends that were refused because
-  the CDN did not answer.
+  the CDN did not answer. Sends of a host without a stapel-cdn are no longer counted.
 
 ### Known limits
 
-- With `ATTACHMENT_METADATA = "client"` nothing is asked, as before.
+- With `ATTACHMENT_METADATA = "client"`, and without a stapel-cdn, nothing is asked, as
+  before.
 - Attachment types that a host registers with `"media": False` are not CDN files and are
   not asked about.
 - A private file that a service uploaded without an uploader has a link on a system line

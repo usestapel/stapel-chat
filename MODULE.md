@@ -489,7 +489,7 @@ before the describe and before anything is stored):
 | a public file the CDN calls `shared` (no uploader; stapel-cdn 0.37 says so, earlier versions do not) | allowed |
 | on a message of **this** conversation whose author uploaded it (or on a system line), and the sender can read that message: not deleted, not hidden, not before their cleared mark | allowed: a quote; how a support operator forwards the customer's file within the thread |
 | anything else, unknown to the CDN included | refused: `403 error.403.chat_attachment_not_owned`, `params: {"index": n}`; socket `attachment_not_owned` |
-| not answered about, or not completely | refused: `503 error.503.chat_attachment_unavailable`; socket `unavailable`; nothing is stored, the send can be repeated |
+| not answered about, or not completely, by a CDN that is configured (one before 0.31.0, which has no `cdn.ownership`, included) | refused: `503 error.503.chat_attachment_unavailable`; socket `unavailable`; nothing is stored, the send can be repeated |
 
 System lines (`sender=None, kind="system"`) are the host's own and are not
 checked; a retry with the same `client_msg_id` returns the stored message
@@ -509,7 +509,14 @@ for private refs whose uploader is not the author) and is kept for
 read without an answer shows the message with `meta_reason: "cdn_unavailable"`
 and no URLs. `stapel_chat.W006` (security) says at boot that `cdn.ownership` is
 unreachable wherever the transport can prove it (`inprocess`, `http`; over a bus
-only the runtime WARNING can tell). A host without stapel-cdn sets
+only the runtime WARNING can tell).
+
+**Without any CDN** (`media_ownership.cdn_configured()` is false: `cdn.ownership`,
+`cdn.describe` and `cdn.describe_many` are neither registered in this process nor
+matched by `FUNCTION_ROUTES`) there is nobody to ask and nobody to sign: a send
+is stored as the sender describes it, unchecked, and a read has no link
+(`meta_reason: "cdn_unavailable"`). `nats` and custom transports address by name,
+so there a CDN always counts as configured; such a host without one sets
 `ATTACHMENT_METADATA = "client"`.
 
 Rows written before 0.12.0 still hold the snapshot's URLs at rest. They read

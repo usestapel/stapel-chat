@@ -15,7 +15,7 @@
     {
       "module": "stapel-cdn",
       "optional": true,
-      "reason": "attachment render metadata — chat calls cdn.describe_many by comm to denormalize aspect, byte size, the micro-thumbnail, the video poster and the voice waveform once at send time, and shares one type vocabulary with its media-kind registry. cdn.ownership says whose a file is, on every send and read. Without a CDN set ATTACHMENT_METADATA to client."
+      "reason": "attachment render metadata — chat calls cdn.describe_many by comm to denormalize aspect, byte size, the micro-thumbnail, the video poster and the voice waveform once at send time, and shares one type vocabulary with its media-kind registry. cdn.ownership says whose a file is, on every send and read. Optional: without a CDN a message still sends as the client describes it, and has no links."
     },
     {
       "module": "stapel-realtime",

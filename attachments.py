@@ -521,8 +521,8 @@ def prepare_attachments(raws, *, sender=None, conversation=None) -> list[dict]:
 # so attaching a ref is sharing its bytes with the thread. A file is the
 # sender's to share when the sender uploaded it, when the CDN provides it for
 # everybody, or when its uploader shared it in this very conversation. The CDN
-# answers that (``cdn.ownership``, stapel-cdn 0.31.0+); without an answer
-# nothing is sent. The questions are in :mod:`stapel_chat.media_ownership`.
+# answers that (``cdn.ownership``, stapel-cdn 0.31.0+); when a configured CDN
+# does not, nothing is sent. The questions are in :mod:`stapel_chat.media_ownership`.
 
 
 def ownership_unverified_total() -> int:
@@ -539,15 +539,16 @@ def verify_ownership(attachments: list[dict], *, sender, conversation=None) -> N
     Raises :class:`AttachmentNotOwned` naming the first offending index, for
     any kind of media and for a ref that does not exist alike, and
     :class:`AttachmentCheckUnavailable` when the CDN gave no answer about one
-    of them.
+    of them. Without any CDN there is nothing to ask and no link to give, and
+    the send proceeds (:func:`stapel_chat.media_ownership.cdn_configured`).
     """
-    from .media_ownership import OwnershipUnavailable, refused_ref
+    from .media_ownership import OwnershipUnavailable, cdn_configured, refused_ref
 
     indexed = [
         (i, a["key"]) for i, a in enumerate(attachments)
         if _is_media(a) and isinstance(a.get("key"), str)
     ]
-    if not indexed or sender is None:
+    if not indexed or sender is None or not cdn_configured():
         return
     try:
         refused = refused_ref(
