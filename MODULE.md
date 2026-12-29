@@ -503,7 +503,7 @@ the same conversation, or when it is on a system line. A message that a
 moderator moved counts in both rooms. Otherwise the message is served with that
 attachment drawn from its stored facts: empty `variants`, `href: null`,
 `meta_reason: "not_authorized"`. No migration marks anything: the answer comes
-from the CDN at the time of the read (one `cdn.ownership` call per page, more only
+from the CDN at the time of the read (one `cdn.ownership` call per 100 refs, more only
 for private refs whose uploader is not the author) and is kept for
 `ATTACHMENT_URL_CACHE_S`. Public files need no consent and keep their URLs. A
 read without an answer shows the message with `meta_reason: "cdn_unavailable"`

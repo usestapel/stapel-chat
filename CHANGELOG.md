@@ -30,6 +30,10 @@ work with stapel-cdn 0.37.** No migration, no new setting.
      for images, GIFs and videos: the file has to be uploaded by the sender, or be shared
      in this conversation by the person who uploaded it. To forward a file from another
      conversation, upload it again.
+     **With `DEDUP_SCOPE = "global"` in stapel-cdn before 0.37** (the default is
+     `"owner"`) equal files have one uploader, the first one, and uploading again does not
+     change that: anybody else gets this 403, for images now too. Set `"owner"` before
+     installing 0.21.2.
    - `503 error.503.chat_attachment_unavailable` (socket `unavailable`) when the CDN does
      not answer. Nothing was stored; the same send can be repeated.
 4. **A client has to handle an attachment without a link:** `variants` empty, `href`
