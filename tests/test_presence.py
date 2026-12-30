@@ -13,6 +13,7 @@ import pytest
 from django.utils import timezone
 
 from stapel_chat import presence, services
+from stapel_chat.conftest import _listed_direct
 from stapel_chat.models import UserPresence
 
 
@@ -307,7 +308,7 @@ def test_the_list_resolves_presence_for_the_whole_page_at_once(
         peer = User.objects.create_user(
             username=f"lp{i}", email=f"lp{i}@x.com", password="x"
         )
-        services.create_direct(owner=a, other_user_id=peer.id)
+        _listed_direct(owner=a, other_user_id=peer.id)
     presence.on_connect(b.id)
 
     api_client.force_authenticate(user=a)

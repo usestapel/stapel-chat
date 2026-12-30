@@ -650,6 +650,7 @@ class TestAnExistingThreadAfterTheBlock:
         self, user, other_user, blocking, api_client, fail
     ):
         conv = _direct(user, other_user)
+        services.post_message(conversation=conv, sender=user, body="hi")
         presence.on_connect(other_user.pk)
         blocking(blocked=[(user.pk, other_user.pk)], fail=fail)
         api_client.force_authenticate(user=user)

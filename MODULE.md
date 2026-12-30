@@ -74,6 +74,20 @@ refreshes on a timer — see *Why there is no realtime switch* below.
   `direct_key` over the participant pair (namespaced by scope), uniquely
   constrained among direct threads. Get-or-create; the create race is resolved
   by the constraint (loser returns the winner's row).
+- **An empty direct conversation is shown to nobody** (`listing.py`, 0.21.4).
+  A `direct` thread with no message and no call is on no list (`?left=true`
+  included), search, unread filter or inbox stream, its creator's too; the first
+  message or call puts it on both and signals both inboxes. By id everything
+  answers. One rule, `listing.listed(queryset)`, used by `inbox_of` and
+  `left_of`: an `EXISTS` over the thread's messages, so no column and no query
+  per conversation. A message is any row the thread has or had (tombstones
+  included) except a line this library writes by itself
+  (`LIBRARY_LINE_MARKERS`: left, room closed or reopened, support assigned,
+  resolved or reopened). A system line a host or a sibling service posts counts,
+  so a call shows the thread once its line is posted. A row removed from the
+  table by a host or the admin no longer counts. Groups, rooms and support are
+  always listed; a `direct` thread with a subject is direct, whatever a host
+  uses it for. `chat.conversation.created` still fires on creation.
 - **Read + delivery markers** — a mark below the stored one is ignored, but what the server shows is not guaranteed to be monotonic (a block, a repaired marker, an erased last message): clients MUST keep the highest value they have seen (§9). `unread_count` is
   messages newer than the read marker authored by someone else; system lines and
   tombstones never raise a badge. Both markers ride back with the conversation,
@@ -1600,7 +1614,9 @@ A browser's handshake carries no scope header: `is_scope_member` then decides
 Auth is the substrate's G14 JWT stack, behind an origin guard. Close codes are
 the substrate's canon: `4401` unauthenticated, `4403` not a participant (or a
 refused origin, or access lost mid-socket), `4404` unknown stream, `4408`
-heartbeat timeout, `4410` revoked, `4413` client too slow. Terminal close
+heartbeat timeout, `4410` revoked, `4413` client too slow, `4504` unanswered
+(stapel-realtime 0.4.0 with `SESSION_RECHECK`; reconnect with a growing random
+delay). Terminal close
 codes, the substrate's `TERMINAL_CLOSE_CODES`: `4403`, `4404`, `4410` — do not
 retry with the same credential. `4401` is NOT terminal: the token expired or is
 missing, so refresh it and reconnect (transparent in cookie mode). Everything

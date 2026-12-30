@@ -246,3 +246,31 @@ def test_both_people_of_a_thread_erased_at_once_announce_each_message_once(setti
     finally:
         for name in names:
             action_registry._subscribers[name].remove(note)
+
+
+def test_both_opening_one_conversation_at_once_get_the_same_empty_one(actors):
+    from django.contrib.auth import get_user_model
+
+    for i in range(ROUNDS):
+        a, b = (
+            get_user_model().objects.create_user(
+                username=f"open{i}{side}", email=f"open{i}{side}@example.com", password="x"
+            )
+            for side in "ab"
+        )
+        first, second = _race(
+            lambda: services.create_direct(owner=a, other_user_id=b.pk),
+            lambda: services.create_direct(owner=b, other_user_id=a.pk),
+        )
+        assert first[1] is None and second[1] is None, (first[1], second[1])
+        assert first[0].pk == second[0].pk
+        for user in (a, b):
+            assert not services.inbox_of(Conversation.objects.all(), viewer=user).exists()
+
+        sent = _race(
+            lambda: services.post_message(conversation=first[0], sender=a, body="a"),
+            lambda: services.post_message(conversation=first[0], sender=b, body="b"),
+        )
+        assert [err for _, err in sent] == [None, None]
+        for user in (a, b):
+            assert list(services.inbox_of(Conversation.objects.all(), viewer=user)) == [first[0]]

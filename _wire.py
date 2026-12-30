@@ -349,7 +349,8 @@ def build() -> dict:
     defs["error.send"]["properties"]["code"]["enum"] = client_out["send"]["errors"]
 
     # ── close codes ──────────────────────────────────────────────────────
-    names = set(cc.CLOSE_CODE_NAMES.values())
+    codes = {**{code: name for name, code in wire.NEWER_CLOSE_CODES.items()}, **cc.CLOSE_CODE_NAMES}
+    names = set(codes.values())
     if names != set(wire.CLOSE_MEANINGS):
         raise WireDrift(
             "stapel_realtime close codes and stapel_chat.wire.CLOSE_MEANINGS "
@@ -361,7 +362,7 @@ def build() -> dict:
             "terminal": code in cc.TERMINAL_CLOSE_CODES,
             "meaning": wire.CLOSE_MEANINGS[name],
         }
-        for code, name in sorted(cc.CLOSE_CODE_NAMES.items())
+        for code, name in sorted(codes.items())
     }
     close["1011"] = {
         "name": "internal_error",

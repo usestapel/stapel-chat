@@ -11,6 +11,7 @@ search means paging the search rather than paging the inbox and hoping.
 import pytest
 
 from stapel_chat import services
+from stapel_chat.conftest import _listed_direct
 from stapel_chat.models import Conversation
 from stapel_chat.subjects import register_subject_type, reset_subject_types
 
@@ -65,8 +66,8 @@ class TestSearchByEachField:
     def test_by_the_counterparts_display_name(self, auth_client, user):
         seller = _user("gardenshed", first="Marta", last="Iversen")
         stranger = _user("someoneelse", first="Piet", last="Ruis")
-        wanted = services.create_direct(owner=user, other_user_id=seller.id)
-        other = services.create_direct(owner=user, other_user_id=stranger.id)
+        wanted = _listed_direct(owner=user, other_user_id=seller.id)
+        other = _listed_direct(owner=user, other_user_id=stranger.id)
 
         # username, first name and last name are all the display name is made
         # of out of the box — each of them finds the same one row.
@@ -79,7 +80,7 @@ class TestSearchByEachField:
         """The row says who it is WITH. Searching your own name is not a way
         to select your whole inbox — nothing on any row says it."""
         other = _user("bobbi")
-        services.create_direct(owner=user, other_user_id=other.id)
+        _listed_direct(owner=user, other_user_id=other.id)
         assert _ids(auth_client.get(LIST, {"search": user.username})) == []
 
     def test_by_the_linked_subjects_title(self, auth_client, user, cards):
@@ -87,11 +88,11 @@ class TestSearchByEachField:
         seller = _user("seller1")
         cards["l-1"] = "Blue racing bicycle"
         cards["l-2"] = "Oak dining table"
-        bike = services.create_direct(
+        bike = _listed_direct(
             owner=user, other_user_id=seller.id,
             subject_type="listing", subject_key="l-1",
         )
-        services.create_direct(
+        _listed_direct(
             owner=user, other_user_id=seller.id,
             subject_type="listing", subject_key="l-2",
         )
@@ -103,9 +104,9 @@ class TestSearchByEachField:
         assert row["subject"]["card"] == {"title": "Blue racing bicycle"}
 
     def test_by_the_last_line(self, auth_client, user, other_user):
-        talked = services.create_direct(owner=user, other_user_id=other_user.id)
+        talked = _listed_direct(owner=user, other_user_id=other_user.id)
         third = _user("carol")
-        quiet = services.create_direct(owner=user, other_user_id=third.id)
+        quiet = _listed_direct(owner=user, other_user_id=third.id)
         services.post_message(
             conversation=talked, sender=other_user, body="Is the bicycle still there?"
         )
@@ -119,7 +120,7 @@ class TestSearchByEachField:
         """An older message is not on the row, a tombstone renders as deleted
         and a system line is machine vocabulary — none of the three is text a
         reader can see, so none of them is findable."""
-        conv = services.create_direct(owner=user, other_user_id=other_user.id)
+        conv = _listed_direct(owner=user, other_user_id=other_user.id)
         services.post_message(conversation=conv, sender=other_user, body="parasol")
         services.post_message(conversation=conv, sender=other_user, body="last word")
         assert _ids(auth_client.get(LIST, {"search": "parasol"})) == []
@@ -141,9 +142,9 @@ class TestSearchByEachField:
 
 class TestUnreadOnly:
     def test_only_conversations_with_a_badge(self, auth_client, user, other_user):
-        unread = services.create_direct(owner=user, other_user_id=other_user.id)
+        unread = _listed_direct(owner=user, other_user_id=other_user.id)
         third = _user("dana")
-        read = services.create_direct(owner=user, other_user_id=third.id)
+        read = _listed_direct(owner=user, other_user_id=third.id)
         services.post_message(conversation=unread, sender=other_user, body="hi")
         msg = services.post_message(conversation=read, sender=third, body="hi")
         services.mark_read(conversation=read, user=user, upto_seq=msg.seq)
@@ -155,10 +156,10 @@ class TestUnreadOnly:
     def test_the_filter_and_the_badge_are_one_rule(self, auth_client, user, other_user):
         """My own message raises no badge, and a message deleted before I got
         to it raises none either — the chip must agree with both."""
-        mine = services.create_direct(owner=user, other_user_id=other_user.id)
+        mine = _listed_direct(owner=user, other_user_id=other_user.id)
         services.post_message(conversation=mine, sender=user, body="mine")
         third = _user("erik")
-        withdrawn = services.create_direct(owner=user, other_user_id=third.id)
+        withdrawn = _listed_direct(owner=user, other_user_id=third.id)
         gone = services.post_message(conversation=withdrawn, sender=third, body="oops")
         services.delete_message(message=gone, actor=third)
 
@@ -200,7 +201,7 @@ class TestUnreadOnly:
         assert by_row[str(busy.id)] == 3
 
     def test_anything_but_a_yes_is_no_filter(self, auth_client, user, other_user):
-        services.create_direct(owner=user, other_user_id=other_user.id)
+        _listed_direct(owner=user, other_user_id=other_user.id)
         for value in ("false", "0", "", "perhaps"):
             assert len(_ids(auth_client.get(LIST, {"unread": value}))) == 1
 
@@ -212,8 +213,8 @@ class TestComposition:
     def test_search_and_unread_together(self, auth_client, user):
         seller = _user("marta")
         buyer = _user("martin")
-        read_thread = services.create_direct(owner=user, other_user_id=seller.id)
-        unread_thread = services.create_direct(owner=user, other_user_id=buyer.id)
+        read_thread = _listed_direct(owner=user, other_user_id=seller.id)
+        unread_thread = _listed_direct(owner=user, other_user_id=buyer.id)
         seen = services.post_message(
             conversation=read_thread, sender=seller, body="one"
         )
@@ -233,12 +234,12 @@ class TestComposition:
         wanted, ignored = [], []
         for i in range(4):
             wanted.append(
-                services.create_direct(
+                _listed_direct(
                     owner=user, other_user_id=_user(f"marta{i}").id
                 )
             )
             ignored.append(
-                services.create_direct(
+                _listed_direct(
                     owner=user, other_user_id=_user(f"stranger{i}").id
                 )
             )
@@ -262,8 +263,8 @@ class TestComposition:
 
     def test_a_backward_page_stays_inside_the_filter(self, auth_client, user):
         for i in range(3):
-            services.create_direct(owner=user, other_user_id=_user(f"marta{i}").id)
-            services.create_direct(owner=user, other_user_id=_user(f"other{i}").id)
+            _listed_direct(owner=user, other_user_id=_user(f"marta{i}").id)
+            _listed_direct(owner=user, other_user_id=_user(f"other{i}").id)
 
         first = auth_client.get(LIST, {"search": "marta", "limit": 2}).json()
         back = auth_client.get(
@@ -303,7 +304,7 @@ class TestQueryCount:
 
         for i in range(rows):
             other = _user(f"marta{tag}{i}")
-            conv = services.create_direct(owner=user, other_user_id=other.id)
+            conv = _listed_direct(owner=user, other_user_id=other.id)
             # Sent by the OTHER side, so every row is unread for the viewer and
             # the same fixture measures the chip as well.
             services.post_message(
@@ -378,7 +379,7 @@ class TestQueryCount:
         register_subject_type("listing", {"card_function": "classified.subject_cards"})
         seller = _user("seller9")
         for i in range(4):
-            services.create_direct(
+            _listed_direct(
                 owner=user, other_user_id=seller.id,
                 subject_type="listing", subject_key=f"l-{i}",
             )
@@ -395,7 +396,7 @@ class TestConfiguration:
         self, auth_client, user, settings
     ):
         other = _user("hidden", first="Findable")
-        services.create_direct(owner=user, other_user_id=other.id)
+        _listed_direct(owner=user, other_user_id=other.id)
         settings.STAPEL_CHAT = {"SEARCH_NAME_FIELDS": ["first_name"]}
         assert len(_ids(auth_client.get(LIST, {"search": "Findable"}))) == 1
         assert _ids(auth_client.get(LIST, {"search": "hidden"})) == []
@@ -427,7 +428,7 @@ class TestConfiguration:
             }
         }
         seller = _user("seller8")
-        conv = services.create_direct(
+        conv = _listed_direct(
             owner=user, other_user_id=seller.id,
             subject_type="listing", subject_key="l-9",
         )
@@ -439,7 +440,7 @@ class TestConfiguration:
         register_subject_type("listing", {"card_function": "classified.subject_cards"})
         seller = _user("seller7")
         cards["l-7"] = "Blue bicycle"
-        services.create_direct(
+        _listed_direct(
             owner=user, other_user_id=seller.id,
             subject_type="listing", subject_key="l-7",
         )
@@ -457,7 +458,7 @@ class TestConfiguration:
         for i in range(3):
             cards[f"l-{i}"] = "Blue bicycle"
             made.append(
-                services.create_direct(
+                _listed_direct(
                     owner=user, other_user_id=seller.id,
                     subject_type="listing", subject_key=f"l-{i}",
                 )
@@ -500,7 +501,7 @@ class TestSearchByTitle:
     def test_a_title_outside_the_callers_scope_is_not_found(self, auth_client, user):
         stranger = _user("stranger")
         elsewhere = self._room("Roads", creator=user, scope_key="ws-2")
-        theirs = services.create_direct(
+        theirs = _listed_direct(
             owner=stranger, other_user_id=_user("another").id, scope_key="ws-1"
         )
         Conversation.objects.filter(pk=theirs.pk).update(title="Roads")
@@ -523,7 +524,7 @@ class TestSearchByTitle:
     ):
         hidden = self._room("Roads hidden", creator=user)
         services.update_room(conversation=hidden, actor=user, changes={"hidden": True})
-        gone = services.create_direct(
+        gone = _listed_direct(
             owner=user, other_user_id=other_user.id, scope_key="ws-1"
         )
         Conversation.objects.filter(pk=gone.pk).update(title="Roads left")

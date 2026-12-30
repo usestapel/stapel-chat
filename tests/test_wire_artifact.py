@@ -151,7 +151,8 @@ def test_close_codes_are_the_substrates():
     from stapel_realtime.close_codes import CLOSE_CODE_NAMES, TERMINAL_CLOSE_CODES
 
     listed = {int(c): v for c, v in ARTIFACT["close_codes"].items() if c != "1011"}
-    assert {c: v["name"] for c, v in listed.items()} == CLOSE_CODE_NAMES
+    newer = {code: name for name, code in wire.NEWER_CLOSE_CODES.items()}
+    assert {c: v["name"] for c, v in listed.items()} == {**newer, **CLOSE_CODE_NAMES}
     assert {c for c, v in listed.items() if v["terminal"]} == set(TERMINAL_CLOSE_CODES)
 
 

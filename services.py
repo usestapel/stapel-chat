@@ -60,6 +60,17 @@ from .attachments import prepare_attachments
 # `services.X`, and a view that had to import three modules to handle one send
 # would grow a fourth the next time a seam moved.
 from .blocks import BlockCheckUnavailable, blocked_pairs  # noqa: F401
+from .listing import (  # noqa: F401
+    SYSTEM_MARKER_LEFT,
+    SYSTEM_MARKER_ROOM_CLOSED,
+    SYSTEM_MARKER_ROOM_REOPENED,
+    SYSTEM_MARKER_SUPPORT_ASSIGNED,
+    SYSTEM_MARKER_SUPPORT_REOPENED,
+    SYSTEM_MARKER_SUPPORT_RESOLVED,
+    is_library_line,
+    is_listed,
+    listed,
+)
 from .subjects import UnknownSubjectType, resolve_subject_type  # noqa: F401
 from .models import (
     Conversation,
@@ -467,12 +478,6 @@ def create_room(
 
 #: Longest room description kept, in characters.
 ROOM_DESCRIPTION_MAX = 2000
-
-#: The system markers a state change posts into the room's own history, so a
-#: reader scrolling back sees when it closed and reopened. The words are the
-#: deployment's (``SYSTEM_LINE_LABELS``); the actor's id rides after the colon.
-SYSTEM_MARKER_ROOM_CLOSED = "chat.room.closed"
-SYSTEM_MARKER_ROOM_REOPENED = "chat.room.reopened"
 
 #: What :func:`update_room` may change.
 ROOM_FIELDS = ("title", "description", "state", "hidden", "pinned")
@@ -1362,9 +1367,14 @@ def _schedule_fanout(msg: Message, conv: Conversation, readers: cutoff.Readers) 
         cutoff.close_sockets(conv.pk, readers)
         # A tombstone holds nothing to withhold.
         unasked = msg.sender_id is None and not (msg.deleted_at or msg.hidden_at)
+        # A line of the library's own does not show a conversation; anything
+        # else does, so only here is there a question to ask.
+        inbox = not is_library_line(msg) or is_listed(conv.pk)
         realtime.broadcast_message(
             msg, conv,
-            participant_ids=readable_recipients(conv, recipients, unasked=unasked),
+            participant_ids=(
+                readable_recipients(conv, recipients, unasked=unasked) if inbox else ()
+            ),
         )
         cutoff.remember(conv.pk, readers)
 
@@ -1444,17 +1454,6 @@ def _emit_message_deleted(emit, message: Message, conv: Conversation, deleted_at
 
 
 # ── Leaving a conversation ──────────────────────────────────────────────
-
-#: The system marker a departure posts. Machine vocabulary, like every other
-#: marker this module writes (``chat.support.resolved``): the words a row
-#: draws are the deployment's, through ``STAPEL_CHAT['SYSTEM_LINE_LABELS']``.
-#: The body carries the leaver's id after the colon —
-#: ``chat.participant.left:<user_id>`` — which is the argument form
-#: :func:`system_line_label` already looks a label up around, so a client can
-#: render "<name> left the conversation" from the id while the label stays
-#: static text this module never interpolates a name into.
-SYSTEM_MARKER_LEFT = "chat.participant.left"
-
 
 def leave_conversation(*, conversation: Conversation, user) -> bool:
     """``user`` leaves ``conversation``. Returns True if anything changed.
@@ -1627,7 +1626,8 @@ def rejoin_conversation(*, conversation: Conversation, user) -> bool:
 def inbox_of(qs, *, viewer):
     """The conversations that belong on ``viewer``'s list.
 
-    A party to the thread who has **not left it** — one rule, in one place,
+    A party to the thread who has **not left it**, of the conversations that
+    are shown at all (:func:`stapel_chat.listing.listed`) — one rule, in one place,
     because the list, the unread badge and the ``unread=true`` chip all read
     it and a thread that left one of the three would show a badge nobody can
     open. Both conditions land in a single ``filter()`` on purpose: split
@@ -1635,17 +1635,18 @@ def inbox_of(qs, *, viewer):
     "somebody is you" against "somebody has not left", which is every thread
     with two people in it.
     """
-    return qs.filter(
+    return listed(qs).filter(
         participants__user=viewer, participants__left_at__isnull=True
     ).distinct()
 
 
 def left_of(qs, *, viewer):
     """The conversations ``viewer`` LEFT — the exact complement of
-    :func:`inbox_of`, annotated with ``viewer_left_at``.
+    :func:`inbox_of`, annotated with ``viewer_left_at``. A conversation that is
+    not shown (:func:`stapel_chat.listing.listed`) is on neither.
 
     The two rules are written as one another's negation on purpose: every
-    thread this person is a party to is on exactly one of the two lists, so a
+    shown thread this person is a party to is on exactly one of the two lists, so a
     thread can never fall between them and become unreachable. That is the
     whole reason this exists — leaving hides a thread and destroys nothing,
     and a hidden thread with no listing that shows it is reachable only by a
@@ -1661,7 +1662,7 @@ def left_of(qs, *, viewer):
     join orders by whichever participant row the join produced — the
     counterpart's departure, on a thread both of them left.
     """
-    filtered = qs.filter(
+    filtered = listed(qs).filter(
         participants__user=viewer, participants__left_at__isnull=False
     ).distinct()
     return filtered.annotate(
@@ -1748,7 +1749,8 @@ def clear_conversation(*, conversation: Conversation, user):
         # After commit: the row that decides what this reader is served has to
         # be durable before a socket is told to drop what it is holding.
         transaction.on_commit(
-            lambda: realtime.broadcast_cleared(conversation.pk, user.pk, now)
+            lambda: is_listed(conversation.pk)
+            and realtime.broadcast_cleared(conversation.pk, user.pk, now)
         )
     return now
 
@@ -2809,7 +2811,7 @@ def assign_operator(*, conversation: Conversation, operator) -> Conversation:
     if not already:
         post_message(
             conversation=conv, sender=None, kind=MessageKind.SYSTEM,
-            body="chat.support.assigned",
+            body=SYSTEM_MARKER_SUPPORT_ASSIGNED,
         )
     return conv
 
@@ -2836,7 +2838,7 @@ def resolve_support(*, conversation: Conversation) -> Conversation:
     return set_support_status(
         conversation=conversation,
         status=SupportStatus.RESOLVED,
-        system_marker="chat.support.resolved",
+        system_marker=SYSTEM_MARKER_SUPPORT_RESOLVED,
     )
 
 
@@ -2845,7 +2847,7 @@ def reopen_support(*, conversation: Conversation) -> Conversation:
     return set_support_status(
         conversation=conversation,
         status=SupportStatus.OPEN,
-        system_marker="chat.support.reopened",
+        system_marker=SYSTEM_MARKER_SUPPORT_REOPENED,
     )
 
 

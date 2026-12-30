@@ -71,7 +71,7 @@ class TestTheProjection:
         self, auth_client, user, other_user
     ):
         conv = services.create_direct(owner=user, other_user_id=other_user.id)
-        assert _row(auth_client, conv)["last_message"] is None
+        assert auth_client.get(f"{LIST}/{conv.id}").json()["last_message"] is None
 
     def test_a_tombstone_previews_as_nothing_and_says_so(
         self, auth_client, user, other_user
@@ -168,10 +168,10 @@ class TestSystemLines:
     ):
         conv = services.create_direct(owner=user, other_user_id=other_user.id)
         services.post_system_message(
-            conversation_id=str(conv.id), body="chat.support.resolved"
+            conversation_id=str(conv.id), body="desk.ticket.resolved"
         )
         settings.STAPEL_CHAT = {
-            "SYSTEM_LINE_LABELS": {"chat.support.resolved": "Ticket resolved"}
+            "SYSTEM_LINE_LABELS": {"desk.ticket.resolved": "Ticket resolved"}
         }
         last = _row(auth_client, conv)["last_message"]
         assert last["body_preview"] == "Ticket resolved"
@@ -199,10 +199,10 @@ class TestSystemLines:
     ):
         conv = services.create_direct(owner=user, other_user_id=other_user.id)
         line = services.post_system_message(
-            conversation_id=str(conv.id), body="chat.support.resolved"
+            conversation_id=str(conv.id), body="desk.ticket.resolved"
         )
         settings.STAPEL_CHAT = {
-            "SYSTEM_LINE_LABELS": {"chat.support.resolved": "Ticket resolved"}
+            "SYSTEM_LINE_LABELS": {"desk.ticket.resolved": "Ticket resolved"}
         }
         # A system line is not deletable through the API (edit/delete refuse
         # non-text kinds); erasure reaches one, so the tombstone is stamped

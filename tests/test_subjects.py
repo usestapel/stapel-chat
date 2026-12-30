@@ -11,6 +11,7 @@ this shipped. Everything else here exists to make that deletion safe.
 import pytest
 
 from stapel_chat import services
+from stapel_chat.conftest import _listed_direct
 from stapel_chat.models import Conversation, ConversationKind, _direct_key
 from stapel_chat.subjects import (
     InvalidSubjectPolicy,
@@ -469,7 +470,7 @@ class TestScopedCards:
     ):
         calls = []
         self._scoped_post(calls)
-        conv = services.create_direct(
+        conv = _listed_direct(
             owner=user, other_user_id=other_user.id,
             subject_type="post", subject_key="p1",
         )
@@ -539,7 +540,7 @@ class TestScopedCards:
         register_subject_type(
             "post", {"card_function": "posts.subject_cards", "card_scoped": True}
         )
-        services.create_direct(
+        _listed_direct(
             owner=user, other_user_id=other_user.id,
             subject_type="post", subject_key="p9",
         )

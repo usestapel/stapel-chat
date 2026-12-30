@@ -211,6 +211,17 @@ def _make_user(username, email):
     )
 
 
+def _listed_direct(**kwargs):
+    """A direct thread that is on both lists: one host line, which raises no
+    badge, draws no preview and matches no search."""
+    from stapel_chat import services
+
+    conv = services.create_direct(**kwargs)
+    services.post_system_message(conv.id, "host.opened")
+    conv.refresh_from_db()
+    return conv
+
+
 @pytest.fixture
 def user(db):
     return _make_user("alice", "alice@example.com")

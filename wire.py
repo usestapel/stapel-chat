@@ -703,7 +703,15 @@ CLOSE_MEANINGS: dict[str, str] = {
     "revoked": "Membership ended while connected; preceded by a kick frame naming why.",
     "overflow": "The client read too slowly and the per-socket send queue overflowed.",
     "data_home_unavailable": "The tenant's data home could not be resolved.",
+    "unanswered": (
+        "A question about an open socket got no answer (stapel-realtime 0.4.0 "
+        "with SESSION_RECHECK). Not terminal: reconnect with a growing random delay."
+    ),
 }
+
+#: Codes newer than the oldest stapel-realtime this package runs with, by name.
+#: They are listed in the artifact whichever version renders it.
+NEWER_CLOSE_CODES: dict[str, int] = {"unanswered": 4504}
 
 #: Explanation of the two sequences, rendered into the artifact.
 SEQUENCES = {

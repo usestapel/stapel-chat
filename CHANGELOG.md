@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.21.4] - 2026-12-31
+
+**Changed by default: a direct conversation with no message and no call is no
+longer shown to anybody, its creator included.** No migration, no setting, no
+data cleaning.
+
+### Upgrade
+
+1. **What people see.** Opening a chat with somebody no longer puts an empty
+   conversation on either list. It is on no list (`?left=true` included), search,
+   unread filter or inbox stream. The first message or call puts it on both, and
+   both inboxes get the `chat.inbox` signal then.
+2. **Empty conversations that exist today disappear from the lists** on upgrade.
+   Nothing is deleted: writing to the same person again opens the same one.
+3. **By id nothing changes.** Creating still answers 201 with the conversation
+   (the same one again for the same people and subject), and
+   `GET /conversations/<id>`, messages, attachments, markers,
+   `chat.conversation_participants` and `chat.conversation.created` work as
+   before.
+4. **A host that reads the list to find a new conversation** takes its id from
+   the answer to the create, or from `chat.conversation.created`, and opens it by
+   id. A host that announces a new conversation to people from
+   `chat.conversation.created` should wait for the first `chat.message`.
+5. **What counts.** Any message the thread has or had (deleting every message
+   leaves it listed), and any system line a host or a sibling service posts, a
+   call's among them. A call is on the list once its service posts its line. The
+   lines this library writes by itself (`chat.participant.left` and the others
+   in `stapel_chat.listing.LIBRARY_LINE_MARKERS`) do not count.
+6. **Direct conversations only.** Groups, rooms and support threads are listed
+   as before, with two participants too. A host that opens a conversation of its
+   own as `direct` with a subject gets this rule for it as well.
+
+### Also
+
+- `docs/wire.json` lists close code 4504 `unanswered`, which stapel-realtime
+  0.4.0 sends with `SESSION_RECHECK` on; the package runs with 0.3.2 and with
+  0.4.0.
+
 ## [0.21.3] - 2026-12-30
 
 Patch: additive. **`chat.message` says who the message is for.** No migration, no
