@@ -74,7 +74,7 @@
             "schema": {
               "type": "boolean"
             },
-            "description": "`true` returns ONLY the threads the caller has LEFT — the exact complement of the default list, never a widening of it, so a thread is on one of the two and never on both. It exists because leaving destroys nothing: without a listing that shows them, a thread left by mistake is reachable only by a URL somebody kept. Ordered by WHEN THE CALLER LEFT, newest departure first — so `anchor` is that timestamp on this list, not `updated_at` — and every row carries it as `left_at`. `search` and `unread` compose exactly as they do on the default list. Any other value is the default list, unchanged. `POST /conversations/{id}/rejoin` is the way back."
+            "description": "`true` returns ONLY the threads the caller has LEFT — the exact complement of the default list, never a widening of it, so a shown thread is on one of the two and never on both; an empty direct conversation is on neither. It exists because leaving destroys nothing: without a listing that shows them, a thread left by mistake is reachable only by a URL somebody kept. Ordered by WHEN THE CALLER LEFT, newest departure first — so `anchor` is that timestamp on this list, not `updated_at` — and every row carries it as `left_at`. `search` and `unread` compose exactly as they do on the default list. Any other value is the default list, unchanged. `POST /conversations/{id}/rejoin` is the way back."
           },
           {
             "name": "limit",

@@ -864,7 +864,8 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
                 description=(
                     "`true` returns ONLY the threads the caller has LEFT — the "
                     "exact complement of the default list, never a widening of "
-                    "it, so a thread is on one of the two and never on both. "
+                    "it, so a shown thread is on one of the two and never on "
+                    "both; an empty direct conversation is on neither. "
                     "It exists because leaving destroys nothing: without a "
                     "listing that shows them, a thread left by mistake is "
                     "reachable only by a URL somebody kept. Ordered by WHEN "

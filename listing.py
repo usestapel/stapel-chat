@@ -4,7 +4,7 @@ A direct conversation that holds no message and no call is on nobody's list and
 reaches nobody's inbox stream. It exists, and whatever is asked of it by id is
 answered. Groups, rooms and support threads are always shown.
 
-A message is any row the thread has or had, a tombstone included, except a
+A message is any row the thread has, a tombstone included, except a
 line this library writes by itself about the conversation
 (:data:`LIBRARY_LINE_MARKERS`). A line a host or a sibling service posts, a
 call's among them, is a message.

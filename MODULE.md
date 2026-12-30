@@ -77,10 +77,11 @@ refreshes on a timer — see *Why there is no realtime switch* below.
 - **An empty direct conversation is shown to nobody** (`listing.py`, 0.21.4).
   A `direct` thread with no message and no call is on no list (`?left=true`
   included), search, unread filter or inbox stream, its creator's too; the first
-  message or call puts it on both and signals both inboxes. By id everything
+  message or call puts it on both and signals both inboxes; for a person who has left it
+  the rules of leaving hold. By id everything
   answers. One rule, `listing.listed(queryset)`, used by `inbox_of` and
   `left_of`: an `EXISTS` over the thread's messages, so no column and no query
-  per conversation. A message is any row the thread has or had (tombstones
+  per conversation. A message is any row the thread has (tombstones
   included) except a line this library writes by itself
   (`LIBRARY_LINE_MARKERS`: left, room closed or reopened, support assigned,
   resolved or reopened). A system line a host or a sibling service posts counts,
@@ -1615,7 +1616,7 @@ Auth is the substrate's G14 JWT stack, behind an origin guard. Close codes are
 the substrate's canon: `4401` unauthenticated, `4403` not a participant (or a
 refused origin, or access lost mid-socket), `4404` unknown stream, `4408`
 heartbeat timeout, `4410` revoked, `4413` client too slow, `4504` unanswered
-(stapel-realtime 0.4.0 with `SESSION_RECHECK`; reconnect with a growing random
+(a later stapel-realtime with `SESSION_RECHECK`; reconnect with a growing random
 delay). Terminal close
 codes, the substrate's `TERMINAL_CLOSE_CODES`: `4403`, `4404`, `4410` — do not
 retry with the same credential. `4401` is NOT terminal: the token expired or is
@@ -1812,10 +1813,11 @@ GET  /chat/api/v1/conversations?left=true&limit=20   -> only the threads you LEF
 POST /chat/api/v1/conversations/{id}/rejoin          -> 204, and it is on your list again
 ```
 
-`?left=true` is the **exact complement** of the default list, never a widening
-of it: `services.inbox_of` and `services.left_of` are written as one another's
-negation, so every thread a person is party to is on exactly one of the two
-and none can fall between them. The default list is unchanged — the whole
+`?left=true` is the **exact complement** of the default list among the threads
+that are shown, never a widening of it: `services.inbox_of` and
+`services.left_of` are written as one another's negation, so every shown thread a
+person is party to is on exactly one of the two. An empty direct conversation is
+on neither (`listing.py`). The default list is unchanged — the whole
 point of leaving is that the thread is not on it.
 
 | | default list | `?left=true` |

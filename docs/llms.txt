@@ -176,7 +176,7 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   The one message an inbox row would draw, for a caller holding a single conversation — newest by seq. Filtering on Conversation.last_seq finds NOTHING once anything in the thread was edited or deleted: that counter is shared with the revision journal.
 - left_of — stapel_chat.services.left_of
   instead of: stapel_chat.models.Conversation.objects.filter
-  The exact complement of inbox_of — the threads this person LEFT, annotated with their own viewer_left_at so the listing can order by the departure. It is what makes leaving undoable: every thread a person is party to is on exactly one of the two lists, so none can fall between them and be reachable only by a kept URL.
+  The exact complement of inbox_of — the threads this person LEFT, annotated with their own viewer_left_at so the listing can order by the departure. It is what makes leaving undoable: every shown thread a person is party to is on exactly one of the two lists (an empty direct conversation is on neither), so none can fall between them and be reachable only by a kept URL.
 - move_message — stapel_chat.services.move_message
   Move a message to another room of the same scope: a linked copy there, a linked tombstone here.
 - open_subject_room — stapel_chat.services.open_subject_room

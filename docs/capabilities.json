@@ -657,7 +657,7 @@
       "name": "left_of",
       "kind": "factory",
       "path": "stapel_chat.services.left_of",
-      "intent": "The exact complement of inbox_of — the threads this person LEFT, annotated with their own viewer_left_at so the listing can order by the departure. It is what makes leaving undoable: every thread a person is party to is on exactly one of the two lists, so none can fall between them and be reachable only by a kept URL.",
+      "intent": "The exact complement of inbox_of — the threads this person LEFT, annotated with their own viewer_left_at so the listing can order by the departure. It is what makes leaving undoable: every shown thread a person is party to is on exactly one of the two lists (an empty direct conversation is on neither), so none can fall between them and be reachable only by a kept URL.",
       "instead_of": [
         "stapel_chat.models.Conversation.objects.filter"
       ]

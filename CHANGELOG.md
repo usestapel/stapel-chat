@@ -11,7 +11,8 @@ data cleaning.
 1. **What people see.** Opening a chat with somebody no longer puts an empty
    conversation on either list. It is on no list (`?left=true` included), search,
    unread filter or inbox stream. The first message or call puts it on both, and
-   both inboxes get the `chat.inbox` signal then.
+   both inboxes get the `chat.inbox` signal then. For a person who has left it
+   the rules of leaving hold as before.
 2. **Empty conversations that exist today disappear from the lists** on upgrade.
    Nothing is deleted: writing to the same person again opens the same one.
 3. **By id nothing changes.** Creating still answers 201 with the conversation
@@ -22,9 +23,13 @@ data cleaning.
 4. **A host that reads the list to find a new conversation** takes its id from
    the answer to the create, or from `chat.conversation.created`, and opens it by
    id. A host that announces a new conversation to people from
-   `chat.conversation.created` should wait for the first `chat.message`.
-5. **What counts.** Any message the thread has or had (deleting every message
-   leaves it listed), and any system line a host or a sibling service posts, a
+   `chat.conversation.created` should wait for the first `chat.message` that is
+   not a line of this library (`stapel_chat.listing.LIBRARY_LINE_MARKERS`;
+   leaving an empty conversation emits one). A host with a list of its own puts
+   its queryset through `stapel_chat.listing.listed`.
+5. **What counts.** Any message row, a deleted message's among them (deleting
+   every message leaves it listed; a host that removes the rows themselves takes
+   it off), and any system line a host or a sibling service posts, a
    call's among them. A call is on the list once its service posts its line. The
    lines this library writes by itself (`chat.participant.left` and the others
    in `stapel_chat.listing.LIBRARY_LINE_MARKERS`) do not count.
@@ -34,9 +39,8 @@ data cleaning.
 
 ### Also
 
-- `docs/wire.json` lists close code 4504 `unanswered`, which stapel-realtime
-  0.4.0 sends with `SESSION_RECHECK` on; the package runs with 0.3.2 and with
-  0.4.0.
+- `docs/wire.json` lists close code 4504 `unanswered`, kept for a later
+  stapel-realtime. No released version sends it.
 
 ## [0.21.3] - 2026-12-30
 
