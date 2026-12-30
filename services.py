@@ -970,7 +970,10 @@ def post_message(
     )
     reply_to_id = reply_to.pk if reply_to is not None else None
     # Read twice (the event, the pushes): a one-shot iterable must survive.
-    mention_ids = tuple(mention_ids or ())
+    try:
+        mention_ids = tuple(mention_ids or ())
+    except Exception:  # noqa: BLE001 — never worth the send; the pushes log it
+        pass
     last_err: IntegrityError | None = None
     for _ in range(_MAX_SEQ_RETRIES):
         try:

@@ -64,7 +64,7 @@
       "type": ["array", "null"],
       "items": {"type": "string"},
       "maxItems": 50,
-      "description": "The users the message was sent as naming: well-formed, distinct, the first 50 given, sorted. They are the sender's input, not checked against who reads the conversation, and may include the sender. [] is nobody named; null is not known (a moved copy: mentions are not stored); absent is an event written before 0.21.3."
+      "description": "The users the message was sent as naming: well-formed, distinct, the first 50 given, sorted. They are the sender's input, not checked against who reads the conversation, and may include the sender. [] is nobody named; null is not known (a moved copy: mentions are not stored; a value chat could not read); absent is an event written before 0.21.3."
     },
     "reply_to_sender_id": {
       "type": ["string", "null"],

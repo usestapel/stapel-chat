@@ -274,11 +274,16 @@ def push_candidates(msg, conv, mention_ids=(), parent=None) -> dict:
 
 
 def event_fields(msg, conv, mention_ids=()) -> dict:
-    """What the ``chat.message`` Action says about who a message is for."""
+    """What the ``chat.message`` Action says about who a message is for.
+    ``mention_ids`` that cannot be read is ``None`` there, never a failed send."""
+    try:
+        named = named_ids(mention_ids)
+    except Exception:  # noqa: BLE001
+        named, mention_ids = None, ()
     parent = replied_to(msg)
     author = parent and parent["sender_id"]
     return {
-        "mention_ids": named_ids(mention_ids),
+        "mention_ids": named,
         "reply_to_sender_id": str(author) if author else None,
         "push_candidate_ids": sorted(push_candidates(msg, conv, mention_ids, parent)),
     }

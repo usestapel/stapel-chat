@@ -16,6 +16,10 @@ fields of the event:
   stapel-notifications only, so do not read it as "a push will arrive"
   (MODULE.md, *Who a message is for*).
 
+`stapel_chat.notify.message_recipients` and `notification_type` are documented
+extension points (MODULE.md §13): they answer for the moment of the call, not
+for whom chat pushed.
+
 An event written before 0.21.3 has none of them. Sending costs one more query for
 a reply and one in a direct thread with `DIRECT_MESSAGE_PUSH` on.
 

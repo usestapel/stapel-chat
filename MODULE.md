@@ -1302,6 +1302,40 @@ it.
 **Known limitation.** Several messages in one thread arrive as separate
 notifications: the request API has no collapse key.
 
+**Asking who chat would push** (extension points, for a host in the same
+process that decides about its own notification). Both are public from
+0.21.3, and `tests/test_push_candidates.py` pins their signatures.
+
+```python
+from stapel_chat.notify import message_recipients, notification_type
+
+message_recipients(msg, conv, mention_ids=()) -> dict   # {user id (str): kind}
+notification_type(kind: str) -> str
+```
+
+- `message_recipients` takes a `Message`, its `Conversation` and the
+  `mention_ids` of its `chat.message` event (`()` where that is `null`). `kind`
+  is `"mention"`, `"reply"` or `"direct_message"`, one per person: the
+  send-time filters applied to `push_candidate_ids`. It writes nothing; it asks
+  the database and the same providers chat asks (scope, room policy,
+  workspaces).
+- `notification_type` is the type `NOTIFICATION_TYPES` names for a kind (those
+  three and `"new_topic"`), `""` when none: what to check a preference for.
+- **Ask after the commit**, as chat does; a handler that runs inside the send
+  defers with `transaction.on_commit`.
+- **It is not whom chat pushed.** It answers for the moment of the call:
+
+  | case | chat's own request | a later call |
+  |---|---|---|
+  | message hidden or deleted before chat asked | none | still names the other person: the message's state is checked by `schedule_message_notifications`, not here. Check `hidden_at` and `deleted_at` on a freshly read row |
+  | direct message read after the push | made | `{}` |
+  | the request to stapel-notifications failed | lost | the same names; the failure does not show |
+  | the copy a move posts | none | `{}` (with the `()` its event calls for) |
+- **A provider that does not answer gives fewer people, not an error**, so
+  `{}` can mean "could not find out".
+- **It does not know** the user's category switch, quiet hours or devices:
+  those are stapel-notifications'.
+
 ### 14. Replies — `reply_preview`, a message by id, the window around it
 
 A reply stores only `reply_to`. **`reply_preview`** (`replies.reply_preview`)
@@ -1423,14 +1457,15 @@ decided after the commit, and a subscriber can run before that.
   stapel-notifications only.** With the category off, your notification still
   has to go out, and this list cannot tell you to send it: skip yours for a
   listed user only if losing it is acceptable, or after checking their
-  preference for chat's type in stapel-notifications.
+  preference for chat's type in stapel-notifications. That check covers the
+  switch only: not quiet hours, and not a request that fails.
 - One push per person: the mention type wins over the reply type, the reply type
   over the direct-message type (a kind with no `NOTIFICATION_TYPES` name picks
   nobody).
 
 `[]` is nobody. `mention_ids: null` is not known: the copy a move posts
 (mentions are not stored; its `push_candidate_ids` is `[]`, a move pushes
-nobody). A missing key is an event written before 0.21.3. REST, the socket and
+nobody), or a value from a Python caller that is not a list of ids. A missing key is an event written before 0.21.3. REST, the socket and
 `services.post_message` fill the fields alike; a system line has `[]`, `null`,
 `[]` (or the mentions a caller gave it). An idempotent retry emits no second
 event. `chat.message.edited` carries none of them and pushes nobody. A block

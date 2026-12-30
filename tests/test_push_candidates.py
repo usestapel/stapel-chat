@@ -4,6 +4,7 @@
 filters, so in every case the pushes requested are that list minus the people a
 named filter removes, and nobody else.
 """
+import inspect
 import json
 import uuid
 
@@ -428,3 +429,92 @@ def test_the_event_fields_cost_at_most_two_queries(actors):
             notify.event_fields(msg, conv, [member])
         assert len(ran) == queries
     assert "reply_to" not in reply._state.fields_cache
+
+
+def test_the_signatures_a_host_calls_are_pinned():
+    """Public (MODULE.md §13): a change here is a change to a host's code."""
+    assert str(inspect.signature(notify.message_recipients)) == (
+        "(msg, conv, mention_ids=()) -> 'dict'"
+    )
+    assert str(inspect.signature(notify.notification_type)) == "(kind: 'str') -> 'str'"
+    assert {"message_recipients", "notification_type"} <= set(notify.__all__)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("value", [5, object()])
+@pytest.mark.parametrize("mentions_on", [False, True])
+def test_mention_ids_that_are_not_a_list_never_fail_the_send(
+    actors, events, sent, settings, value, mentions_on
+):
+    """As 0.21.2: with mentions off the value is never read and the reply is
+    pushed; with them on, the after-commit callback fails and pushes nobody."""
+    if not mentions_on:
+        settings.STAPEL_CHAT = {**ON, "NOTIFICATION_TYPES": {"reply": "chat_reply"}}
+    room = _room(actors)
+    parent = services.post_message(conversation=room, sender=actors["member"], body="q")
+    payload, pushed = _post(
+        actors, room, events, sent, reply_to=parent, mention_ids=value
+    )
+    assert payload["mention_ids"] is None
+    assert payload["push_candidate_ids"] == _ids(actors, "member")
+    assert sorted(pushed) == ([] if mentions_on else _ids(actors, "member"))
+
+
+# ── a later call is not a record of what was pushed ─────────────────────
+
+
+def _ask(conv, msg):
+    msg.refresh_from_db()
+    return notify.message_recipients(msg, conv)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("act", ["delete", "hide"])
+def test_asked_about_a_withdrawn_message_it_still_names_people(actors, sent, act):
+    conv = _direct(actors)
+    sent.clear()
+    with transaction.atomic():
+        msg = services.post_message(
+            conversation=conv, sender=actors["author"], body="x"
+        )
+        if act == "delete":
+            services.delete_message(message=msg, actor=actors["author"])
+        else:
+            services.hide_message(message=msg, actor=actors["member"])
+    assert sent == []
+    assert list(_ask(conv, msg)) == _ids(actors, "member")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_asked_after_the_read_it_no_longer_names_the_pushed(actors, sent):
+    conv = _direct(actors)
+    sent.clear()
+    msg = services.post_message(conversation=conv, sender=actors["author"], body="x")
+    assert [u for _, u, _ in sent] == _ids(actors, "member")
+    services.mark_read(conversation=conv, user=actors["member"], upto_seq=msg.seq)
+    assert _ask(conv, msg) == {}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_failed_request_does_not_show_in_the_answer(actors, monkeypatch):
+    def fail(*args, **kw):
+        raise RuntimeError("notifications is down")
+
+    monkeypatch.setattr(
+        "stapel_core.notifications.publish.request_notification", fail
+    )
+    conv = _direct(actors)
+    msg = services.post_message(conversation=conv, sender=actors["author"], body="x")
+    assert list(_ask(conv, msg)) == _ids(actors, "member")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_asked_about_a_moved_copy_it_names_nobody(actors, sent):
+    source, target = _room(actors), _room(actors)
+    msg = services.post_message(
+        conversation=source, sender=actors["author"], body="x",
+        mention_ids=[str(actors["member"].pk)],
+    )
+    copy = services.move_message(message=msg, target=target, actor=actors["staff"])
+    assert _ask(target, copy) == {}
+
