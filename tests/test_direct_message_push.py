@@ -78,6 +78,7 @@ def test_on_the_other_participant_is_notified_once(pair, sent, settings):
         "title": "",
         "preview": "hi",
         "attachment_type": "",
+        "attachment_kind": "",
         "attachment_count": 0,
     }
 
@@ -102,6 +103,23 @@ def test_an_attachment_only_message_tells_the_template_what_it_carries(
     assert variables["preview"] == ""
     assert variables["sender_name"] == "Ann Lee"
     assert (variables["attachment_type"], variables["attachment_count"]) == ("image", 2)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("attachments, kind", [
+    ([IMAGE], "photo"),
+    ([IMAGE, {**IMAGE, "key": "image/" + "c" * 64}], "photo"),
+    ([FILE], "file"),
+    ([IMAGE, FILE], "mixed"),
+    ([FILE, IMAGE], "mixed"),
+])
+def test_one_word_names_all_the_attachments(pair, sent, settings, attachments, kind):
+    ann, ben = pair
+    settings.STAPEL_CHAT = {**ON, "ATTACHMENT_METADATA": "client"}
+    services.post_message(
+        conversation=_direct(ann, ben), sender=ann, body="", attachments=attachments
+    )
+    assert sent[0][2]["variables"]["attachment_kind"] == kind
 
 
 @pytest.mark.django_db(transaction=True)

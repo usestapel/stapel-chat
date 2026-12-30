@@ -1259,6 +1259,7 @@ Variables:
 | `sender_name` | `mention`, `reply`, `direct_message` | full name, else username; `""` when neither is there or both look like an e-mail address or a phone number |
 | `preview` | `mention`, `reply`, `direct_message` | the text, at most 140 characters; `""` when the message is only attachments |
 | `attachment_type` | `mention`, `reply`, `direct_message` | the first attachment's registry type (`image`, `audio`, …); `""` when none |
+| `attachment_kind` | `mention`, `reply`, `direct_message` | one word for all of them: `photo` when every one is an image, their type when they share another one, `mixed` when they differ; `""` when none |
 | `attachment_count` | `mention`, `reply`, `direct_message` | how many; `0` when none |
 | `description`, `creator_id` | `new_topic` | |
 
@@ -1268,7 +1269,10 @@ up for it: this module owns no language. `attachment_type` and
 template). Push, SMS and messenger strings in stapel-notifications only
 substitute `{variables}`, so `{sender_name}: {preview}` ends in a bare colon
 for a photo. Word those so they read with nothing after them: `{sender_name}`
-as the title and `{preview}` as the body, or a body without `{preview}`. The text is read after the commit, and a message hidden or deleted
+as the title and `{preview}` as the body, or a body without `{preview}`. stapel-notifications 0.37.0
+and later also has `{message_label}`: the preview, else "Photo", "Photos: 3" or
+"Attachment" in the recipient's language, from `attachment_kind` and
+`attachment_count`. The text is read after the commit, and a message hidden or deleted
 by then sends nothing.
 
 **Link.** `push_url` comes from `PUSH_URL_BUILDER`

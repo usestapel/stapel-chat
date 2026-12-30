@@ -146,8 +146,18 @@ def _message_variables(msg) -> dict:
         "sender_name": _sender_name(msg.sender),
         "preview": (msg.body or "")[:PREVIEW_CHARS],
         "attachment_type": types[0] if types else "",
+        "attachment_kind": _attachment_kind(types),
         "attachment_count": count,
     }
+
+
+def _attachment_kind(types) -> str:
+    """The one word for all of a message's attachments, as stapel-notifications'
+    ``{message_label}`` reads it: ``photo`` for images alone, their common type,
+    ``mixed`` for several types, ``""`` for none."""
+    if len(types) > 1:
+        return "mixed"
+    return {"image": "photo"}.get(types[0], types[0]) if types else ""
 
 
 def _user_ids(values) -> set:

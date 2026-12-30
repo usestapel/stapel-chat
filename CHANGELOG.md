@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.21.5] - 2026-12-31
+
+No migration, no setting, no change of the API.
+
+### Fixed
+
+- **A notification about a photo without text says "Photo".** The variables of a
+  mention, a reply and a direct message now carry `attachment_kind`, the name
+  `{message_label}` of stapel-notifications reads: `photo` when every attachment
+  is an image, the type they share otherwise, `mixed` when they differ, `""` when
+  there is none. Without it such a message was called "Attachment".
+  `attachment_type` (the type of the first one) and `attachment_count` are
+  unchanged. A template of your own that does not use `{message_label}` is not
+  affected.
+
 ## [0.21.4] - 2026-12-31
 
 **Changed by default: a direct conversation with no message and no call is no
