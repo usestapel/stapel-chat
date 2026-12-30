@@ -704,7 +704,7 @@ CLOSE_MEANINGS: dict[str, str] = {
     "overflow": "The client read too slowly and the per-socket send queue overflowed.",
     "data_home_unavailable": "The tenant's data home could not be resolved.",
     "unanswered": (
-        "A question about an open socket got no answer (stapel-realtime 0.4.0 "
+        "A question about an open socket got no answer (a later stapel-realtime "
         "with SESSION_RECHECK). Not terminal: reconnect with a growing random delay."
     ),
 }

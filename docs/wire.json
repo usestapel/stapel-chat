@@ -752,7 +752,7 @@
     "4504": {
       "name": "unanswered",
       "terminal": false,
-      "meaning": "A question about an open socket got no answer (stapel-realtime 0.4.0 with SESSION_RECHECK). Not terminal: reconnect with a growing random delay."
+      "meaning": "A question about an open socket got no answer (a later stapel-realtime with SESSION_RECHECK). Not terminal: reconnect with a growing random delay."
     },
     "1011": {
       "name": "internal_error",
