@@ -1366,8 +1366,8 @@ scope_key, sender_id?, seq, rev_seq`.
 
 | Kind | Name | Payload | Schema |
 |---|---|---|---|
-| Emit | `chat.message` | `{…message position, kind, reply_to?, has_attachments, attachment_count, edited, edited_at?, deleted, deleted_at?, hidden, hidden_at?, moved_from?, moved_to?, created_at}` | `schemas/emits/chat.message.json` |
-| Emit | `chat.message.edited` | the same shape, `edited_at` non-null, fresh `rev_seq` | `schemas/emits/chat.message.edited.json` |
+| Emit | `chat.message` | `{…message position, kind, reply_to?, has_attachments, attachment_count, edited, edited_at?, deleted, deleted_at?, hidden, hidden_at?, moved_from?, moved_to?, created_at, mention_ids?, reply_to_sender_id?, push_candidate_ids}` (*Who a message is for*, below) | `schemas/emits/chat.message.json` |
+| Emit | `chat.message.edited` | the same shape without the three recipient fields, `edited_at` non-null, fresh `rev_seq` | `schemas/emits/chat.message.edited.json` |
 | Emit | `chat.message.deleted` | `{…message position, deleted_at}` — at least once per message, when its content goes (below) | `schemas/emits/chat.message.deleted.json` |
 | Emit | `chat.message.hidden` | `{…message position, hidden_at, actor_id?, source, reason_code}` — `reason_code` is a verdict's code, `""` for a moderator and for a code that does not match `[a-z0-9][a-z0-9_.-]{0,63}`; their note is stored for moderators and not emitted | `schemas/emits/chat.message.hidden.json` |
 | Emit | `chat.message.unhidden` | `{…message position, actor_id?, source}` | `schemas/emits/chat.message.unhidden.json` |
@@ -1393,6 +1393,53 @@ scope_key, sender_id?, seq, rev_seq`.
 | Signal | `chat.inbox` | `{conversation_id, conversation_kind, last_seq, message{…}}` | ephemeral, on `chat:user:<id>` |
 | Signal | `chat.conversation.cleared` | `{conversation_id, user_id, cleared_at}` | ephemeral, on `chat:user:<id>` — the clearer's OWN tabs, never the counterpart's |
 | Signal | `chat.presence.changed` | `{conversation_id, user_id, online, last_seen_at, online_until}` | ephemeral, on `chat:conv:<id>` |
+
+**Who a message is for** (`chat.message`, since 0.21.3). For a host that sends
+its own notification about the same message.
+
+```json
+{"message_id": "0d4f…", "conversation_id": "7a1c…", "sender_id": "11", "…": "…",
+ "mention_ids": ["12", "14"], "reply_to_sender_id": "12",
+ "push_candidate_ids": ["12", "14"]}
+```
+
+| Field | |
+|---|---|
+| `mention_ids` | the users the send named: well-formed, distinct, the first 50 given. The sender's input, not checked: it can hold the sender and people who cannot read the conversation |
+| `reply_to_sender_id` | the author of the message replied to, deleted or hidden included; `null`: no reply, or no author |
+| `push_candidate_ids` | the users chat's push rules pick for this message, each once |
+
+**`push_candidate_ids` means neither "chat asked stapel-notifications to
+deliver" nor "a push will arrive".** It means: chat asks for a push for nobody
+outside this list. It is written with the message; who is really pushed is
+decided after the commit, and in one process a subscriber runs before that.
+
+- **Not in the list:** chat pushes them nothing for this message.
+- **In the list:** they may still get nothing. Chat drops somebody who does not
+  read the conversation, shares no workspace with the sender where a room asks
+  that, or has a direct message on screen or read; it drops everybody when the
+  message is hidden or deleted before the commit; a request can fail.
+- **A category the user switched off, quiet hours and devices are known to
+  stapel-notifications only.** With the category off, your notification still
+  has to go out, and this list cannot tell you to send it: skip yours for a
+  listed user only if losing it is acceptable, or after checking their
+  preference for chat's type in stapel-notifications.
+- One push per person: the mention type wins over the reply type, the reply type
+  over the direct-message type (a kind with no `NOTIFICATION_TYPES` name picks
+  nobody).
+
+`[]` is nobody. `mention_ids: null` is not known: the copy a move posts
+(mentions are not stored; its `push_candidate_ids` is `[]`, a move pushes
+nobody). A missing key is an event written before 0.21.3. REST, the socket and
+`services.post_message` fill the fields alike; a system line has `[]`, `null`,
+`[]` (or the mentions a caller gave it). An idempotent retry emits no second
+event. `chat.message.edited` carries none of them and pushes nobody. A block
+changes nothing outside a direct thread, where it refuses the send. Before
+notifying an id from `mention_ids` yourself, ask `chat.message_for_user`.
+
+The lists hold at most the 50 named, the replied-to author and the other person
+of a direct thread, whatever the size of the room. Extra queries per send: one
+for a reply, one in a direct thread with `DIRECT_MESSAGE_PUSH` on.
 
 **Reading the message: `chat.message_for_user`** (`services.message_for_user`).
 A handler that acts for one recipient, a push above all, calls it with the ids

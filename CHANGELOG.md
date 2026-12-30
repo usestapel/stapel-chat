@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.21.3] - 2026-12-30
+
+Patch: additive. **`chat.message` says who the message is for.** No migration, no
+new setting, the pushes are unchanged.
+
+A host that sends its own notification about a chat message reads three new
+fields of the event:
+
+- `mention_ids`: the users the message named (`null` on the copy a move posts:
+  not stored);
+- `reply_to_sender_id`: the author of the message replied to;
+- `push_candidate_ids`: chat pushes nobody outside this list. Somebody in it may
+  still get nothing, and a category switched off or quiet hours are known to
+  stapel-notifications only, so do not read it as "a push will arrive"
+  (MODULE.md, *Who a message is for*).
+
+An event written before 0.21.3 has none of them. Sending costs one more query for
+a reply and one in a direct thread with `DIRECT_MESSAGE_PUSH` on.
+
 ## [0.21.2] - 2026-12-29
 
 Patch. **Attachments: a sender attaches their own files, and links of private files

@@ -934,6 +934,8 @@ def post_message(
     ``NOTIFICATION_TYPES["mention"]`` set, those who read the conversation
     are notified after commit (and the replied-to author with ``reply``) —
     :mod:`stapel_chat.notify`. An idempotent retry notifies nobody again.
+    The Action carries them, the replied-to author and whom chat may push
+    (``push_candidate_ids``).
 
     Allocates the next ``seq`` under a row lock, persists the row and writes the
     outbox event in one transaction; schedules best-effort realtime fan-out
@@ -967,12 +969,14 @@ def post_message(
         attachments, sender=sender, conversation=conversation
     )
     reply_to_id = reply_to.pk if reply_to is not None else None
+    # Read twice (the event, the pushes): a one-shot iterable must survive.
+    mention_ids = tuple(mention_ids or ())
     last_err: IntegrityError | None = None
     for _ in range(_MAX_SEQ_RETRIES):
         try:
             msg = _post_once(
                 conversation, sender, body, attachments, reply_to_id, kind,
-                client_msg_id, readers,
+                client_msg_id, readers, mention_ids,
             )
             from .notify import schedule_message_notifications
 
@@ -1272,8 +1276,10 @@ def _allocate_seq(
 
 def _post_once(
     conversation, sender, body, attachments, reply_to_id, kind, client_msg_id,
-    readers,
+    readers, mention_ids,
 ) -> Message:
+    from .notify import event_fields
+
     with mutate_and_emit() as emit:
         # Lock the conversation row so concurrent senders serialize on seq
         # allocation (the unique constraint + retry is the backstop for
@@ -1297,7 +1303,9 @@ def _post_once(
         # Before the fan-out reads its recipients: somebody wrote here, so the
         # thread is live again for everyone in it (see `leave_conversation`).
         _resurface_participants(conv, sender, readers)
-        emit("chat.message", _message_payload(msg, conv), key=str(conv.pk))
+        payload = _message_payload(msg, conv)
+        payload.update(event_fields(msg, conv, mention_ids))
+        emit("chat.message", payload, key=str(conv.pk))
         _schedule_fanout(msg, conv, readers)
     return msg
 
@@ -3571,7 +3579,10 @@ def move_message(*, message: Message, target: Conversation, actor) -> Message:
             created_at=message.created_at, edited_at=message.edited_at
         )
         copy.created_at, copy.edited_at = message.created_at, message.edited_at
-        emit("chat.message", _message_payload(copy, tconv), key=str(tconv.pk))
+        # ``mention_ids`` is null, not []: they are not stored, so not known.
+        payload = _message_payload(copy, tconv)
+        payload.update(mention_ids=None, reply_to_sender_id=None, push_candidate_ids=[])
+        emit("chat.message", payload, key=str(tconv.pk))
         _schedule_fanout(copy, tconv, cutoff.EVERYBODY)
         # The claim follows the media: the copy's create claims before the
         # tombstone below releases (on-commit order), so the sweeper never

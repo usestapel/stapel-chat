@@ -37,6 +37,8 @@ MESSAGE = {
     "edited", "edited_at", "deleted", "deleted_at", "hidden", "hidden_at",
     "moved_from", "moved_to", "created_at",
 }
+#: Who ``chat.message`` says it is for: user ids, never content.
+RECIPIENTS = {"mention_ids", "reply_to_sender_id", "push_candidate_ids"}
 POSITION = {
     "message_id", "conversation_id", "conversation_kind", "scope_key", "sender_id",
     "seq", "rev_seq",
@@ -45,7 +47,7 @@ POSITION = {
 #: Every Action of this module and every key it may carry. A key added to a
 #: payload fails here until somebody decides that it may outlive the message.
 ALLOWED = {
-    "chat.message": MESSAGE,
+    "chat.message": MESSAGE | RECIPIENTS,
     "chat.message.edited": MESSAGE,
     "chat.message.deleted": POSITION | {"deleted_at"},
     "chat.message.hidden": POSITION | {"hidden_at", "actor_id", "source", "reason_code"},
@@ -199,7 +201,7 @@ def test_the_setting_restores_the_earlier_payload_and_warns(
 
     _everything(actors, user, other_user, operator_user)
     sent = [p for n, p in emitted if n == "chat.message"]
-    assert all(set(p) == MESSAGE | LEGACY for p in sent)
+    assert all(set(p) == ALLOWED["chat.message"] | LEGACY for p in sent)
     first, reply = sent[0], sent[1]
     assert first["body"] == SECRET and first["attachments"][0]["key"] == FILE["key"]
     assert reply["reply_preview"]["text"] == SECRET

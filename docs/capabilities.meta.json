@@ -42,7 +42,7 @@
     {
       "name": "chat.message",
       "kind": "comm_event",
-      "summary": "Emitted (transactionally, via the outbox) whenever a message is appended. Ids and metadata, no text: a subscriber reads the message through chat.message_for_user."
+      "summary": "Emitted (transactionally, via the outbox) whenever a message is appended. Ids and metadata, no text: a subscriber reads the message through chat.message_for_user. push_candidate_ids: chat pushes nobody outside it, not a promise of a push."
     },
     {
       "name": "chat.support.assigned",

@@ -233,9 +233,26 @@ def _send(kind: str, user_id: str, *, dedup: str, variables: dict) -> None:
     )
 
 
-def message_recipients(msg, conv, mention_ids=()) -> dict:
-    """``{user id: kind}`` for a new message, one kind per person: mention wins
-    over reply, reply over direct message."""
+def named_ids(mention_ids) -> list:
+    """The users a message names: well-formed, distinct, within the cap."""
+    return sorted(_user_ids(list(mention_ids or ())[:MAX_MENTIONS]))
+
+
+def replied_to(msg) -> dict | None:
+    """``sender_id`` and ``deleted_at`` of the message ``msg`` replies to. Read
+    apart from ``msg``, so nothing downstream sees a cached original."""
+    if not msg.reply_to_id:
+        return None
+    return type(msg).objects.filter(pk=msg.reply_to_id).values(
+        "sender_id", "deleted_at"
+    ).first()
+
+
+def push_candidates(msg, conv, mention_ids=(), parent=None) -> dict:
+    """``{user id: kind}`` the push rules pick for a new message, one kind per
+    person: mention wins over reply, reply over direct message. Before the
+    send-time filters of :func:`message_recipients`, which only removes.
+    ``parent`` is :func:`replied_to`, where the caller has read it."""
     from .models import ConversationKind
 
     sender = str(msg.sender_id) if msg.sender_id else ""
@@ -246,17 +263,35 @@ def message_recipients(msg, conv, mention_ids=()) -> dict:
         for uid in conv.participants.values_list("user_id", flat=True):
             wanted[str(uid)] = KIND_DIRECT_MESSAGE
     if notification_type(KIND_REPLY) and msg.reply_to_id:
-        parent = type(msg).objects.filter(pk=msg.reply_to_id).only(
-            "sender_id", "deleted_at", "hidden_at"
-        ).first()
-        if parent is not None and parent.sender_id and parent.deleted_at is None:
-            wanted[str(parent.sender_id)] = KIND_REPLY
+        parent = parent or replied_to(msg)
+        if parent and parent["sender_id"] and parent["deleted_at"] is None:
+            wanted[str(parent["sender_id"])] = KIND_REPLY
     if notification_type(KIND_MENTION):
-        for uid in _user_ids(list(mention_ids or ())[:MAX_MENTIONS]):
+        for uid in named_ids(mention_ids):
             wanted[uid] = KIND_MENTION
     wanted.pop(sender, None)
+    return wanted
+
+
+def event_fields(msg, conv, mention_ids=()) -> dict:
+    """What the ``chat.message`` Action says about who a message is for."""
+    parent = replied_to(msg)
+    author = parent and parent["sender_id"]
+    return {
+        "mention_ids": named_ids(mention_ids),
+        "reply_to_sender_id": str(author) if author else None,
+        "push_candidate_ids": sorted(push_candidates(msg, conv, mention_ids, parent)),
+    }
+
+
+def message_recipients(msg, conv, mention_ids=()) -> dict:
+    """``{user id: kind}`` to push now: the candidates who read the
+    conversation, share the sender's workspace where that is asked, and, for a
+    direct message, have not already seen it."""
+    wanted = push_candidates(msg, conv, mention_ids)
     if not wanted:
         return {}
+    sender = str(msg.sender_id)
     readers = _within_boundary(conv, sender, _readers(conv, wanted))
     return {
         u: k for u, k in wanted.items()
@@ -337,8 +372,12 @@ __all__ = [
     "MAX_MENTIONS",
     "default_push_url",
     "direct_message_push_enabled",
+    "event_fields",
     "message_recipients",
+    "named_ids",
     "notification_type",
+    "push_candidates",
+    "replied_to",
     "schedule_message_notifications",
     "schedule_topic_notifications",
 ]

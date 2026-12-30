@@ -60,6 +60,21 @@
         "null"
       ]
     },
+    "mention_ids": {
+      "type": ["array", "null"],
+      "items": {"type": "string"},
+      "maxItems": 50,
+      "description": "The users the message was sent as naming: well-formed, distinct, the first 50 given, sorted. They are the sender's input, not checked against who reads the conversation, and may include the sender. [] is nobody named; null is not known (a moved copy: mentions are not stored); absent is an event written before 0.21.3."
+    },
+    "reply_to_sender_id": {
+      "type": ["string", "null"],
+      "description": "The author of the message replied to, whatever its state. null: no reply, or that message has no author (a system line, an erased account)."
+    },
+    "push_candidate_ids": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "The users chat's own push rules pick for this message, sorted. Chat requests a push for nobody outside this list; for somebody in it, it may still request none (does not read the conversation, another workspace, a direct message already seen, message hidden or deleted before the commit, or a failed request), and stapel-notifications may still not deliver one. [] is chat pushes nobody; absent is an event written before 0.21.3."
+    },
     "has_attachments": {
       "type": "boolean"
     },
