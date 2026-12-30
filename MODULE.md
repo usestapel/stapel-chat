@@ -1412,7 +1412,7 @@ its own notification about the same message.
 **`push_candidate_ids` means neither "chat asked stapel-notifications to
 deliver" nor "a push will arrive".** It means: chat asks for a push for nobody
 outside this list. It is written with the message; who is really pushed is
-decided after the commit, and in one process a subscriber runs before that.
+decided after the commit, and a subscriber can run before that.
 
 - **Not in the list:** chat pushes them nothing for this message.
 - **In the list:** they may still get nothing. Chat drops somebody who does not
