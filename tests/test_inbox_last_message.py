@@ -60,6 +60,8 @@ class TestTheProjection:
             "created_at": row["last_message"]["created_at"],
             "attachment_types": [],
             "attachment_count": 0,
+            "attachment_kind": "",
+            "body": "",
             "body_preview": "Is the bicycle still there?",
             "preview_reason": None,
         }

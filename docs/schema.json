@@ -1853,6 +1853,14 @@
           "attachment_count": {
             "type": "integer",
             "description": "How many attachments that message carries — the total, not the number of distinct types, because a ``+N`` drawn next to two icons is counting attachments; ``0`` for a text-only message and for a deleted or hidden message"
+          },
+          "attachment_kind": {
+            "type": "string",
+            "description": "The one word for all of that message's attachments: ``photo`` for images alone, their common type (``audio``, ``video``, ``file``, …), ``mixed`` for several types, ``\"\"`` for none and for a deleted or hidden message"
+          },
+          "body": {
+            "type": "string",
+            "description": "For a ``system`` line, the message's ``body`` exactly as the message response carries it: the event's code, with its argument after a colon where it has one (``video.call.ended:188``); ``\"\"`` for a ``text`` line and for a hidden one"
           }
         },
         "required": [

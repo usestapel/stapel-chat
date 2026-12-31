@@ -436,6 +436,18 @@ def _unresolved(attachment: dict) -> dict:
     return out
 
 
+def attachment_kind(types) -> str:
+    """The one word for all of a message's attachments: ``photo`` for images
+    alone, their common type, ``mixed`` for several types, ``""`` for none.
+
+    ``types`` are the distinct types. A conversation row and a notification
+    (stapel-notifications' ``{message_label}``) both read it here.
+    """
+    if len(types) > 1:
+        return "mixed"
+    return {"image": "photo"}.get(types[0], types[0]) if types else ""
+
+
 def describe_attachments(
     attachments: list[dict], *, allow_private_urls: bool = False
 ) -> list[dict]:

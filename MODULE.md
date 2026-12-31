@@ -1970,7 +1970,8 @@ paints under its title:
   "sender_id": "…", "created_at": "…",
   "body_preview": "Is the bicycle still there?",
   "preview_reason": null,
-  "attachment_types": [], "attachment_count": 0
+  "attachment_types": [], "attachment_count": 0,
+  "attachment_kind": "", "body": ""
 }
 ```
 
@@ -2008,6 +2009,17 @@ an enum — a client maps the names it knows and falls back to its generic mark
 for the rest. A **tombstone draws neither**: the arrays are empty and the count
 is `0`, so a withdrawn message never announces "and it had three photos" on the
 one surface its sender was taking it off.
+
+**`body` and `attachment_kind` (0.21.7).** For a `system` line `body` is the
+message's `body` as the message response carries it — the event's code, with
+its argument after a colon (`video.call.missed:42`) — so a client words the row
+with the code it uses on the message. A label in `SYSTEM_LINE_LABELS` still
+draws in `body_preview`. `body` is `""` on a `text` line and on a hidden one.
+It comes off the row the preview comes from, under the reader's own bounds
+(cleared history, cut-off position), so it names nothing the messages endpoint
+would withhold. `attachment_kind` is one word for all the attachments —
+`photo`, their common type, `mixed`, or `""` — by the function the message
+notifications use (`attachments.attachment_kind`). Neither adds a query.
 
 A **deleted system line is never the last line**: the row shows the newest
 message before it, with that message's author. A deleted message somebody wrote

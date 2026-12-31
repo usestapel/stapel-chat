@@ -7,6 +7,7 @@ lists are anchor-paginated (core ``AnchorPagination``): message history anchors
 on ``seq`` — the canonical anchor case — and supports both directions.
 """
 from django.core.exceptions import ValidationError
+from django.db.models import DateTimeField
 from django.http import HttpResponseRedirect
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
@@ -30,6 +31,7 @@ from . import cutoff, gate, replies, services, subjects
 from .access import AccessUnavailable
 from .activity import UnknownActivityState
 from .attachments import (
+    attachment_kind,
     AttachmentCheckUnavailable,
     REASON_CDN_UNAVAILABLE,
     AttachmentNotOwned,
@@ -97,6 +99,7 @@ from .models import (
     ConversationKind,
     Membership,
     Message,
+    MessageKind,
     ParticipantRole,
 )
 from .realtime import conversation_stream
@@ -223,12 +226,31 @@ class MessageHistoryPagination(AnchorPagination):
         return params
 
 
-class ConversationListPagination(UpdatedAtAnchorPagination):
+class _InstantAnnotationAnchor:
+    """Core converts an anchor by its model field and hands the raw string on
+    for an annotation, where the database query then fails (500). The lists
+    ordered by an annotated instant convert it here: 400, as elsewhere."""
+
+    instant_annotations = ("viewer_left_at", "viewer_activity_at")
+
+    def _to_python(self, queryset, path, raw):
+        if path not in self.instant_annotations:
+            return super()._to_python(queryset, path, raw)
+        try:
+            value = DateTimeField().to_python(raw)
+        except (ValidationError, ValueError, TypeError, OverflowError):
+            value = None
+        if value is None:
+            self._reject_anchor()
+        return value
+
+
+class ConversationListPagination(_InstantAnnotationAnchor, UpdatedAtAnchorPagination):
     page_size = 50
     max_page_size = 200
 
 
-class LeftConversationListPagination(AnchorPagination):
+class LeftConversationListPagination(_InstantAnnotationAnchor, AnchorPagination):
     """``?left=true`` anchored on WHEN THE CALLER LEFT, newest departure first.
 
     A different anchor field from the default list, and deliberately so: the
@@ -439,6 +461,10 @@ def last_message_to_dto(
         ),
         attachment_types=list(attachment_types),
         attachment_count=attachment_count,
+        attachment_kind=attachment_kind(attachment_types),
+        # A system line's body is the event's code and argument, which the
+        # client words itself. `deleted` covers a hidden line too.
+        body=(body or "") if kind == MessageKind.SYSTEM and not deleted else "",
     )
 
 

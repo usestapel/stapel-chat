@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.21.7] - 2026-12-31
+
+Patch: additive. **Typed clients are to be regenerated.** No migration, no
+setting; no field is removed, renamed or changed.
+
+### Added
+
+- **`last_message.body`**: for a `system` line, the message's `body` as the
+  message response carries it (the event's code and argument, such as
+  `video.call.missed:42`), so a list can say "Missed call" rather than "System
+  message". `""` for a `text` line and for a hidden one. `body_preview` and
+  `preview_reason`, `SYSTEM_LINE_LABELS` included, are unchanged.
+- **`last_message.attachment_kind`**: `photo`, the attachments' common type,
+  `mixed`, or `""` — the rule of the 0.21.5 notifications, now
+  `attachments.attachment_kind` for both.
+
+Both are on the list, the single conversation, `?search=` and every other
+answer that carries `last_message`. They are read off columns the row already
+reads: no query more.
+
+### Fixed
+
+- **A malformed `anchor` answered 500** on `?left=true` and on the list of a
+  reader who is cut off from a conversation. It is now the 400 on `anchor` that
+  the message history and the other lists give.
+
 ## [0.21.6] - 2026-12-31
 
 **Typed clients are to be regenerated.** No migration, no setting; answers are
