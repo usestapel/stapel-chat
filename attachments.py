@@ -445,6 +445,9 @@ def attachment_kind(types) -> str:
     """
     if len(types) > 1:
         return "mixed"
+    # A row written past the send path may store a list or a dict as a type.
+    if types and isinstance(types[0], (list, dict)):
+        return "file"
     return {"image": "photo"}.get(types[0], types[0]) if types else ""
 
 

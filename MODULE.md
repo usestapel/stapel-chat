@@ -2016,8 +2016,10 @@ its argument after a colon (`video.call.missed:42`) — so a client words the ro
 with the code it uses on the message. A label in `SYSTEM_LINE_LABELS` still
 draws in `body_preview`. `body` is `""` on a `text` line and on a hidden one.
 It comes off the row the preview comes from, under the reader's own bounds
-(cleared history, cut-off position), so it names nothing the messages endpoint
-would withhold. `attachment_kind` is one word for all the attachments —
+(cleared history, cut-off position). Every reader of the list row gets `body`
+and `attachment_kind`, as it gets `body_preview`; in the support queue that
+includes an operator who may take the thread and does not read its messages
+yet. `attachment_kind` is one word for all the attachments —
 `photo`, their common type, `mixed`, or `""` — by the function the message
 notifications use (`attachments.attachment_kind`). Neither adds a query.
 

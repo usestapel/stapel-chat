@@ -17,8 +17,10 @@ setting; no field is removed, renamed or changed.
   `attachments.attachment_kind` for both.
 
 Both are on the list, the single conversation, `?search=` and every other
-answer that carries `last_message`. They are read off columns the row already
-reads: no query more.
+answer that carries `last_message`, and every reader of the row gets them; in
+the support queue that includes an operator who may take the thread and does
+not read its messages yet. They are read off columns the row already reads: no
+query more.
 
 ### Fixed
 

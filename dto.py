@@ -334,8 +334,10 @@ class LastMessageResponse:
         body: For a ``system`` line, the message's ``body`` exactly as the message response carries it: the event's code, with its argument after a colon where it has one (``video.call.ended:188``); ``""`` for a ``text`` line and for a hidden one.
             A client words it with the code it uses on the message itself.
             ``body_preview`` keeps the deployment's label where one is
-            configured. Sent only for a message this reader is served: it is
-            read off the same row, under the same bounds, as the preview.
+            configured. It is read off the same row, under the same bounds, as
+            the preview, and every reader of the list row gets it; in the
+            support queue that includes an operator who may take the thread
+            and does not read its messages yet.
     """
 
     seq: int

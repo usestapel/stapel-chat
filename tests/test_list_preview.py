@@ -1,14 +1,15 @@
 """What a conversation-list row says its last line is.
 
 A system line carries the message's own ``body`` (the event's code and
-argument), attachments are named by the rule notifications use, and neither
-reaches a reader the message itself is withheld from.
+argument), attachments are named by the rule notifications use, and every
+reader of the row gets both.
 """
 import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIClient
+from stapel_core.django.cdn import claims
 
 from stapel_chat import services
 from stapel_chat.models import Message
@@ -165,6 +166,43 @@ def test_the_row_names_the_attachments(thread, user, other_user, body, types, ki
         assert line["attachment_kind"] == kind
         assert line["attachment_count"] == len(types)
         assert line["body"] == ""
+
+
+@pytest.mark.parametrize("bad", [["image"], {"name": "image"}])
+def test_an_unhashable_stored_type_does_not_break_the_list(
+    thread, user, other_user, bad
+):
+    message = services.post_message(
+        conversation=thread, sender=other_user, body="", attachments=_files("image")
+    )
+    rows = Message.objects.filter(pk=message.pk)
+    claims.update(rows, attachments=_files(bad))  # past the send path
+    for line in _every_row(user, thread):
+        assert (line["attachment_kind"], line["attachment_count"]) == ("file", 1)
+
+
+def test_the_support_queue_row_is_previewed_to_an_operator_not_yet_in_it(
+    user, operator_user
+):
+    conv = services.create_support(customer=user)
+
+    def queued():
+        client = _client(operator_user)
+        assert client.get(f"{URL}/{conv.pk}/messages").status_code == 403
+        answer = client.get("/chat/api/v1/support/queue")
+        assert answer.status_code == 200, answer.content
+        (row,) = answer.json()["items"]
+        line = row["last_message"]
+        return line["body"], line["body_preview"], line["attachment_kind"]
+
+    services.post_system_message(conv.pk, MARKER)
+    assert queued() == (MARKER, None, "")
+    services.post_message(
+        conversation=conv, sender=user, body="", attachments=_files("audio")
+    )
+    assert queued() == ("", None, "audio")
+    services.post_message(conversation=conv, sender=user, body="help")
+    assert queued() == ("", "help", "")
 
 
 def test_a_deleted_message_names_no_attachment(thread, user, other_user):
