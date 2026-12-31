@@ -11,6 +11,7 @@ import math
 import re
 
 import pytest
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from stapel_core.comm import function_registry
 
@@ -26,9 +27,11 @@ requires_cdn = requires("stapel_cdn", "stapel-cdn")
 pytestmark = pytest.mark.django_db
 
 TOKEN = re.compile(r"/cdn/api/v1/media/signed/([^/\"\s]+)/")
-PUBLIC = re.compile(r"/media/avatar/[0-9a-f]+/([^/\"\s]+)")
-ROUTES = {"file": "upload/file/", "audio": "upload/audio/", "avatar": "images/avatar/upload/"}
-EXT = {"file": "pdf", "audio": "ogg", "avatar": "png"}
+PUBLIC = re.compile(r"/media/(?:avatar|product)/[0-9a-f]+/([^/\"\s]+)")
+ROUTES = {"file": "upload/file/", "audio": "upload/audio/", "avatar": "images/avatar/upload/",
+          "product": "images/product/upload/"}
+EXT = {"file": "pdf", "audio": "ogg", "avatar": "png", "product": "png"}
+PICTURES = ("avatar", "product")
 
 
 def _names_owners() -> bool:
@@ -38,7 +41,7 @@ def _names_owners() -> bool:
 
 
 def _content(kind, seed=0):
-    if kind == "avatar":
+    if kind in PICTURES:
         from stapel_cdn.testing import _png
 
         return _png(31 + seed, 31)
@@ -58,7 +61,7 @@ def _upload(user, kind="file", seed=0):
 
 def _item(ref):
     kind = ref.split("/")[0]
-    return {"key": ref, "type": "image" if kind == "avatar" else kind}
+    return {"key": ref, "type": "image" if kind in PICTURES else kind}
 
 
 def _send(user, conv, *refs, **extra):
@@ -278,6 +281,109 @@ def test_no_answer_about_the_sender_is_not_kept(thread, first, user, other_user,
 
 
 @requires_cdn
+@pytest.mark.parametrize("kind", PICTURES)
+class TestAPublicPictureWhoseOldestCopyHasNoUploader:
+    """The CDN names nobody as its uploader; the sender may have their own copy."""
+
+    @pytest.fixture(autouse=True)
+    def _kinds(self, real_cdn):  # noqa: F811
+        real_cdn.STAPEL_CDN = {"ASSET_TYPES": PICTURES}
+        real_cdn.STAPEL_CHAT = {"ATTACHMENT_URL_CACHE_S": 60}
+
+    @pytest.fixture
+    def ownerless(self, first):
+        def _ownerless(kind, seed=0):
+            from stapel_cdn.models import Image
+
+            ref = _upload(first, kind, seed)
+            assert Image.objects.filter(
+                file_hash=ref.split("/")[1], uploaded_by=first).update(uploaded_by=None) == 1
+            return ref
+
+        return _ownerless
+
+    def test_the_sender_has_a_copy(self, kind, ownerless, thread, user, other_user):
+        ref = ownerless(kind)
+        assert _upload(user, kind) == ref
+        expected = {user.username if _names_owners() else "first"}
+        sent = _send(user, thread, ref)
+        assert sent.status_code == 201, sent.content
+        assert _names(sent.json()) == expected
+        cache.clear()
+        asked, described = _spy("cdn.ownership"), _spy("cdn.describe_many")
+        for _ in range(2):
+            answer = _page(other_user, thread)[sent.json()["id"]]
+            assert _names(answer) == expected
+        href = _client(other_user).get(answer["attachments"][0]["href"])
+        assert _names(href["Location"]) == expected
+        assert asked == [{"refs": [ref], "owner_id": None},
+                         {"refs": [ref], "owner_id": str(user.pk)}]
+        assert [call.get("owner_id") for call in described] == [str(user.pk)]
+
+    def test_the_sender_has_none(self, kind, ownerless, thread, user, other_user):
+        ref = ownerless(kind)
+        msg = _stored(thread, other_user, ref)
+        asked, described = _spy("cdn.ownership"), _spy("cdn.describe_many")
+        for _ in range(2):
+            assert _names(_page(user, thread)[str(msg.pk)]) == {"first"}
+        assert [call["owner_id"] for call in asked] == [None, str(other_user.pk)]
+        assert described == [{"refs": [ref], "consumer": "stapel-chat"}]
+
+    def test_nobody_is_asked_about_without_a_sender(self, kind, ownerless, thread, user):
+        ref = ownerless(kind)
+        rows = [_stored(thread, None, ref, kind="system"), _stored(thread, None, ref)]
+        asked = _spy("cdn.ownership")
+        page = _page(user, thread)
+        assert [_names(page[str(row.pk)]) for row in rows] == [{"first"}] * 2
+        assert [call["owner_id"] for call in asked] == [None]
+
+    @pytest.mark.parametrize("answer", ["raises", None, {"items": []}, "incomplete"])
+    def test_no_answer_about_the_sender(
+        self, kind, answer, ownerless, thread, user, other_user
+    ):
+        """The picture keeps its link, and the next read asks again."""
+        ref = ownerless(kind)
+        _upload(other_user, kind)
+        msg = _stored(thread, other_user, ref)
+        real = function_registry._providers.pop("cdn.ownership")
+
+        def silent(payload):
+            if payload["owner_id"] is None:
+                return real(payload)
+            if answer == "raises":
+                raise ConnectionError("cdn down")
+            if answer == "incomplete":
+                return {"items": [{"ref": ref, "exists": True}]}
+            return answer
+
+        function_registry._providers["cdn.ownership"] = silent
+        shown = _page(user, thread)[str(msg.pk)]
+        assert _names(shown) == {"first"} and shown["attachments"][0]["href"]
+        function_registry._providers["cdn.ownership"] = real
+        assert _names(_page(user, thread)[str(msg.pk)]) == {
+            other_user.username if _names_owners() else "first"}
+
+    def test_one_question_per_sender(self, kind, ownerless, thread, user, other_user):
+        """However many messages; a sender whose own copy is the oldest is not
+        asked about."""
+        refs = [ownerless(kind, seed) for seed in range(3)]
+        _upload(user, kind, 0)
+        for ref in refs:
+            _stored(thread, user, ref)
+            _stored(thread, user, ref)
+        own = _upload(other_user, kind, 3)
+        _stored(thread, other_user, own)
+        asked, described = _spy("cdn.ownership"), _spy("cdn.describe_many")
+        _page(user, thread)
+        assert [(call["owner_id"], set(call["refs"])) for call in asked] == [
+            (None, {*refs, own}), (str(user.pk), set(refs))]
+        named = [(call.get("owner_id"), set(call["refs"])) for call in described]
+        assert sorted(named, key=str) == sorted([
+            (str(user.pk), {refs[0]}), (None, set(refs[1:])), (str(other_user.pk), {own}),
+        ], key=str)
+
+
+@requires_cdn
 class TestTheSend:
     def test_the_sender_is_named_for_their_uploads(self, thread, user):
         ref = _upload(user)
@@ -309,24 +415,29 @@ class TestCalls:
 
     @pytest.fixture
     def count(self, user, first, db):
-        from stapel_cdn.models import File
+        from stapel_cdn.models import File, Image
 
-        def _count(size, senders, *, others_first=False):
+        def _count(size, senders, *, others_first=False, ownerless=False, copies=True):
             people = [user] + [_user(f"p{size}-{senders}-{i}") for i in range(senders - 1)]
             conv = services.create_group(
-                owner=user, participant_ids=[p.pk for p in people[1:]])
+                owner=user, participant_ids=[p.pk for p in people[1:50]])
             uploads, rows = [], []
+            kind = "avatar" if ownerless else "file"
             for i in range(size):
                 sender = people[i % senders]
                 digest = f"{size:03x}{senders:03x}{i:03x}".rjust(64, "0")
-                for owner in ([first] if others_first else []) + [sender]:
+                for owner in [None, sender][:1 + copies] if ownerless else []:
+                    uploads.append(Image(
+                        type=kind, file_hash=digest, uploaded_by=owner, original_size=9,
+                        original=f"{kind}/{digest}/{owner.username if owner else 'x'}.png"))
+                for owner in [] if ownerless else [first][:others_first] + [sender]:
                     uploads.append(File(
                         file_hash=digest, uploaded_by=owner, original_filename="a.pdf", original_size=9,
                         original=f"private/file/{digest}/{owner.username}.pdf"))
                 rows.append(Message(
                     conversation=conv, sender=sender, seq=i + 1, rev_seq=i + 1,
-                    attachments=[_item(f"file/{digest}")]))
-            File.objects.bulk_create(uploads)
+                    attachments=[_item(f"{kind}/{digest}")]))
+            (Image if ownerless else File).objects.bulk_create(uploads)
             Message.objects.bulk_create(rows)
             asked, described = _spy("cdn.ownership"), _spy("cdn.describe_many")
             page = _page(user, conv)
@@ -349,3 +460,14 @@ class TestCalls:
         senders = min(size, senders)
         per_sender = math.ceil(size / senders / 50)
         assert count(size, senders, others_first=True) == (1 + senders, senders * per_sender)
+
+    @pytest.mark.parametrize("size", [1, 20, 100])
+    @pytest.mark.parametrize("senders", [1, 2, 20, 100])
+    def test_pictures_whose_oldest_copy_has_no_uploader(self, count, size, senders):
+        """One question per sender; one description per sender with a copy."""
+        senders = min(size, senders)
+        per_sender = math.ceil(size / senders / 50)
+        assert count(size, senders, ownerless=True) == (1 + senders, senders * per_sender)
+
+    def test_and_the_senders_have_no_copies(self, count):
+        assert count(100, 100, ownerless=True, copies=False) == (101, 2)

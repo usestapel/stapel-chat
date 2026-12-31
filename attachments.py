@@ -887,8 +887,8 @@ def resolve_messages(messages) -> dict[str, list[dict]]:
     The caller has already decided that the reader may see every message
     passed in; this function grants URLs to exactly those. Every media ref on
     the page is resolved in one batched describe (paged at the CDN's ceiling,
-    so a page costs ``ceil(refs / 50)`` calls, never one per attachment; a
-    sender whose upload is not the first of the same bytes adds one) and
+    so a page costs ``ceil(refs / 50)`` calls, never one per attachment; each
+    sender whose copy is not the oldest of the same bytes adds their own) and
     merged over the stored reference form, so a row written before URLs
     stopped being stored — one that still carries a snapshot's URLs — is read
     exactly like a new one: its stored URLs are dropped, not served.
@@ -897,8 +897,15 @@ def resolve_messages(messages) -> dict[str, list[dict]]:
     uploader shared it in the same conversation
     (:func:`stapel_chat.media_ownership.read_verdicts`). Otherwise the message
     is served with that attachment drawn from its stored facts, without a link
-    (``meta_reason: "not_authorized"``, ``href: null``). An attachment its
-    sender uploaded is described as the sender's copy (:func:`_describe_page`).
+    (``meta_reason: "not_authorized"``, ``href: null``).
+
+    Where ``cdn.ownership`` says that the message's sender uploaded the file, it
+    is described as the sender's copy (:func:`_describe_page`; stapel-cdn 0.37.0
+    or later). Everything else gets the oldest copy of the same bytes, whoever
+    uploaded it: a file the sender quotes, forwards or was allowed to attach
+    without having uploaded it, a system line, a message whose sender was
+    erased, a public file while there is no answer about its sender, and every
+    attachment with an earlier stapel-cdn.
 
     A ref the CDN reports missing is ``meta_status: "missing"`` /
     ``unknown_ref``; one it did not answer about is

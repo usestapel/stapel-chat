@@ -278,9 +278,10 @@ def read_verdicts(messages, refs_of) -> dict[tuple[str, str], str]:
 
     ``refs_of`` maps ``str(message.pk)`` to the refs it carries. Costs one
     ``cdn.ownership`` call for a page whose authors attached their own uploads.
-    An author is asked about by name where the CDN named another uploader, and
-    who shared a ref here is looked for only for private refs that leaves open. Verdicts
-    are kept as long as the links are (``ATTACHMENT_URL_CACHE_S``).
+    An author is asked about by name where the CDN named another uploader or
+    none: one call more per such author and 100 refs. Who shared a ref here is
+    looked for only for private refs that leaves open. Verdicts are kept as long
+    as the links are (``ATTACHMENT_URL_CACHE_S``).
     """
     out: dict[tuple[str, str], str] = {}
     open_keys: dict[tuple[str, str], object] = {}
@@ -308,15 +309,14 @@ def read_verdicts(messages, refs_of) -> dict[tuple[str, str], str]:
             fresh[key] = MISSING
         elif message.sender_id is not None and held.owner_id == str(message.sender_id):
             fresh[key] = OWN
-        elif held.visibility in _OPEN_VISIBILITIES and (
-            message.sender_id is None or held.owner_id is None
-        ):
+        elif held.visibility in _OPEN_VISIBILITIES and message.sender_id is None:
             fresh[key] = OPEN
         else:
             unproven[key] = message
 
-    # Several people may have uploaded the same bytes and the answer names one
-    # of them, so the author is asked about by name.
+    # Several people may have uploaded the same bytes and the answer names the
+    # first of them, or nobody when that copy has no uploader (any more), so the
+    # author is asked about by name.
     by_author: dict[str, set] = defaultdict(set)
     for (_, ref), message in unproven.items():
         if message.sender_id is not None:
