@@ -523,8 +523,9 @@ the same conversation, or when it is on a system line. A message that a
 moderator moved counts in both rooms. Otherwise the message is served with that
 attachment drawn from its stored facts: empty `variants`, `href: null`,
 `meta_reason: "not_authorized"`. No migration marks anything: the answer comes
-from the CDN at the time of the read (one `cdn.ownership` call per 100 refs, more only
-for refs whose oldest copy is not the author's: one per such author and 100 refs) and is kept for
+from the CDN at the time of the read (one `cdn.ownership` call per 100 refs, and, for refs
+whose oldest copy is not the sender's, one more per 100 of them for each such sender,
+people who only shared the file again included) and is kept for
 `ATTACHMENT_URL_CACHE_S`. Public files need no consent and keep their URLs. A
 read without an answer shows the message with `meta_reason: "cdn_unavailable"`
 and no URLs. `stapel_chat.W006` (security) says at boot that `cdn.ownership` is
