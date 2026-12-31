@@ -34,10 +34,16 @@ _SCAN_LIMIT = 50
 #: this version does not know included, is private here.
 _OPEN_VISIBILITIES = frozenset({"public", "protected"})
 
-# What a read may do with one ref of one message.
-#: Its author, or whoever shared it in the conversation, uploaded it.
+# What a read may do with one ref of one message. Several people may have
+# uploaded the same bytes; the CDN describes the oldest copy unless the call
+# names whose is meant (``owner_id``).
+#: The message's author uploaded it, and theirs is the copy the CDN describes.
+OWN = "own"
+#: The author uploaded it after somebody else: theirs has to be named.
+OWN_COPY = "own_copy"
+#: Shared in the conversation by whoever uploaded it, or by the server.
 GRANTED = "granted"
-#: Not a private file: described without consent.
+#: Not a private file and not known as the author's: described without consent.
 OPEN = "open"
 #: A private file nobody in the conversation is known to have shared.
 WITHHELD = "withheld"
@@ -47,8 +53,8 @@ MISSING = "missing"
 UNKNOWN = "unknown"
 
 #: Verdicts worth keeping for ``ATTACHMENT_URL_CACHE_S``.
-_CACHED = frozenset({GRANTED, OPEN, WITHHELD})
-_CACHE_PREFIX = "stapel_chat:attachment-verdict:"
+_CACHED = frozenset({OWN, OWN_COPY, GRANTED, OPEN, WITHHELD})
+_CACHE_PREFIX = "stapel_chat:attachment-verdict:v2:"
 
 _NO_ANSWER = {"total": 0}
 
@@ -221,6 +227,14 @@ def refused_ref(refs: Iterable[str], *, sender, conversation=None) -> Optional[s
 
     Raises :class:`OwnershipUnavailable` when any of them has no answer.
     """
+    return check_send(refs, sender=sender, conversation=conversation)[0]
+
+
+def check_send(
+    refs: Iterable[str], *, sender, conversation=None
+) -> tuple[Optional[str], frozenset]:
+    """``(refused, uploaded)``: :func:`refused_ref`, and which of ``refs``
+    ``sender`` uploaded."""
     refs = list(dict.fromkeys(refs))
     try:
         answers = _ask_all(refs, sender.pk)
@@ -241,7 +255,10 @@ def refused_ref(refs: Iterable[str], *, sender, conversation=None) -> Optional[s
         _NO_ANSWER["total"] += 1
         raise
     refused = set(foreign)
-    return next((ref for ref in refs if ref in refused), None)
+    return (
+        next((ref for ref in refs if ref in refused), None),
+        frozenset(ref for ref, held in answers.items() if held.owned),
+    )
 
 
 def _by_sender(sharers, *, skip) -> dict[str, set]:
@@ -260,8 +277,9 @@ def read_verdicts(messages, refs_of) -> dict[tuple[str, str], str]:
     """``{(message id, ref): verdict}`` for a page of messages.
 
     ``refs_of`` maps ``str(message.pk)`` to the refs it carries. Costs one
-    ``cdn.ownership`` call for a page whose authors attached their own uploads;
-    the others are looked for only for private refs that leaves open. Verdicts
+    ``cdn.ownership`` call for a page whose authors attached their own uploads.
+    An author is asked about by name where the CDN named another uploader, and
+    who shared a ref here is looked for only for private refs that leaves open. Verdicts
     are kept as long as the links are (``ATTACHMENT_URL_CACHE_S``).
     """
     out: dict[tuple[str, str], str] = {}
@@ -289,8 +307,10 @@ def read_verdicts(messages, refs_of) -> dict[tuple[str, str], str]:
         elif not held.exists:
             fresh[key] = MISSING
         elif message.sender_id is not None and held.owner_id == str(message.sender_id):
-            fresh[key] = GRANTED
-        elif held.visibility in _OPEN_VISIBILITIES:
+            fresh[key] = OWN
+        elif held.visibility in _OPEN_VISIBILITIES and (
+            message.sender_id is None or held.owner_id is None
+        ):
             fresh[key] = OPEN
         else:
             unproven[key] = message
@@ -302,18 +322,25 @@ def read_verdicts(messages, refs_of) -> dict[tuple[str, str], str]:
         if message.sender_id is not None:
             by_author[str(message.sender_id)].add(ref)
     own = {author: ask(refs, author) for author, refs in by_author.items()}
+    unasked: dict[tuple[str, str], str] = {}
     for key, message in list(unproven.items()):
-        if message.sender_id is None:
+        held = own.get(str(message.sender_id), {}).get(key[1])
+        if held is not None and held.owned:
+            fresh[key] = OWN_COPY
+        elif answers[key[1]].visibility in _OPEN_VISIBILITIES:
+            # Without an answer about the author it is good for this read only.
+            (unasked if held is None else fresh)[key] = OPEN
+        elif held is None and message.sender_id is not None:
+            fresh[key] = UNKNOWN
+        else:
             continue
-        held = own[str(message.sender_id)].get(key[1])
-        if held is None or held.owned:
-            fresh[key] = UNKNOWN if held is None else GRANTED
-            del unproven[key]
+        del unproven[key]
 
     if unproven:
         fresh.update(_shared_verdicts(unproven))
     _keep(fresh, open_keys)
     out.update(fresh)
+    out.update(unasked)
     return out
 
 
@@ -414,12 +441,15 @@ __all__ = [
     "Holding",
     "MISSING",
     "OPEN",
+    "OWN",
+    "OWN_COPY",
     "OWNERSHIP_BATCH_LIMIT",
     "OwnershipUnavailable",
     "UNKNOWN",
     "WITHHELD",
     "ask",
     "cdn_configured",
+    "check_send",
     "no_answer_total",
     "read_verdicts",
     "refused_ref",

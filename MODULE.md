@@ -439,7 +439,7 @@ decided the reader may see those messages. A row written before 0.12.0 still
 carries a snapshot's URLs; the read drops them and resolves like any other, so
 it needs no migration to work (`chat_strip_attachment_urls` removes them at
 rest, below). Snapshots are cached `ATTACHMENT_URL_CACHE_S` (60 s) per
-ref; keep it well under the CDN's TTL. A snapshot the CDN still marks pending
+sender and ref; keep it well under the CDN's TTL. A snapshot the CDN still marks pending
 (`meta_reason: "not_generated"`, `attachments.PENDING_REASONS`: a voice note
 sent a second after its upload, an image whose preview pass is queued) is
 cached for `min(ATTACHMENT_URL_CACHE_S, PENDING_CACHE_S)` = 3 s only, so the
@@ -524,12 +524,22 @@ moderator moved counts in both rooms. Otherwise the message is served with that
 attachment drawn from its stored facts: empty `variants`, `href: null`,
 `meta_reason: "not_authorized"`. No migration marks anything: the answer comes
 from the CDN at the time of the read (one `cdn.ownership` call per 100 refs, more only
-for private refs whose uploader is not the author) and is kept for
+for refs whose first uploader is not the author) and is kept for
 `ATTACHMENT_URL_CACHE_S`. Public files need no consent and keep their URLs. A
 read without an answer shows the message with `meta_reason: "cdn_unavailable"`
 and no URLs. `stapel_chat.W006` (security) says at boot that `cdn.ownership` is
 unreachable wherever the transport can prove it (`inprocess`, `http`; over a bus
 only the runtime WARNING can tell).
+
+**An attachment is described as its sender's copy.** Several people may upload the
+same bytes: one ref, and with stapel-cdn one copy per person. Where the message's
+sender is an uploader, the URLs are those of the sender's copy: `cdn.describe_many`
+gets the sender as `owner_id` (stapel-cdn 0.37.0 or later; earlier versions ignore
+it). A call names one person, so refs whose first uploader is the sender, which the
+CDN describes to a call without a name, share one call per page; each sender whose
+upload came later adds one. Snapshots are cached per sender and ref. Any other ref
+(a quoted file, a system line, a message whose sender's account was erased) is
+described without a name, and the CDN answers with the oldest copy.
 
 **Without any CDN** (`media_ownership.cdn_configured()` is false: `cdn.ownership`,
 `cdn.describe` and `cdn.describe_many` are neither registered in this process nor

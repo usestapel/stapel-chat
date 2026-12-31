@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.21.8] - 2026-12-31
+
+Patch. No migration, no setting, no change of the wire.
+
+### Changed
+
+- **An attachment is described as its sender's copy.** stapel-cdn keeps one copy
+  per person when several people upload the same bytes. Where `cdn.ownership`
+  says that the message's sender uploaded the file, its URLs are those of the
+  sender's copy, in every answer that has them; `cdn.describe_many` gets the
+  sender as `owner_id`. It takes stapel-cdn 0.37.0 or later; earlier versions
+  ignore the parameter and answer as before.
+- What a page asks the CDN is the same as in 0.21.7, except for a sender whose
+  upload was not the first of the same bytes: one description more per such
+  sender, and for a public file one question more. Both are kept for
+  `ATTACHMENT_URL_CACHE_S`, per sender and ref.
+
+Attachments their sender did not upload (a file shared again in the same
+conversation, a system line) are answered as in 0.21.7.
+
 ## [0.21.7] - 2026-12-31
 
 Patch: additive. **Typed clients are to be regenerated.** No migration, no

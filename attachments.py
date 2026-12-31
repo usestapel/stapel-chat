@@ -452,7 +452,8 @@ def attachment_kind(types) -> str:
 
 
 def describe_attachments(
-    attachments: list[dict], *, allow_private_urls: bool = False
+    attachments: list[dict], *, allow_private_urls: bool = False,
+    owner_id=None, uploaded=frozenset(),
 ) -> list[dict]:
     """Merge the CDN's render snapshots over a whole list, in ONE comm call.
 
@@ -470,6 +471,8 @@ def describe_attachments(
 
     ``allow_private_urls`` says that the caller has decided about every ref
     in the list; without it a private object may come back without URLs.
+    ``uploaded`` are the refs that ``owner_id`` is known to have uploaded:
+    they are described as that person's copy.
     """
     describable = [
         a for a in attachments
@@ -478,10 +481,16 @@ def describe_attachments(
     if not describable:
         return attachments
 
-    refs = list(dict.fromkeys(a["key"] for a in describable))
-    snapshots, missing, _unanswered = _fetch_snapshots(
-        refs, allow_private_urls=allow_private_urls
+    owner = None if owner_id is None else str(owner_id)
+    copies = [
+        (owner if ref in uploaded else None, ref)
+        for ref in dict.fromkeys(a["key"] for a in describable)
+    ]
+    found, missing, _unanswered = _fetch_snapshots(
+        copies, allow_private_urls=allow_private_urls,
+        owner_id=owner if any(name for name, _ in copies) else None,
     )
+    snapshots = {ref: snapshot for (_, ref), snapshot in found.items()}
 
     out = []
     for attachment in attachments:
@@ -522,11 +531,15 @@ def prepare_attachments(raws, *, sender=None, conversation=None) -> list[dict]:
     normalized = [normalize_attachment(item) for item in items]
     if not _cdn_metadata():
         return normalized
+    uploaded = frozenset()
     if sender is not None:
-        verify_ownership(normalized, sender=sender, conversation=conversation)
+        uploaded = verify_ownership(normalized, sender=sender, conversation=conversation)
     return [
         reference_form(a)
-        for a in describe_attachments(normalized, allow_private_urls=True)
+        for a in describe_attachments(
+            normalized, allow_private_urls=True,
+            owner_id=getattr(sender, "pk", None), uploaded=uploaded,
+        )
     ]
 
 
@@ -548,8 +561,11 @@ def ownership_unverified_total() -> int:
     return no_answer_total()
 
 
-def verify_ownership(attachments: list[dict], *, sender, conversation=None) -> None:
-    """Refuse a send that shares a file which is not the sender's to share.
+def verify_ownership(
+    attachments: list[dict], *, sender, conversation=None
+) -> frozenset[str]:
+    """Refuse a send that shares a file which is not the sender's to share;
+    answers with the refs the sender uploaded.
 
     Raises :class:`AttachmentNotOwned` naming the first offending index, for
     any kind of media and for a ref that does not exist alike, and
@@ -557,16 +573,16 @@ def verify_ownership(attachments: list[dict], *, sender, conversation=None) -> N
     of them. Without any CDN there is nothing to ask and no link to give, and
     the send proceeds (:func:`stapel_chat.media_ownership.cdn_configured`).
     """
-    from .media_ownership import OwnershipUnavailable, cdn_configured, refused_ref
+    from .media_ownership import OwnershipUnavailable, cdn_configured, check_send
 
     indexed = [
         (i, a["key"]) for i, a in enumerate(attachments)
         if _is_media(a) and isinstance(a.get("key"), str)
     ]
     if not indexed or sender is None or not cdn_configured():
-        return
+        return frozenset()
     try:
-        refused = refused_ref(
+        refused, uploaded = check_send(
             [ref for _, ref in indexed], sender=sender, conversation=conversation
         )
     except OwnershipUnavailable as exc:
@@ -574,6 +590,7 @@ def verify_ownership(attachments: list[dict], *, sender, conversation=None) -> N
         raise AttachmentCheckUnavailable() from exc
     if refused is not None:
         raise AttachmentNotOwned(next(i for i, ref in indexed if ref == refused))
+    return uploaded
 
 
 # ── references at rest, URLs at read ─────────────────────────────────────
@@ -607,6 +624,10 @@ REASON_NOT_AUTHORIZED = "not_authorized"
 #: Snapshots asked for with consent, and without, are never each other's hit.
 _CACHE_PREFIX = "stapel_chat:attachment-snapshot:v2:"
 _CACHE_PREFIX_OPEN = "stapel_chat:attachment-snapshot:open:"
+
+#: One copy of a ref: ``(who uploaded it, ref)``; ``None`` for whichever copy
+#: the CDN describes to a call that names nobody.
+Copy = tuple[Optional[str], str]
 
 #: How chat names itself in a describe (the CDN's log line).
 _CONSUMER = "stapel-chat"
@@ -669,12 +690,15 @@ def _cache_seconds() -> int:
 
 
 def _fetch_snapshots(
-    refs: list[str], *, allow_private_urls: bool = False
-) -> tuple[dict, set, set]:
-    """``(snapshots, missing, unanswered)`` for ``refs``.
+    copies: list[Copy], *, allow_private_urls: bool = False, owner_id=None
+) -> tuple[dict[Copy, dict], set, set]:
+    """``({copy: snapshot}, missing refs, unanswered refs)`` for ``copies``.
 
     ``allow_private_urls`` tells the CDN that chat has decided who gets the
-    links (a CDN before 0.37 ignores it).
+    links, ``owner_id`` whose copy to describe where several people uploaded
+    the same bytes (a CDN before 0.37 ignores both). The caller answers for
+    every copy in the list being the one such a call describes. A snapshot is
+    cached per copy, so one person's is never the hit for another's.
 
     Cached snapshots are served first; the rest go to ``cdn.describe_many`` in
     pages of :data:`DESCRIBE_BATCH_LIMIT`. A page whose call fails leaves its
@@ -686,22 +710,27 @@ def _fetch_snapshots(
     """
     from django.core.cache import cache
 
-    snapshots: dict[str, dict] = {}
+    snapshots: dict[Copy, dict] = {}
     missing: set[str] = set()
     unanswered: set[str] = set()
     ttl = _cache_seconds()
     prefix = _CACHE_PREFIX if allow_private_urls else _CACHE_PREFIX_OPEN
-    pending = list(refs)
-    if ttl and pending:
+    name_of = {
+        (owner, ref): prefix + (ref if owner is None else f"of:{owner}:{ref}")
+        for owner, ref in copies
+    }
+    wanted = list(name_of)
+    if ttl and wanted:
         try:
-            hits = cache.get_many([prefix + r for r in pending])
+            hits = cache.get_many(list(name_of.values()))
         except Exception:
             hits = {}
-        for ref in pending:
-            snapshot = hits.get(prefix + ref)
+        for copy in wanted:
+            snapshot = hits.get(name_of[copy])
             if isinstance(snapshot, dict):
-                snapshots[ref] = snapshot
-        pending = [r for r in pending if r not in snapshots]
+                snapshots[copy] = snapshot
+        wanted = [c for c in wanted if c not in snapshots]
+    pending = list(dict.fromkeys(ref for _, ref in wanted))
     if not pending:
         return snapshots, missing, unanswered
 
@@ -713,7 +742,9 @@ def _fetch_snapshots(
     said: dict = {"consumer": _CONSUMER}
     if allow_private_urls:
         said["allow_private_urls"] = True
-    fresh: dict[str, dict] = {}
+    if owner_id is not None:
+        said["owner_id"] = str(owner_id)
+    answered: dict[str, dict] = {}
     for start in range(0, len(pending), DESCRIBE_BATCH_LIMIT):
         page = pending[start:start + DESCRIBE_BATCH_LIMIT]
         try:
@@ -729,26 +760,61 @@ def _fetch_snapshots(
         page_missing = set(answer.get("missing") or [])
         for ref in page:
             if isinstance(items.get(ref), dict):
-                fresh[ref] = items[ref]
+                answered[ref] = items[ref]
             elif ref in page_missing:
                 missing.add(ref)
             else:
                 unanswered.add(ref)
+    fresh = {copy: answered[copy[1]] for copy in wanted if copy[1] in answered}
     snapshots.update(fresh)
     if ttl and fresh:
-        settled = {r: s for r, s in fresh.items() if not is_pending(s)}
-        waiting = {r: s for r, s in fresh.items() if r not in settled}
+        settled = {name_of[c]: s for c, s in fresh.items() if not is_pending(s)}
+        waiting = {name_of[c]: s for c, s in fresh.items() if is_pending(s)}
         try:
             if settled:
-                cache.set_many({prefix + r: s for r, s in settled.items()}, ttl)
+                cache.set_many(settled, ttl)
             if waiting:
-                cache.set_many(
-                    {prefix + r: s for r, s in waiting.items()},
-                    min(ttl, PENDING_CACHE_S),
-                )
+                cache.set_many(waiting, min(ttl, PENDING_CACHE_S))
         except Exception:
             logger.debug("chat: attachment snapshot cache unavailable", exc_info=True)
     return snapshots, missing, unanswered
+
+
+def _describe_page(
+    verdicts: dict[tuple[str, str], str], sender_of: dict[str, Optional[str]]
+) -> dict[tuple[str, str], tuple[Optional[dict], bool]]:
+    """``{(message id, ref): (snapshot or None, whether the CDN has no such
+    file)}`` for the refs that may be described.
+
+    A message's own upload is described as its sender's copy. One call can
+    name one person, so naming is kept to where the CDN would describe
+    somebody else's copy, and to a page with a single sender, where it costs
+    nothing: every other ref on the page shares one call per consent.
+    """
+    from .media_ownership import GRANTED, OPEN, OWN, OWN_COPY
+
+    def copy_of(key) -> Copy:
+        own = verdicts[key] in (OWN, OWN_COPY)
+        return (sender_of[key[0]] if own else None, key[1])
+
+    # {(consent, whom the call names): [(message id, ref)]}
+    calls: dict[tuple[bool, Optional[str]], list] = {}
+    for key, verdict in verdicts.items():
+        if verdict in (OWN, OWN_COPY, GRANTED, OPEN):
+            named = sender_of[key[0]] if verdict == OWN_COPY else None
+            calls.setdefault((verdict != OPEN, named), []).append(key)
+    people = {copy_of(key)[0] for key in calls.get((True, None), ())}
+    if len(people) == 1 and None not in people:
+        calls.setdefault((True, people.pop()), []).extend(calls.pop((True, None)))
+
+    out: dict[tuple[str, str], tuple[Optional[dict], bool]] = {}
+    for (consent, owner), keys in calls.items():
+        snapshots, missing, _unanswered = _fetch_snapshots(
+            [copy_of(key) for key in keys], allow_private_urls=consent, owner_id=owner
+        )
+        for key in keys:
+            out[key] = (snapshots.get(copy_of(key)), key[1] in missing)
+    return out
 
 
 def _unavailable(attachment: dict) -> dict:
@@ -821,7 +887,8 @@ def resolve_messages(messages) -> dict[str, list[dict]]:
     The caller has already decided that the reader may see every message
     passed in; this function grants URLs to exactly those. Every media ref on
     the page is resolved in one batched describe (paged at the CDN's ceiling,
-    so a page costs ``ceil(refs / 50)`` calls, never one per attachment) and
+    so a page costs ``ceil(refs / 50)`` calls, never one per attachment; a
+    sender whose upload is not the first of the same bytes adds one) and
     merged over the stored reference form, so a row written before URLs
     stopped being stored — one that still carries a snapshot's URLs — is read
     exactly like a new one: its stored URLs are dropped, not served.
@@ -830,7 +897,8 @@ def resolve_messages(messages) -> dict[str, list[dict]]:
     uploader shared it in the same conversation
     (:func:`stapel_chat.media_ownership.read_verdicts`). Otherwise the message
     is served with that attachment drawn from its stored facts, without a link
-    (``meta_reason: "not_authorized"``, ``href: null``).
+    (``meta_reason: "not_authorized"``, ``href: null``). An attachment its
+    sender uploaded is described as the sender's copy (:func:`_describe_page`).
 
     A ref the CDN reports missing is ``meta_status: "missing"`` /
     ``unknown_ref``; one it did not answer about is
@@ -871,23 +939,19 @@ def resolve_messages(messages) -> dict[str, list[dict]]:
     from . import media_ownership
 
     verdicts = media_ownership.read_verdicts(messages, refs_of)
-    answers = {
-        verdict: _fetch_snapshots(
-            list(dict.fromkeys(ref for (_, ref), v in verdicts.items() if v == verdict)),
-            allow_private_urls=verdict == media_ownership.GRANTED,
-        )
-        for verdict in (media_ownership.GRANTED, media_ownership.OPEN)
-    }
+    described = _describe_page(verdicts, {
+        str(m.pk): None if m.sender_id is None else str(m.sender_id) for m in messages
+    })
 
     def _resolved(message_id: str, item: dict) -> dict:
         if not _is_media(item):
             return item
         key = item["key"] if _has_ref(item) else None
         verdict = verdicts.get((message_id, key), media_ownership.UNKNOWN)
-        snapshots, missing, _unanswered = answers.get(verdict, ({}, set(), set()))
-        if key in snapshots:
-            out = _apply_snapshot(item, snapshots[key])
-        elif verdict == media_ownership.MISSING or key in missing:
+        snapshot, missing = described.get((message_id, key), (None, False))
+        if snapshot is not None:
+            out = _apply_snapshot(item, snapshot)
+        elif verdict == media_ownership.MISSING or missing:
             out = _unresolved(item)
         elif verdict == media_ownership.WITHHELD:
             out = _withheld(item)

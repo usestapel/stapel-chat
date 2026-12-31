@@ -305,20 +305,20 @@ def test_a_pending_snapshot_is_cached_for_the_window_then_described_again(
     flipping_cdn, cache_clock
 ):
     ref = "product/" + "a" * 64
-    snapshots, _missing, _unanswered = _fetch_snapshots([ref])
-    assert snapshots[ref]["meta_reason"] == "not_generated"
-    _fetch_snapshots([ref])
+    snapshots, _missing, _unanswered = _fetch_snapshots([(None, ref)])
+    assert snapshots[None, ref]["meta_reason"] == "not_generated"
+    _fetch_snapshots([(None, ref)])
     assert flipping_cdn.calls == 1, "inside the window the pending answer is reused"
 
     flipping_cdn.ready = True
-    assert _fetch_snapshots([ref])[0][ref]["meta_reason"] == "not_generated"
+    assert _fetch_snapshots([(None, ref)])[0][None, ref]["meta_reason"] == "not_generated"
     _past_the_pending_window(cache_clock)
-    snapshots, _missing, _unanswered = _fetch_snapshots([ref])
-    assert snapshots[ref]["meta_status"] == "ok"
+    snapshots, _missing, _unanswered = _fetch_snapshots([(None, ref)])
+    assert snapshots[None, ref]["meta_status"] == "ok"
     assert flipping_cdn.calls == 2
 
     _past_the_pending_window(cache_clock)
-    _fetch_snapshots([ref])
+    _fetch_snapshots([(None, ref)])
     assert flipping_cdn.calls == 2, "a settled snapshot is served from the cache"
 
 
@@ -332,9 +332,9 @@ def test_the_pending_window_is_three_seconds(flipping_cdn, monkeypatch):
         return real(mapping, timeout, **kw)
 
     monkeypatch.setattr(cache, "set_many", spy)
-    _fetch_snapshots(["product/" + "c" * 64])
+    _fetch_snapshots([(None, "product/" + "c" * 64)])
     flipping_cdn.ready = True
-    _fetch_snapshots(["product/" + "d" * 64])
+    _fetch_snapshots([(None, "product/" + "d" * 64)])
     assert timeouts == [PENDING_S, CACHE_S]
 
 
@@ -344,7 +344,7 @@ def test_the_pending_window_never_exceeds_the_cache_ttl(flipping_cdn, settings, 
     monkeypatch.setattr(
         cache, "set_many", lambda mapping, timeout=None, **kw: timeouts.append(timeout)
     )
-    _fetch_snapshots(["product/" + "e" * 64])
+    _fetch_snapshots([(None, "product/" + "e" * 64)])
     assert timeouts == [1]
 
 

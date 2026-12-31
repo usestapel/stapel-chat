@@ -455,7 +455,7 @@ class TestWhatTheCdnIsAsked:
         _client(user).get(f"{PREFIX}/{conv.id}/messages")
         assert described == [{
             "refs": [first.attachments[0]["key"]], "consumer": "stapel-chat",
-            "allow_private_urls": True,
+            "allow_private_urls": True, "owner_id": str(user.pk),
         }]
 
     def test_a_page_costs_one_question_and_one_describe(self, thread, user, other_user):
