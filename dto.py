@@ -3,6 +3,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from .schema_fields import ByteSizeField
+
 
 @dataclass
 class ParticipantResponse:
@@ -95,7 +97,10 @@ class AttachmentResponse:
     key: Optional[str]
     type: str
     mime: Optional[str] = None
-    bytes: Optional[int] = None
+    bytes: Optional[int] = field(
+        default=None,
+        metadata={"serializer_field": ByteSizeField(required=False, allow_null=True)},
+    )
     name: Optional[str] = None
     ext: Optional[str] = None
     width: Optional[int] = None
@@ -619,7 +624,7 @@ class ChatCapabilitiesResponse:
     blocks_enforced: bool
     workspace_boundary: bool
     disabled_kinds_readable: bool
-    max_preview_b64_bytes: int
+    max_preview_b64_bytes: int = field(metadata={"serializer_field": ByteSizeField()})
     max_body_length: int
     edit_window_s: int
     activity_states: List[ActivityStateInfo]

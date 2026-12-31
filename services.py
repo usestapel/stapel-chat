@@ -1887,10 +1887,11 @@ def with_viewer_activity(qs, *, viewer):
         user=viewer, cut_seq__isnull=False, conversation__kind__in=kinds
     ).exists():
         return qs, "updated_at"
+    qs, last = _viewer_last_message_rows(qs, viewer=viewer)
     return qs.annotate(
         viewer_activity_at=Case(
             When(viewer_cut_seq=_NO_CEILING, then=F("updated_at")),
-            default=Coalesce("last_message_created_at", "created_at"),
+            default=Coalesce(Subquery(last.values("created_at")[:1]), "created_at"),
             output_field=DateTimeField(),
         )
     ), "viewer_activity_at"
@@ -2415,8 +2416,8 @@ def last_line_attachments(
     be counting.
 
     Read from the message's OWN stored descriptors. There is no CDN call here
-    and there must never be one: the list annotates a whole page in the query
-    it already runs (:func:`with_last_message` carries
+    and there must never be one: the list reads a whole page in one query
+    (:func:`with_last_message` carries
     ``last_message_attachments`` for exactly this), and a describe per row
     would put the fifty requests back that this whole projection exists to
     delete. A `type` is stamped at store time by
@@ -2521,6 +2522,36 @@ def _last_message_rows():
     ).order_by("-seq")
 
 
+def _viewer_last_message_rows(qs, *, viewer):
+    """``(queryset, rows)``: :func:`_last_message_rows` bounded by what
+    ``viewer`` still has, and ``qs`` carrying the bounds those rows point at."""
+    last = _last_message_rows()
+    if viewer is not None:
+        qs = with_viewer_cut_seq(with_viewer_cleared_at(qs, viewer=viewer), viewer=viewer)
+        last = last.filter(created_at__gt=OuterRef("viewer_cleared_at"))
+        last = _below_viewer_cut(last, qs)
+    return qs, last
+
+
+def with_page_rows(page, *, viewer) -> None:
+    """Give the conversations of one page what their rows draw: the unread
+    count and the last line (:func:`with_viewer_unread`,
+    :func:`with_last_message`), set on the objects as those annotations.
+
+    One query over the page's ids. On the list's own queryset these subqueries
+    run for every conversation the reader has, before the page is cut.
+    """
+    by_pk = {conv.pk: conv for conv in page}
+    if not by_pk:
+        return
+    qs = Conversation.objects.filter(pk__in=by_pk)
+    qs = with_last_message(with_viewer_unread(qs, viewer=viewer), viewer=viewer)
+    for row in qs.order_by().values("pk", *qs.query.annotations):
+        conv = by_pk[row.pop("pk")]
+        for name, value in row.items():
+            setattr(conv, name, value)
+
+
 def with_last_message(qs, *, viewer=None):
     """Annotate the row's last message onto a conversation queryset.
 
@@ -2555,11 +2586,7 @@ def with_last_message(qs, *, viewer=None):
     cannot match against the participant list on the same row is worse than no
     id at all.
     """
-    last = _last_message_rows()
-    if viewer is not None:
-        qs = with_viewer_cut_seq(with_viewer_cleared_at(qs, viewer=viewer), viewer=viewer)
-        last = last.filter(created_at__gt=OuterRef("viewer_cleared_at"))
-        last = _below_viewer_cut(last, qs)
+    qs, last = _viewer_last_message_rows(qs, viewer=viewer)
     sender_pk = Message._meta.get_field("sender").target_field
     return qs.annotate(
         last_message_seq=Subquery(last.values("seq")[:1]),

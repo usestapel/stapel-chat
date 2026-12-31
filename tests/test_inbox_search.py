@@ -341,7 +341,7 @@ class TestQueryCount:
     def test_the_last_message_projection_costs_no_query_at_all(
         self, auth_client, user, monkeypatch
     ):
-        """The 0.8.3 projection rides in the SELECT the list already runs.
+        """The 0.8.3 projection rides in the query that reads the page's rows.
 
         Measured against the page as it was WITHOUT it — annotation off and the
         DTO field off, which is the 0.8.2 shape — because "the count did not

@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.21.6] - 2026-12-31
+
+**Typed clients are to be regenerated.** No migration, no setting; answers are
+the same as in 0.21.5.
+
+### Fixed
+
+- **Byte sizes are declared `format: int64`**: `AttachmentResponse.bytes` and
+  `ChatCapabilitiesResponse.max_preview_b64_bytes` in the OpenAPI schemas,
+  `attachments[].bytes` in the `chat.message` and `chat.message.edited` event
+  schemas. Without the format a typed client reads a 32-bit number and fails on
+  a whole list of messages at one attachment over 2 GiB. No value changes. The
+  socket contract (`wire.json`) declares no byte size.
+- **The conversation list no longer draws every conversation to show one page.**
+  The unread count and the last line are read after paging, for the page's rows
+  (one query more per request), and the rule for empty direct conversations of
+  0.21.4 no longer reads the whole message table. PostgreSQL, default list, one
+  page of 50, database time of all its queries, for a reader with 10 / 1001 /
+  5000 conversations: 0.21.3 1.7 / 20.6 / 100.1 ms, 0.21.5 1.7 / 29.5 / 130.9
+  ms, this release 1.5 / 9.8 / 21.6 ms (5 queries before, 6 now). `unread=true`
+  at 5000: 127.6, 189.6, 94.5 ms. `search` still reads every conversation's last
+  line, and at 5000 takes 163.5, 248.7, 212.1 ms.
+
 ## [0.21.5] - 2026-12-31
 
 No migration, no setting, no change of the API.

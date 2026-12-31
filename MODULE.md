@@ -80,8 +80,9 @@ refreshes on a timer — see *Why there is no realtime switch* below.
   message or call puts it on both and signals both inboxes; for a person who has left it
   the rules of leaving hold. By id everything
   answers. One rule, `listing.listed(queryset)`, used by `inbox_of` and
-  `left_of`: an `EXISTS` over the thread's messages, so no column and no query
-  per conversation. A message is any row the thread has (tombstones
+  `left_of`: a scalar subquery over the thread's messages, so no column and no
+  query per conversation (not `EXISTS`: under an `OR` PostgreSQL may answer it
+  by reading the whole message table). A message is any row the thread has (tombstones
   included) except a line this library writes by itself
   (`LIBRARY_LINE_MARKERS`: left, room closed or reopened, support assigned,
   resolved or reopened). A system line a host or a sibling service posts counts,
@@ -2019,9 +2020,11 @@ thread is edited or deleted. (0.8.2's search had exactly that bug: a thread
 where anyone had edited or deleted anything quietly stopped being findable by
 its own last line.)
 
-The whole page is annotated in the SELECT the list already runs
-(`services.with_last_message`) — six correlated subqueries however many rows,
-the same budget the unread count has, and `tests/test_inbox_search.py`
+The rows of one page are annotated by one query after paging
+(`services.with_page_rows`, over `with_last_message` and `with_viewer_unread`):
+their correlated subqueries run for the page's conversations, not for every
+conversation the reader has. `unread=true` and `search` filter on the same
+annotations, so those two still compute them for the whole list. And `tests/test_inbox_search.py`
 measures the page against its own pre-projection cost so a per-row read cannot
 creep back in. `GET /messages?limit=1` per row is not an answer: it is fifty
 requests for a fifty-row inbox. A caller holding a single unannotated

@@ -375,8 +375,8 @@ def last_message_to_dto(
 ) -> LastMessageResponse | None:
     """The line the row draws under the title — from the page's annotation.
 
-    A list annotates the whole page in its own query
-    (:func:`services.with_last_message`); a caller that hands over a
+    A list annotates the whole page with one query
+    (:func:`services.with_page_rows`); a caller that hands over a
     conversation nobody annotated pays the one read it needs
     (:func:`services.last_message_of`), exactly as the unread count does. What
     is NOT allowed is a preview computed here from a rule of its own: the text
@@ -385,7 +385,7 @@ def last_message_to_dto(
     a row whose preview says something else.
 
     Both paths are bounded by the viewer's own cleared mark: the annotated one
-    by the page's query (``services.with_last_message(viewer=…)``) and the
+    by the page's query (:func:`services.with_page_rows`) and the
     fallback by ``services.history_bounds``, read off the row the caller is
     already holding — so a row whose history this person cleared draws the same blank
     line a thread nobody has written in draws, whichever path produced it.
@@ -473,7 +473,7 @@ def conversation_to_dto(
         held = state.get("seen_through", {}).get(conv.pk)
         return min(getattr(participant, field), last_seq) if held is None else held
 
-    # A list annotates the count for the whole page (services.with_viewer_unread)
+    # A list annotates the count for the whole page (services.with_page_rows)
     # — reading it per row was one query per conversation, which is the shape a
     # fifty-row inbox must never have. A single-conversation read is handed no
     # annotation and pays the one count it needs.
@@ -908,14 +908,8 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
             "participants"
         )
         qs = _list_filters(qs, request)
-        # The unread count for the WHOLE page in two subqueries, which is also
-        # what `unread=true` filters on — one rule, so the filter and the badge
-        # can never disagree.
-        qs = services.with_viewer_unread(qs, viewer=request.user)
-        # …and the line every row draws under the title, in the same SELECT.
-        # Without it a client has one request per row to paint an inbox, which
-        # is the shape `GET /messages?limit=1` per conversation would have.
-        qs = services.with_last_message(qs, viewer=request.user)
+        # `unread=true` and `search` annotate what they filter on; what the
+        # rows draw is read after paging (`services.with_page_rows`).
         qs, resolved_subjects = services.filter_inbox(
             qs,
             viewer=request.user,
@@ -933,6 +927,10 @@ class ConversationListCreateView(SerializerSeamMixin, APIView):
             qs, field = services.with_viewer_activity(qs, viewer=request.user)
             paginator.anchor_field, paginator.ordering = field, f"-{field}"
         page = paginator.paginate_queryset(qs, request)
+        # The unread count and the last line of every row of the page, in one
+        # query. The count is `unread=true`'s own rule, so the filter and the
+        # badge cannot disagree; the line saves a client one request per row.
+        services.with_page_rows(page, viewer=request.user)
         # ONE card call per subject type for the whole page. Resolving per
         # conversation would make a fifty-row inbox fifty round trips, which
         # is why the provider contract is a batch in the first place. A search

@@ -143,9 +143,17 @@
     },
     "with_last_message": {
       "kind": "factory",
-      "intent": "Annotate the line every inbox row draws — the newest message's seq, kind, author, time and body — onto a whole PAGE, inside the SELECT the list already runs. The alternative a client is driven to is GET /messages?limit=1 per row: fifty requests for a fifty-row inbox.",
+      "intent": "Annotate the line every inbox row draws — the newest message's seq, kind, author, time and body — onto a conversation queryset. A list that pages reads it through with_page_rows. The alternative a client is driven to is GET /messages?limit=1 per row: fifty requests for a fifty-row inbox.",
       "instead_of": [
         "stapel_chat.services.last_message_of"
+      ]
+    },
+    "with_page_rows": {
+      "kind": "factory",
+      "intent": "Set the unread count and the last line on the conversations of one page, AFTER paging, in one query. Annotating the list's own queryset computes them for every conversation the reader has.",
+      "instead_of": [
+        "stapel_chat.services.with_last_message",
+        "stapel_chat.services.with_viewer_unread"
       ]
     },
     "last_message_of": {

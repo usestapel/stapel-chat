@@ -2409,7 +2409,8 @@
           "bytes": {
             "type": "integer",
             "nullable": true,
-            "description": "Byte size of the original"
+            "description": "Byte size of the original",
+            "format": "int64"
           },
           "name": {
             "type": "string",
@@ -2629,7 +2630,8 @@
           },
           "max_preview_b64_bytes": {
             "type": "integer",
-            "description": "Ceiling on an inline ``preview_b64`` data URI a client sends (``MAX_PREVIEW_B64_BYTES``)"
+            "description": "Ceiling on an inline ``preview_b64`` data URI a client sends (``MAX_PREVIEW_B64_BYTES``)",
+            "format": "int64"
           },
           "max_body_length": {
             "type": "integer",

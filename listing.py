@@ -9,7 +9,7 @@ line this library writes by itself about the conversation
 (:data:`LIBRARY_LINE_MARKERS`). A line a host or a sibling service posts, a
 call's among them, is a message.
 """
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import OuterRef, Q, Subquery
 
 from .models import Conversation, ConversationKind, Message, MessageKind
 
@@ -48,11 +48,19 @@ def _library_lines() -> Q:
 def listed(qs):
     """``qs``, a conversation queryset, without the ones that are not shown.
 
-    One correlated ``EXISTS`` over the ``(conversation, seq)`` index, which
-    stops at the thread's first message.
+    One correlated subquery over the ``(conversation, seq)`` index, which stops
+    at the thread's first message. A scalar subquery and not ``EXISTS``:
+    PostgreSQL may answer an ``EXISTS`` under an ``OR`` by hashing it, which
+    reads the whole message table, other people's threads included.
     """
-    content = Message.objects.filter(conversation=OuterRef("pk")).exclude(_library_lines())
-    return qs.filter(~Q(kind=ConversationKind.DIRECT) | Q(Exists(content)))
+    content = (
+        Message.objects.filter(conversation=OuterRef("pk"))
+        .exclude(_library_lines())
+        .order_by("seq")
+    )
+    return qs.alias(first_message_seq=Subquery(content.values("seq")[:1])).filter(
+        ~Q(kind=ConversationKind.DIRECT) | Q(first_message_seq__isnull=False)
+    )
 
 
 def is_listed(conversation_id) -> bool:
